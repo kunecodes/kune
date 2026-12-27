@@ -29,6 +29,7 @@ Shared UI:
 - `markdown`, `diff`: streaming markdown; one file's changes
 - `mermaid`: mermaid source to a picture
 - `link_preview`, `project_icon`: linked pages' titles and icons; projects' icons
+- `voice`: the microphone and speech to text, on this device
 - `usage`: how much of an agent's limits is used, drawn and in words
 - `keymap`: rebindable commands
 - `updater`: finds, checks and installs new versions; the handoff between them

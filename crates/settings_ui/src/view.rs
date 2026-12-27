@@ -45,6 +45,7 @@ pub(crate) struct SettingsView {
     _account_changed: Subscription,
     _devices_changed: Option<Subscription>,
     _updater_changed: Option<Subscription>,
+    _voice_changed: Option<Subscription>,
 }
 
 impl SettingsView {
@@ -74,6 +75,8 @@ impl SettingsView {
             .map(|devices| cx.observe(&devices, |_, _, cx| cx.notify()));
         let _updater_changed = updater::Updater::try_global(cx)
             .map(|updater| cx.observe(&updater, |_, _, cx| cx.notify()));
+        let _voice_changed =
+            ::voice::Voice::try_global(cx).map(|voice| cx.observe(&voice, |_, _, cx| cx.notify()));
         Self {
             search,
             category: Category::Appearance,
@@ -89,6 +92,7 @@ impl SettingsView {
             _account_changed,
             _devices_changed,
             _updater_changed,
+            _voice_changed,
         }
     }
 

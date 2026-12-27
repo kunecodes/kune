@@ -13,7 +13,7 @@ use settings::Settings;
 use settings_ui::{FolderBrowser, SettingsModal, folder_browser_modal};
 use sidebar::{NavItem, Sidebar};
 use theme::ActiveTheme;
-use thread_view::{AddFirstProject, CycleAccess};
+use thread_view::{AddFirstProject, CycleAccess, SetUpDictation};
 use ui::{IconName, Presence, SansFont, Toast, inert};
 use updater::{Baton, Updater};
 use workspace::Workspace;
@@ -631,6 +631,10 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::toggle_settings))
             .on_action(cx.listener(Self::show_device_settings))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(|this, _: &SetUpDictation, window, cx| {
+                settings_ui::show_voice(cx);
+                this.open_settings(&settings_ui::OpenSettings, window, cx);
+            }))
             .on_action(cx.listener(Self::show_welcome))
             .on_action(cx.listener(Self::toggle_command_palette))
             .relative()

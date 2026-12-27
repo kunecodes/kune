@@ -22,8 +22,8 @@ use gpui::{
     EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
     InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement,
     PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TimedTransformation, Transformation, Window, div, linear_color_stop,
-    linear_gradient, list, prelude::FluentBuilder, px, relative, size,
+    Subscription, Task, TimedTransformation, Transformation, Window, div, ease_out_quint,
+    linear_color_stop, linear_gradient, list, prelude::FluentBuilder, px, relative, size,
 };
 use link_preview::LinkPreview;
 use markdown::Markdown;
@@ -48,10 +48,11 @@ use ui::{
     Shelf, ShelfCard, ShelfLine, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip,
     TooltipExt, ease_out_cubic, keep_press, relative_time,
 };
+use voice::Voice;
 
 use crate::{
-    AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval,
-    Interrupt, StopSession, access, action,
+    AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DICTATING,
+    DenyApproval, FinishDictating, Interrupt, StopSession, access, action,
     approval::Ask,
     arrival::{self, Arrivals},
     attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
@@ -64,10 +65,11 @@ use crate::{
     composer_menu::{ComposerMenu, Entry, Picked},
     context,
     diagrams::{self, Diagrams},
+    dictation::{Dictation, Then},
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
     goal::{self, Pursuit},
     motion::{self, Heights, Measured, Motion},
-    placeholder::Moment,
+    placeholder::{LISTENING, Moment, NO_SOUND},
     questions::QuestionForm,
     row_action::row_action,
     secret::{SECRET_ICON, SecretForm, save_error},
@@ -510,6 +512,11 @@ pub struct ThreadView {
     shelf_top: Rc<Cell<Pixels>>,
     drafts: Entity<Drafts>,
     shape: Shape,
+    pub(crate) dictation: Option<Dictation>,
+    // Whether it was dictating when the mic button was last pressed.
+    pub(crate) mic_was_on: bool,
+    // The mic button over the send button.
+    takeover: Presence,
     place: ComposerPlace,
     folds: Folds,
     // The list's rows, derived from the store's items; the list holds one entry per block.
@@ -756,8 +763,15 @@ impl ThreadView {
 
         let menu = cx.new(|cx| ComposerMenu::new(composer.clone(), window, cx));
         let drafts = Drafts::global(cx);
-        let _subscriptions = vec![
+        let focus_handle = cx.focus_handle();
+        let mut _subscriptions = vec![
             cx.observe(&menu, |_, _, cx| cx.notify()),
+            // On to another tab, say, but not another app, which can be what it's about.
+            cx.on_focus_out(&focus_handle, window, |this, _, window, cx| {
+                if window.is_window_active() {
+                    this.finish_dictating(Then::Stay, cx);
+                }
+            }),
             cx.subscribe_in(&menu, window, |this, _, picked: &Picked, window, cx| {
                 let range = picked.range.clone();
                 this.composer.update(cx, |input, cx| match &picked.entry {
@@ -802,11 +816,15 @@ impl ThreadView {
                 &composer,
                 window,
                 |this, _, event, window, cx| match event {
+                    TextInputEvent::Submitted if this.dictation.is_some() => {
+                        this.finish_dictating(Then::Send, cx)
+                    }
                     TextInputEvent::Submitted => this.send(cx),
                     TextInputEvent::WordTriggered { trigger, at } => {
                         this.open_menu(*trigger, *at, cx)
                     }
                     TextInputEvent::Changed => {
+                        this.drop_changed_dictation(cx);
                         this.keep_draft(cx);
                         this.prepare(cx);
                         cx.notify()
@@ -819,6 +837,10 @@ impl ThreadView {
                 },
             ),
         ];
+
+        if let Some(voice) = Voice::try_global(cx) {
+            _subscriptions.push(cx.observe(&voice, |_, _, cx| cx.notify()));
+        }
 
         let mut hasher = DefaultHasher::new();
         match &mode {
@@ -839,6 +861,11 @@ impl ThreadView {
             shelf_top: Rc::default(),
             drafts,
             shape: Shape::default(),
+            dictation: None,
+            mic_was_on: false,
+            takeover: Presence::with_timing(composer::TAKEOVER, composer::TAKEOVER, |t| {
+                ease_out_quint()(t)
+            }),
             place: ComposerPlace::default(),
             folds: Folds::new(cx.settings().expand_tool_calls),
             blocks: Vec::new(),
@@ -901,7 +928,7 @@ impl ThreadView {
             updates_open: false,
             cache_timer: None,
             chat_layout: ChatLayout::read(cx),
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             _host_subscriptions,
             _subscriptions,
         }
@@ -1940,6 +1967,7 @@ impl ThreadView {
         let store = opened.store.read(cx);
         let waiting = cx.settings().suggest_prompts
             && !store.is_loading()
+            && self.dictation.is_none()
             && !self.sending
             && self.unconfirmed.is_none()
             && self.queue.is_empty()
@@ -2017,6 +2045,8 @@ impl ThreadView {
             self.line_pick = self.line_pick.wrapping_add(1);
         }
         let prompting = match self.suggestion(cx) {
+            _ if self.hears_nothing() => (NO_SOUND.into(), None),
+            _ if self.is_dictating() => (LISTENING.into(), None),
             Some(suggestion) => (
                 suggestion.text.clone().into(),
                 keymap::keys_for(&AcceptSuggestion, cx),
@@ -2061,7 +2091,7 @@ impl ThreadView {
 
     // While the agent works: queued for after its turn (commands always are), steered into the
     // turn, or put first in the queue and the turn stopped.
-    fn send(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
         if !self.can_send(cx) {
             return;
         }
@@ -4997,6 +5027,15 @@ impl ThreadView {
             true => (self.menu).update(cx, |menu, cx| menu.handle_keys(composer, cx)),
             false => composer,
         };
+        let composer = match self.is_dictating() {
+            true => div()
+                .key_context(DICTATING)
+                .on_action(cx.listener(|this, _: &FinishDictating, _, cx| {
+                    this.finish_dictating(Then::Stay, cx)
+                }))
+                .child(composer),
+            false => composer,
+        };
         div()
             .flex()
             .flex_col()
@@ -5087,7 +5126,7 @@ impl ThreadView {
             SendMode::Send {
                 enabled: self.can_send(cx),
                 // The timeline says what it waits for then.
-                sending: self.sending && self.echo.is_none(),
+                sending: (self.sending && self.echo.is_none()) || self.sends_when_heard(),
                 label,
             }
         };
@@ -5101,13 +5140,29 @@ impl ThreadView {
             }),
             cx,
         );
+        let taken = self.takeover.step(self.is_dictating(), window, cx);
+        let mic = self.mic_mode(cx).map(|mode| {
+            composer::mic_button(
+                mode,
+                taken,
+                frame.control_radius,
+                cx.listener(|this, _, window, cx| this.press_mic(window, cx)),
+                cx.listener(|this, _, window, cx| this.click_mic(window, cx)),
+                cx,
+            )
+        });
+        let send = match mic {
+            Some(_) => composer::beside_mic(send, taken).into_any_element(),
+            None => send.into_any_element(),
+        };
         let controls = div()
             .relative()
             .flex_none()
             .h(composer::ROW)
+            .pl(composer::SEND_GAP)
             .flex()
             .items_center()
-            .gap(px(2.))
+            .children(mic)
             .child(send)
             .child(self.shape.measure_controls());
         let attach = composer::attach_button(

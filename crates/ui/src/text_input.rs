@@ -873,6 +873,30 @@ impl TextInput {
         self.edit(range, &text, EditKind::Other, window, cx);
     }
 
+    pub fn selection(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    // For text that still changes, like what's dictated: puts it at `range`, returns where it is
+    // then. `continues` adds to the undo step of the time before.
+    pub fn revise(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        continues: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Range<usize> {
+        let start = range.start;
+        let around = self.content.len() - range.len();
+        let kind = match continues {
+            true => EditKind::Composing,
+            false => EditKind::Other,
+        };
+        self.edit(range, text, kind, window, cx);
+        start..start + self.content.len() - around
+    }
+
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(snapshot) = self.undo_stack.pop() {
             self.redo_stack.push(self.snapshot());

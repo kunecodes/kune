@@ -8,8 +8,8 @@ use gpui::{App, Global, Task};
 use serde::de::DeserializeOwned;
 
 pub use device::{
-    BlockedApp, DeviceSettings, DisplayState, Rect, SavedFile, SavedTab, TabsState, TerminalShell,
-    UpdateChannel, WindowMode, WindowState, WorkbenchState, WorktreeLocation,
+    BlockedApp, DeviceSettings, DisplayState, Microphone, Rect, SavedFile, SavedTab, TabsState,
+    TerminalShell, UpdateChannel, WindowMode, WindowState, WorkbenchState, WorktreeLocation,
 };
 pub use synced::{
     AutoCompact, BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, ModelRef, SendKey,

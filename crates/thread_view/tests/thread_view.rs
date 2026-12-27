@@ -2893,3 +2893,131 @@ async fn files_open_from_links_and_from_the_tools_rows(cx: &mut TestAppContext) 
     );
     setup.host.shutdown().await;
 }
+
+// Working on "First", with "Second" steered once it's sent.
+async fn dictating_thread(
+    model: voice::Model,
+    cx: &mut TestAppContext,
+) -> (
+    Setup,
+    voice::Fake,
+    gpui::Entity<ThreadView>,
+    gpui::Entity<client::ThreadStore>,
+    &mut VisualTestContext,
+) {
+    let setup = setup(FakeHarness::with_reply("Working").holding(), cx).await;
+    let fake = cx.update(|cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+        cx.set_reduce_motion(true);
+        voice::init_fake(model, cx)
+    });
+    let (setup, view, store, _, cx) = run_thread(setup, 2, cx).await;
+    (setup, fake, view, store, cx)
+}
+
+#[cfg(debug_assertions)]
+fn click_mic(cx: &mut VisualTestContext) {
+    let mic = wait_for_bounds("composer-mic", cx);
+    cx.simulate_click(mic.center(), Default::default());
+    cx.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn dictation_goes_in_at_the_caret_as_one_step(cx: &mut TestAppContext) {
+    let (setup, fake, view, _, cx) = dictating_thread(voice::Model::Ready, cx).await;
+    let text = |view: &gpui::Entity<ThreadView>, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        view.read_with(cx, |view, cx| view.composer_text(cx))
+    };
+    let hear = |text: &str| fake.hear(voice::Heard::Text(text.into()));
+
+    cx.simulate_input("Please now");
+    cx.simulate_keystrokes("left left left left");
+    let idle = wait_for_bounds("composer-mic", cx);
+    click_mic(cx);
+    assert!(fake.is_listening());
+    let taken = wait_for_bounds("composer-mic", cx);
+    assert_eq!(taken.right() - idle.left(), taken.size.width);
+    assert_eq!(taken.size.width, px(62.));
+
+    hear("Fixed");
+    assert_eq!(text(&view, cx), "Please Fixed now");
+    hear("Fix the");
+    assert_eq!(text(&view, cx), "Please Fix the now");
+    click_mic(cx);
+    assert!(!fake.is_listening());
+    fake.hear(voice::Heard::Done("Fix the test".into()));
+    assert_eq!(text(&view, cx), "Please Fix the test now");
+    assert_eq!(wait_for_bounds("composer-mic", cx), idle);
+
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-z"
+    } else {
+        "ctrl-z"
+    });
+    assert_eq!(text(&view, cx), "Please now");
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn enter_sends_once_the_last_words_are_there(cx: &mut TestAppContext) {
+    let (setup, fake, view, store, cx) = dictating_thread(voice::Model::Ready, cx).await;
+    cx.update(|_, cx| cx.update_settings(|settings| settings.follow_up = FollowUp::Steer));
+    click_mic(cx);
+    fake.hear(voice::Heard::Text("And the".into()));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    assert!(!fake.is_listening());
+    assert_eq!(user_texts(&store, cx), ["First"]);
+    fake.hear(voice::Heard::Done("And the other one".into()));
+    wait_for_store(&store, cx, |store| store.items().len() > 2);
+    assert_eq!(user_texts(&store, cx), ["First", "And the other one"]);
+    view.read_with(cx, |view, cx| assert_eq!(view.composer_text(cx), ""));
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn typing_takes_over_and_escape_only_ends_dictation(cx: &mut TestAppContext) {
+    let (setup, fake, view, store, cx) = dictating_thread(voice::Model::Ready, cx).await;
+    click_mic(cx);
+    fake.hear(voice::Heard::Text("Look at".into()));
+    cx.run_until_parked();
+    cx.simulate_input("!");
+    assert!(!fake.is_listening());
+    let text = view.read_with(cx, |view, cx| view.composer_text(cx));
+    assert_eq!(text, "Look at!");
+
+    click_mic(cx);
+    assert!(fake.is_listening());
+    cx.simulate_keystrokes("escape");
+    assert!(!fake.is_listening());
+    fake.hear(voice::Heard::Done(String::new()));
+    cx.run_until_parked();
+    store.read_with(cx, |store, _| assert!(store.active_turn().is_some()));
+    view.read_with(cx, |view, _| assert!(!view.is_dictating()));
+
+    click_mic(cx);
+    fake.hear(voice::Heard::Failed(voice::VoiceError::NoMicrophone));
+    cx.run_until_parked();
+    view.read_with(cx, |view, _| assert!(!view.is_dictating()));
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn without_a_speech_model_the_mic_opens_its_setting(cx: &mut TestAppContext) {
+    let (setup, _, view, _, cx) = dictating_thread(voice::Model::Missing, cx).await;
+    let asked = Rc::new(std::cell::Cell::new(0));
+    cx.update(|_, cx| {
+        let asked = asked.clone();
+        cx.on_action(move |_: &thread_view::SetUpDictation, _| asked.set(asked.get() + 1));
+    });
+    click_mic(cx);
+    assert_eq!(asked.get(), 1);
+    view.read_with(cx, |view, _| assert!(!view.is_dictating()));
+    setup.host.shutdown().await;
+}

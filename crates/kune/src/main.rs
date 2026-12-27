@@ -78,6 +78,7 @@ fn main() {
                 tracing::error!("couldn't load remote access trust: {err:#}");
             }
             updater::init(env!("CARGO_PKG_VERSION"), cx);
+            voice::init(cx);
             app_shell::init(cx);
             thread_view::init(cx);
             thread_view::init_drafts(cx);

@@ -23,6 +23,7 @@ tracing.workspace = true
 ui = { path = "../ui" }
 updater = { path = "../updater" }
 usage = { path = "../usage" }
+voice = { path = "../voice" }
 
 [target.'cfg(windows)'.dependencies]
 which.workspace = true

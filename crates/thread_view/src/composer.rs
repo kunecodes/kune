@@ -5,15 +5,19 @@ use std::{
 };
 
 use gpui::{
-    Action, App, Bounds, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement,
-    Pixels, Point, SharedString, StatefulInteractiveElement, Styled, Window, canvas, div,
-    ease_out_quint, point, prelude::FluentBuilder, px,
+    Action, Animation, AnimationExt, App, Bounds, ClickEvent, ElementId, Hsla, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement, Styled, Window, canvas, div, ease_out_quint, fill, point,
+    prelude::FluentBuilder, px, size,
 };
+use settings::{SendKey, Settings};
 use theme::ActiveTheme;
 use ui::{
     FrameClock, GlidePlace, Icon, IconName, IconSize, Side, Spinner, TextInput, Tooltip,
-    TooltipExt, ease_out_cubic,
+    TooltipExt, ease_out_cubic, keys_text,
 };
+
+use voice::{BARS, Levels};
 
 use crate::AddFirstProject;
 
@@ -30,7 +34,14 @@ const RADIUS_TALL: f32 = 14.;
 // Deep enough for the shelf's sides to run behind the composer's corners at any radius.
 pub(crate) const SHELF_TUCK: Pixels = RADIUS_ROW;
 const MORPH: Duration = Duration::from_millis(200);
-const SEND_GAP: Pixels = px(4.);
+pub(crate) const SEND_GAP: Pixels = px(4.);
+const MIC_GAP: Pixels = px(6.);
+pub(crate) const TAKEOVER: Duration = Duration::from_millis(260);
+const BAR: Pixels = px(2.);
+const BAR_HEIGHT: Pixels = px(16.);
+// A bar's height without any sound, of its height with the most.
+const BAR_MIN: f32 = 0.14;
+const BAR_FPS: f32 = 30.;
 // The timeline fades in once the composer sliding down over it is nearly there.
 const TIMELINE_DELAY: Duration = Duration::from_millis(160);
 const TIMELINE_FADE: Duration = Duration::from_millis(220);
@@ -375,7 +386,6 @@ pub(crate) fn send_button(
     div()
         .id(id)
         .flex_none()
-        .ml(SEND_GAP)
         .size(CONTROL)
         .flex()
         .items_center()
@@ -390,4 +400,140 @@ pub(crate) fn send_button(
                 .on_click(on_click)
         })
         .with_tooltip(tooltip.side(Side::Top))
+}
+
+#[derive(Clone)]
+pub(crate) enum MicMode {
+    // No speech model yet.
+    Missing,
+    // In percent.
+    Downloading(u32),
+    Idle,
+    On { levels: Levels },
+    // The microphone is off, and the last words are on their way.
+    Finishing,
+}
+
+// Together with the send button it's always as wide: `taken` is how far it's grown over it, from 0
+// to 1.
+pub(crate) fn mic_button(
+    mode: MicMode,
+    taken: f32,
+    radius: Pixels,
+    on_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    const ID: &str = "composer-mic";
+    let colors = &cx.theme().colors;
+    let (hover, text) = (colors.hover, colors.text);
+    let tooltip = match &mode {
+        MicMode::Missing => {
+            Tooltip::new("No speech model").meta("Click to download it in Settings")
+        }
+        MicMode::Downloading(percent) => {
+            Tooltip::new(format!("Downloading speech model, {percent}%"))
+        }
+        MicMode::Idle | MicMode::Finishing => Tooltip::new("Dictate"),
+        MicMode::On { .. } => Tooltip::new("Finish dictating").meta(match cx.settings().send_key {
+            SendKey::Enter => "Enter sends".to_owned(),
+            SendKey::ModEnter => format!("{} sends", keys_text("secondary-enter")),
+        }),
+    };
+    let color = match mode {
+        MicMode::Missing | MicMode::Downloading(_) => colors.muted.opacity(0.5),
+        _ => colors.muted,
+    };
+    let icon = match mode {
+        // Usually over before the button is back.
+        MicMode::Finishing if taken == 0. => {
+            Spinner::new().size(IconSize::Medium).into_any_element()
+        }
+        _ => Icon::new(IconName::Microphone)
+            .icon_size(IconSize::Medium)
+            .text_color(color)
+            .group_hover(ID, move |style| style.text_color(text))
+            .into_any_element(),
+    };
+    let layer = |opacity: f32| {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(opacity.clamp(0., 1.))
+    };
+    let levels = match mode {
+        MicMode::On { levels } => levels,
+        _ => Levels::default(),
+    };
+    div()
+        .id(ID)
+        .debug_selector(|| ID.into())
+        .group(ID)
+        .relative()
+        .flex_none()
+        .w(CONTROL + (CONTROL + MIC_GAP) * taken)
+        .h(CONTROL)
+        .rounded(radius)
+        .overflow_hidden()
+        .cursor_pointer()
+        .bg(hover.opacity(hover.a * taken))
+        .hover(move |style| style.bg(hover))
+        .on_mouse_down(MouseButton::Left, on_press)
+        .on_click(on_click)
+        .when(taken < 0.5, |this| {
+            this.child(layer(1. - 2. * taken).child(icon))
+        })
+        .when(taken > 0., |this| {
+            this.child(layer(2. * taken - 1.).child(waveform(levels, text, cx)))
+        })
+        .with_tooltip(tooltip.side(Side::Top))
+}
+
+// The send button, which goes as the mic button takes its place.
+pub(crate) fn beside_mic(send: impl IntoElement, taken: f32) -> impl IntoElement {
+    div()
+        .flex_none()
+        .w((CONTROL + MIC_GAP) * (1. - taken))
+        .h(CONTROL)
+        .flex()
+        .justify_end()
+        .when(taken > 0., |this| this.overflow_hidden())
+        .opacity(1. - taken)
+        .when(taken < 1., |this| this.child(send))
+}
+
+fn waveform(levels: Levels, color: Hsla, cx: &App) -> impl IntoElement {
+    let count = BARS as f32;
+    let root = div().w(BAR * (count * 2. - 1.)).h(BAR_HEIGHT);
+    if cx.reduce_motion() {
+        return root
+            .child(bars(move || [0.5; BARS], color))
+            .into_any_element();
+    }
+    let animation = Animation::new(Duration::from_secs(1))
+        .repeat()
+        .with_max_fps(BAR_FPS);
+    root.with_animation("composer-waveform", animation, move |root, _| {
+        let levels = levels.clone();
+        root.child(bars(move || levels.bars(Instant::now()), color))
+    })
+    .into_any_element()
+}
+
+fn bars(of: impl FnOnce() -> [f32; BARS] + 'static, color: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            for (i, level) in of().into_iter().enumerate() {
+                let height = bounds.size.height * (BAR_MIN + (1. - BAR_MIN) * level);
+                let x = bounds.left() + BAR * (2 * i) as f32;
+                let bar = Bounds::new(point(x, bounds.center().y - height / 2.), size(BAR, height));
+                window.paint_quad(fill(bar, color).corner_radii(BAR / 2.));
+            }
+        },
+    )
+    .size_full()
 }

@@ -68,6 +68,7 @@ export function writeBundle(dev: boolean, executable: string, icns: string): str
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>LSMinimumSystemVersion</key><string>10.15.7</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>To write what you say when you dictate. It stays on this Mac.</string>
 </dict>
 </plist>
 `,

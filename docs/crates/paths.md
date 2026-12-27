@@ -7,3 +7,4 @@ Where Kune keeps its files: `KUNE_HOME`, else `~/.kune` (`~/.kune.dev` in debug 
 - `home_dir()` is read once, so setting `KUNE_HOME` later in the process does nothing.
 - `identity_dir()` holds private keys and, on macOS, the refresh token, and is made readable by the user only (on Unix).
 - `link_previews_dir()` is only a cache, safe to delete.
+- `speech_models_dir()` holds what [`voice`](voice.md) downloads, a folder per model.

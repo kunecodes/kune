@@ -33,7 +33,7 @@ Then inside `run`:
 4. `ui`. Then, if anything so far failed, `startup_error::show` instead of the rest; in a process started by an update, just quitting, so that `hand_over` goes back to the old version.
 5. `link_preview`, then `command_palette` and `sidebar`, which bind keys. The palette's bindings must come after `ui::init`'s: at the same depth the later one wins.
 6. `keymap::init`, then `account::init`, then `devices::init`, which needs `Account`, `Hosts` and `remote_callers`. If `devices::init` fails, the app runs without remote access, so use `Devices::try_global`.
-7. `updater::init`, before the window: the shell observes it. `app_shell::init` and `thread_view::init`, which register their commands with [`keymap`](keymap.md). `thread_view::init_drafts` and `file_view::init_unsaved` must run before the window opens: `Drafts::global` and `Unsaved::global` otherwise make a store that's never saved.
+7. `updater::init`, before the window: the shell observes it. `voice::init` too: a `ThreadView` made before it has no mic button. `app_shell::init` and `thread_view::init`, which register their commands with [`keymap`](keymap.md). `thread_view::init_drafts` and `file_view::init_unsaved` must run before the window opens: `Drafts::global` and `Unsaved::global` otherwise make a store that's never saved.
 8. `open_window`, with `AppShell::new` as the root view, or `restart::take_over`, which opens it when the old version says where.
 
 ## Restarting into an update

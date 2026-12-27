@@ -42,6 +42,9 @@ pub struct DeviceSettings {
     // Those agents can't see or use.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocked_apps: Vec<BlockedApp>,
+    // `None` for the system's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub microphone: Option<Microphone>,
 }
 
 impl DeviceSettings {
@@ -68,6 +71,7 @@ impl Default for DeviceSettings {
             computer_use_asks: true,
             computer_use_types: true,
             blocked_apps: Vec::new(),
+            microphone: None,
         }
     }
 }
@@ -83,6 +87,14 @@ pub struct BlockedApp {
     pub ids: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub programs: Vec<PathBuf>,
+}
+
+// The name is for when it isn't connected.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Microphone {
+    pub id: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

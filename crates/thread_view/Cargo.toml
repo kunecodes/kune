@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 gpui.workspace = true
+futures.workspace = true
 html_page = { path = "../html_page" }
 image.workspace = true
 jiff.workspace = true
@@ -27,12 +28,13 @@ settings = { path = "../settings" }
 theme = { path = "../theme" }
 ui = { path = "../ui" }
 usage = { path = "../usage" }
+voice = { path = "../voice" }
 
 [dev-dependencies]
-futures.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
 host = { path = "../host" }
 identity = { path = "../identity" }
 settings = { path = "../settings", features = ["test-support"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+voice = { path = "../voice", features = ["test-support"] }

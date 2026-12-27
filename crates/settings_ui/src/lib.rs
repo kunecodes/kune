@@ -10,6 +10,7 @@ mod providers;
 mod terminal;
 mod updates;
 mod view;
+mod voice;
 mod worktrees;
 
 use std::{rc::Rc, sync::Arc};
@@ -59,6 +60,14 @@ pub fn show_devices(cx: &mut App) {
 pub fn show_usage(cx: &mut App) {
     cx.set_global(Requested {
         category: Category::Providers,
+        project: None,
+    });
+}
+
+// The same for Voice.
+pub fn show_voice(cx: &mut App) {
+    cx.set_global(Requested {
+        category: Category::Voice,
         project: None,
     });
 }

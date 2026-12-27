@@ -106,6 +106,11 @@ pub fn worktrees_dir() -> &'static Path {
     &PATH
 }
 
+pub fn speech_models_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| data_dir().join("speech_models"));
+    &PATH
+}
+
 pub fn link_previews_dir() -> &'static Path {
     static PATH: LazyLock<PathBuf> =
         LazyLock::new(|| home_dir().join("cache").join("link_previews"));

@@ -23,7 +23,8 @@ Timeline:
 
 Composer:
 
-- `composer.rs`: the box. `Shape` morphs between one row and two; `send_button`, `attach_button`, and the `measure_*` helpers.
+- `composer.rs`: the box. `Shape` morphs between one row and two; `send_button`, `attach_button`, `mic_button` with its `waveform`, and the `measure_*` helpers.
+- `dictation.rs`: `Dictation`, what's said on its way into the composer ([how](#dictating)).
 - `composer_menu.rs`: `ComposerMenu`, the list for `@`, `/` and `$`.
 - `placeholder.rs`: the composer's placeholder lines by `Moment` (new chat, reply, stopped, and one per `FollowUp`). A line with a sigil in it is a tip, shown only if `opens_menu` says its menu opens.
 - `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`), and `clears_goal`.
@@ -129,6 +130,16 @@ When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef` (with
 Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. `can_send` waits until all are `PendingState::Ready`. Sent files draw from the host's copy (`ImageRef::Stored`), or from the composer's preview if they were sent from this view (`take_outgoing`). Images a message links to (`ImageRef::Linked`) are loaded per message.
 
 `drop_hint` covers the composer while files are dragged over the view, but takes no input: the whole view is what they're dropped on.
+
+### Dictating
+
+[`voice`](voice.md) listens and gives text; `dictation.rs` puts it in the composer.
+
+1. `press_mic` starts on the press, not the click, so no word is missed. `dictate` takes the selection as the place for the text.
+2. Each `Heard::Text` is everything said so far, so `write_heard` replaces what it wrote before (`TextInput::revise`). If the text there isn't what it wrote (`Dictation::is_intact`), the user changed it, and dictating ends.
+3. A click, escape (`FinishDictating`) or leaving the view calls `finish_dictating`, which turns the microphone off. The last words come a moment later, as `Heard::Done`. Enter does the same with `Then::Send`, and the message goes once they're there. Going to another app doesn't end it.
+
+The mic and send buttons always take the same room together, or the composer could change its shape: `takeover` is how far the mic has grown over send. Without a model the button is dimmed and opens the settings (`SetUpDictation`, handled by the [shell](app_shell.md)). Without a `Voice` global, as in most tests, there's no button.
 
 ### The composer's place
 

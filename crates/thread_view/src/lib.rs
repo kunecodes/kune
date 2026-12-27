@@ -12,6 +12,7 @@ mod composer;
 mod composer_menu;
 mod context;
 mod diagrams;
+mod dictation;
 mod drafts;
 mod goal;
 mod mcp;
@@ -33,7 +34,7 @@ mod tools;
 mod updates;
 mod usage_notice;
 
-use gpui::{App, actions};
+use gpui::{App, KeyBinding, actions};
 use keymap::Command;
 
 pub use changes::file_diff;
@@ -55,7 +56,10 @@ actions!(
         CycleAccess,
         AcceptSuggestion,
         // The app shell opens the folder browser for it.
-        AddFirstProject
+        AddFirstProject,
+        // The app shell opens the settings for it.
+        SetUpDictation,
+        FinishDictating
     ]
 );
 
@@ -66,6 +70,8 @@ const CONTEXT: &str = "ThreadView";
 const CYCLE_ACCESS_CONTEXT: &str = "((ThreadView > TextInput) && !MentionMenu) || AppShell";
 // As deep as the text input's own `tab`, which it falls back to with nothing to accept.
 const ACCEPT_SUGGESTION_CONTEXT: &str = "ThreadView > TextInput";
+// Around the composer while the microphone is on.
+const DICTATING: &str = "Dictating";
 
 // Call after `keymap::init`.
 pub fn init(cx: &mut App) {
@@ -73,6 +79,8 @@ pub fn init(cx: &mut App) {
     model_picker::init(cx);
     project_picker::init(cx);
     composer_menu::init(cx);
+    let dictating = Some("Dictating > TextInput");
+    cx.bind_keys([KeyBinding::new("escape", FinishDictating, dictating)]);
     keymap::register(
         cx,
         [

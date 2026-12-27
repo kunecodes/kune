@@ -1,0 +1,39 @@
+# voice
+
+The microphone and speech to text, for the device whose window it is. Nothing said leaves it, and hosts only ever get the text as an ordinary message, so it works with every agent and with remote hosts. The composer's side is [`thread_view`](thread_view.md#dictating)'s, the settings page [`settings_ui`](settings_ui.md)'s.
+
+## Map
+
+- `src/voice.rs`: `Voice`, a global entity (`init`, `Voice::global`): `model` (`Model`), `download`, `cancel_download`, `remove`, `error`; `find_microphones`, `microphones`; `listen`, which gives a `Listening` and a stream of `Heard`. `Fake` and `init_fake` stand in for the microphone and the model in other crates' tests (feature `test-support`).
+- `src/model.rs`: which model (`NAME`, `URL`, `FILES`, `SIZE`), and `Store`: is it installed, the download, the removal. Blocking.
+- `src/microphone.rs`: `Microphones::find`; `open`, a microphone on a thread of its own; `Levels`, how loud it was lately, for the bars in the composer.
+- `src/recognizer.rs`: the thread with the model. `run` takes `Job`s, a `Session` is one time listening.
+- `src/lib.rs`: `Heard`, `VoiceError`.
+
+## How it works
+
+**The model** is NVIDIA's Nemotron Speech Streaming 0.6B, English only, run by `sherpa-onnx` on the CPU. It comes from Hugging Face at a pinned commit, only when asked to in the settings. Each file is written as `.part` and gets its name once its size and SHA-256 are right, so `is_installed` only looks at sizes. A failed download goes on where it ended (`Range`); a cancelled one is deleted.
+
+**Listening.** `Voice::listen` starts a session on the recognizer's thread and opens the microphone, both at once: loading the model takes seconds, and what's heard meanwhile waits in the queue. The microphone sends `Job::Audio` as it comes; every 160 ms the model has a step's worth, and the text goes out as `Heard::Text` if it changed. It's always the whole text, and later ones can change earlier words.
+
+`Listening::finish` closes the microphone, lets the last words out and ends with `Heard::Done`. Dropping it closes the microphone without. The model is unloaded after `UNLOAD_AFTER` without use.
+
+**The microphone** is `DeviceSettings::microphone`, or the system's. If the chosen one isn't there, or is unplugged while listening, it's the system's (`Heard::Fallback`); the next session tries the chosen one again. `Heard::Silent` says when nothing at all comes in, as from a muted headset.
+
+## Changing things
+
+- **Another model:** `NAME`, `URL` and `FILES`; a new `NAME`, or the old files pass for it. `load` in `recognizer.rs` if it's another kind. Try it with fast and short speech, a lone "stop" too, and compare how long it works to how long you talk: over about 70% it falls behind on slower computers.
+- **Another language** needs another model, chosen in the settings.
+
+## Gotchas
+
+- `LEAD` and `TAIL` are silence put around what's said. Without them the model misses a lone first word, and cuts the last one's end.
+- cpal puts each thread it's used on in COM's single-threaded mode, for good. Never use it on the background executor: that's Windows' own pool, and Windows opens the default audio devices on it too, which then fails with "Cannot change thread mode after it is set". `start` opens the default microphone by its ID for the same reason, in case something else does that.
+- cpal's streams can't change threads on every system, so the one that opens a microphone keeps it.
+- `tokens.txt` is handed over as bytes. By path, the library opens it in Windows' own encoding, which fails for a user name like Jörg.
+- `sherpa-onnx-sys` downloads its prebuilt libraries when it's first built; `SHERPA_ONNX_LIB_DIR` points it to a copy. They use the static C runtime, as release builds do. Debug builds don't, so linking one warns with `LNK4098`; it works, and `crates/kune/build.rs` hides it for the app.
+- macOS asks for the microphone with the text in `scripts/bundle.ts` (`NSMicrophoneUsageDescription`), and refuses it to an app without one.
+
+## Tests
+
+`cargo test -p voice`: the download against a local server, the levels and the names. Nothing covers the real model or a real microphone: try those in the app.

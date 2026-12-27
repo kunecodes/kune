@@ -1,0 +1,44 @@
+mod microphone;
+mod model;
+mod recognizer;
+mod voice;
+
+pub use microphone::{BARS, Levels, Microphones};
+pub use model::SIZE;
+#[cfg(feature = "test-support")]
+pub use voice::{Fake, init_fake};
+pub use voice::{Listening, Model, Voice, init};
+
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+pub enum VoiceError {
+    #[error("No microphone found")]
+    NoMicrophone,
+    #[error("Kune isn't allowed to use the microphone")]
+    Denied,
+    #[error("Couldn't use the microphone: {0}")]
+    Microphone(String),
+    #[error("The speech model didn't load. Remove it in Settings and download it again")]
+    Model,
+    #[error("Couldn't download it: {0}")]
+    Network(String),
+    #[error("Couldn't save it: {0}")]
+    Disk(String),
+    #[error("The download was damaged, try again")]
+    Damaged,
+    #[error("Cancelled")]
+    Cancelled,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Heard {
+    // Everything said since listening began. Later ones can change earlier words.
+    Text(String),
+    // The last one, once `Listening::finish` has let the last words out.
+    Done(String),
+    // The chosen microphone isn't there, so it's this one.
+    Fallback { chosen: String, used: String },
+    // Whether nothing at all comes from the microphone, as when it's muted.
+    Silent(bool),
+    // It's over.
+    Failed(VoiceError),
+}

@@ -321,7 +321,7 @@ fn small(text: impl Into<SharedString>) -> Text {
     Text::new(text).size(TextSize::Small).color(Color::Muted)
 }
 
-fn progress_bar(fraction: f32, cx: &App) -> impl IntoElement {
+pub(crate) fn progress_bar(fraction: f32, cx: &App) -> impl IntoElement {
     let colors = &cx.theme().colors;
     div()
         .h(px(4.))

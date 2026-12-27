@@ -4,7 +4,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 
 ## Map
 
-- `src/lib.rs`: `SettingsModal`, rendered by `AppShell` with its `settings_open`, sized as a fraction of the window between a minimum and maximum (`WIDTH`, `MIN_WIDTH`, …); `show_devices` and `ShowDeviceSettings`, which open it on Devices; `show_usage` and `OpenSettings`, on Providers.
+- `src/lib.rs`: `SettingsModal`, rendered by `AppShell` with its `settings_open`, sized as a fraction of the window between a minimum and maximum (`WIDTH`, `MIN_WIDTH`, …); `show_devices` and `ShowDeviceSettings`, which open it on Devices; `show_usage` and `OpenSettings`, on Providers; `show_voice`, on Voice, for the shell's `SetUpDictation`.
 - `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, `font_size_row`, `choose_file` (the system's dialog), and the rows of Appearance, Notifications, Threads and Files.
 - `src/keyboard.rs`: Keyboard: `items`, sorted by `GROUPS`, a `shortcut_row` each, and `ShortcutFold`, one row that opens onto several alike.
 - `src/apps.rs`: Computer use: `items`, `device_switch_row`, `access_row` for each permission macOS doesn't give Kune yet (`missing`), and the apps that are blocked, with the `Picker` to add one. It lists apps with `computer_use::apps` itself, as they're this device's.
@@ -13,6 +13,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 - `src/projects.rs`: Projects: the list of every host's (`items`, a `project_row` each) and a project's own page (`project_items`): `NameRow`, `IconRow`, `RemoveRow`. `HostHeading` has each host's "Add project". `remove_project` is also the [sidebar](sidebar.md)'s, and `removal_note` is for its dialog; `RemoveRow` has shorter words of its own.
 - `src/project_secrets.rs`: the "Secrets" section of a project's page (`items`): `AddRow`, and a `SecretRow` per name to change its value or remove it.
 - `src/folder_browser.rs`: `FolderBrowser`, the picker for every folder the app asks for, and `folder_browser_modal`; also the [sidebar](sidebar.md)'s, the [shell](app_shell.md)'s and the welcome screen's. `new` adds the folder as a project on its host, `choose` only hands it over. `pick_with_system` opens the system's picker instead, on this device only, as it can't see the others. `open_browser` and `open_browser_modal` are for rows without a view, which keep it in an `OpenBrowser`.
+- `src/voice.rs`: Voice: the speech model's row (`model_row`) and the microphone's, which looks for microphones as long as it's shown (`Looking`). Both are [`voice`](voice.md)'s state.
 - `src/terminal.rs`: Terminal, and `shells`, which finds the ones on this device to choose from.
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
 - `src/account.rs`: Account: who's signed in (`profile_row`), signing in and out, and deleting the account (`DeleteRow`).
@@ -64,7 +65,7 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 
 - Labels are also element IDs (the reset dot, the switch), so they must be unique across the whole dialog: a search shows several categories at once.
 - The first item of a page needs a section: headings are all as high as the ones with a button, so the first card doesn't jump between pages.
-- In a default-size window the sidebar just fits its groups. Another category or group makes it scroll, and it has no scrollbar.
+- In a default-size window the sidebar just fits its groups, without the Developer one of debug builds. Another category or group makes it scroll, and it has no scrollbar.
 - Row closures should read settings when they run, not when the item is built.
 - A control inside a clickable row (`agent_row`'s Update and switch) sits in `keep_click`, which stops propagation, or the click also toggles the row. `ui::Button` doesn't stop it.
 - Escape in a row's text field also closes the dialog, since `TextInput` passes it on.
