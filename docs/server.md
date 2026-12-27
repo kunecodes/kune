@@ -10,6 +10,7 @@ Backend for kune.codes: accounts, desktop sign-in, the device directory, and the
 | `src/app.ts` | `createApp`: mounts the routes. Tests use it too |
 | `src/config.ts` | `loadConfig`: the environment variables |
 | `src/db.ts` | `connect`, `migrate` |
+| `src/limits.ts` | Sign-in limits: `DEFAULT_SIGN_IN_LIMITS`, `RateLimiter`, `clientKey` (who's asking) |
 | `src/tokens.ts` | Random tokens, their hashes, PKCE |
 | `src/email.ts` | `createMailer`, `signInEmail` |
 | `src/auth/web.ts` | `webAuth`: the browser's side of signing in, GitHub and email |
@@ -21,7 +22,7 @@ Backend for kune.codes: accounts, desktop sign-in, the device directory, and the
 | `src/relay/relay.ts` | `createRelay`: sockets, routing, control messages. `CLOSE` |
 | `src/relay/frames.ts` | `parseHeader`, `stampSender` |
 | `src/relay/registry.ts` | `Registry`: which device has which socket |
-| `src/relay/limits.ts` | `DEFAULT_LIMITS`, `TokenBucket` |
+| `src/relay/limits.ts` | The relay's: `DEFAULT_LIMITS`, `TokenBucket` |
 | `migrations/` | The schema, numbered SQL files |
 | `deploy/` | `kune-deploy` and `kune-server.service`, both installed on the server by hand |
 
@@ -56,6 +57,7 @@ In `server/`: `bun run dev` (reloads), `bun run migrate`, `bun run typecheck`. `
 | `PORT` | Default `8787`. |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | Callback `{PUBLIC_URL}/auth/github/callback`. Without them there's no GitHub button. |
 | `RESEND_API_KEY`, `EMAIL_FROM` | Without the key, sign-in links are printed to the console. |
+| `EMAILS_PER_DAY` | Sign-in emails to everyone together, at most a quarter of them in an hour. Default `100`; keep it within the Resend plan. |
 
 The sign-in pages read the repo's `assets/` (themes, fonts, icons), so deploy it alongside `server/`.
 
@@ -67,11 +69,11 @@ The sign-in pages read the repo's `assets/` (themes, fonts, icons), so deploy it
 - The SSH key (`KUNE_DEPLOY_KEY` in GitHub) can only run `kune-deploy`, as a user of the same name that can't read the settings in `/etc/kune-server.env`. Other sites run on that machine: don't give the key more.
 - Changes in `deploy/` reach the server only when copied there: `kune-deploy` to `/usr/local/bin/`, the unit to `/etc/systemd/system/`.
 - Bun's version is set in both places: in the workflows, and as `/usr/local/bin/bun` on the server.
-- Caddy serves `api.kune.codes`. Its DNS record bypasses Cloudflare's proxy, since the relay's connections are long-lived.
+- Caddy serves `api.kune.codes`. The sign-in limits go by the address it adds to `X-Forwarded-For`; without that, everyone counts as one. Its DNS record bypasses Cloudflare's proxy, since the relay's connections are long-lived.
 
 ## Data
 
-Tables: `users`, `identities` (a user's GitHub or email), `devices`, `sessions`, `device_key_revocations`, and for signing in `auth_requests`, `auth_codes`, `email_tokens`. Tokens are stored as hashes.
+Tables: `users`, `identities` (a user's GitHub or email), `devices`, `sessions`, `device_key_revocations`, `retired_refresh_tokens`, and for signing in `auth_requests`, `auth_codes`, `email_tokens`, `emails_sent`. Tokens are stored as hashes.
 
 - Migrations are append-only and run on start.
 - Device IDs aren't secret, so a device is only unique within its account; another account's answers `not_found`.
@@ -87,7 +89,13 @@ Tables: `users`, `identities` (a user's GitHub or email), `devices`, `sessions`,
 - Redirects go only to a loopback `/callback` (`isLoopbackRedirect`).
 - A verified email address links to the existing user, whichever way they signed in before.
 - `GET /auth/email/verify` only shows a button, since mail scanners follow links; the `POST` signs in.
-- Refresh tokens rotate, and presenting an old one ends the session.
+- Refresh tokens rotate (`rotate`). The reply with the new one can get lost, so the one just replaced works again for a short while; trying again doesn't extend that. Any other replaced token (`retired_refresh_tokens`) ends the session, also a new one that was given up for a retry: if it's used after all, two are using the session.
+
+**Limits** (`src/limits.ts`): pages, started sign-ins, emails and token requests, per IP address and in all.
+
+- An address's emails are counted per IP first, so nobody can block someone else's sign-in from one place. The count from all places is higher, and only there against flooding a mailbox.
+- The limits on emails per address and in all are counted in the database, under a lock, so a restart or a burst doesn't get around them. The rest is in memory.
+- Too many token requests answer 503, not 429: apps from before the limits sign out on any 4xx from a refresh.
 
 ## Relay
 
@@ -97,6 +105,7 @@ On connecting, a device gets `ready` with the account's devices and revoked keys
 
 The HTTP routes tell the relay what changed (`signedIn`, `deviceChanged`, `deviceRemoved`, `sessionEnded`, `accountDeleted` on `Relay`), and it closes sockets or sends `device_updated` and `device_revoked`.
 
+- One account can send any amount of frames to made-up device IDs, so a frame never runs a query or leaves anything behind: `directories` has the devices of accounts that are connected, and handshakes are only counted for devices that are.
 - It never reads a payload and stores nothing. The registry is in memory, so it runs as one process.
 - It routes only within the sender's account and overwrites `peer` with the sender.
 - `ready` comes first; nothing is routed before it. Epochs only go up, also across restarts.
@@ -117,5 +126,5 @@ The HTTP routes tell the relay what changed (`signedIn`, `deviceChanged`, `devic
 
 `bun run test` in `server/`, on `TEST_DATABASE_URL`.
 
-- `test/auth.test.ts`, `test/me.test.ts`, `test/devices.test.ts`, `test/relay.test.ts`. `test/support.ts: testApp` makes an app on an empty schema, `test/sign-in.ts: signInDevice` a signed-in device.
+- `test/auth.test.ts`, `test/limits.test.ts`, `test/me.test.ts`, `test/devices.test.ts`, `test/relay.test.ts`. `test/support.ts: testApp` makes an app on an empty schema, `test/sign-in.ts: signInDevice` a signed-in device, each from its own IP address (`from`).
 - `test/relay-fixture.ts` runs the real relay for `crates/remote`'s tests.

@@ -3,19 +3,24 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import type { Config } from "../config.ts";
 import type { Db } from "../db.ts";
 import type { Mailer } from "../email.ts";
+import { clientKey, MINUTE, RateLimiter, type SignInLimits } from "../limits.ts";
 import { hashToken, minutesFromNow, randomToken } from "../tokens.ts";
 import { AuthError, completeRequest, upsertUser } from "./accounts.ts";
 import { checkEmailPage, confirmEmailPage, errorPage, signInPage } from "./pages.ts";
 
 const REQUEST_TTL_MINUTES = 15;
-const EMAIL_WINDOW_MINUTES = 15;
-const EMAILS_PER_WINDOW = 3;
+const EMAIL_LOCK = 7_234_002;
 const GITHUB_STATE_COOKIE = "kune_github_state";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export function webAuth(sql: Db, config: Config, mailer: Mailer) {
+export function webAuth(sql: Db, config: Config, mailer: Mailer, limits: SignInLimits) {
     const app = new Hono();
+    const pages = new RateLimiter(limits.pagesPerMinute, MINUTE);
+    const starts = new RateLimiter(limits.startsPerQuarterHour, 15 * MINUTE);
+    const allStarts = new RateLimiter(limits.allStartsPerMinute, MINUTE);
+    const emails = new RateLimiter(limits.emailsPerHour, 60 * MINUTE);
+    const addressEmails = new RateLimiter(limits.addressEmailsPerQuarterHour, 15 * MINUTE);
     for (const font of ["Geist-Regular.ttf", "Geist-Medium.ttf", "Geist-SemiBold.ttf"]) {
         const file = Bun.file(new URL(`../../../assets/fonts/${font}`, import.meta.url));
         app.get(`/${font}`, () => new Response(file, {
@@ -26,6 +31,12 @@ export function webAuth(sql: Db, config: Config, mailer: Mailer) {
     const fail = (c: Context, message: string, status: 400 | 403 | 429 | 502 = 400) =>
         c.html(errorPage(message), status);
 
+    // After the fonts, so they don't count.
+    app.use(async (c, next) => {
+        if (!pages.take(clientKey(c))) return fail(c, "Too many requests. Wait a minute and try again.", 429);
+        await next();
+    });
+
     app.get("/desktop", async (c) => {
         const challenge = c.req.query("code_challenge") ?? "";
         const method = c.req.query("code_challenge_method");
@@ -34,6 +45,9 @@ export function webAuth(sql: Db, config: Config, mailer: Mailer) {
         if (!/^[A-Za-z0-9_-]{43}$/.test(challenge) || method !== "S256") return fail(c, "Missing or invalid PKCE challenge.");
         if (!isLoopbackRedirect(redirectUri)) return fail(c, "Invalid redirect address.");
         if (!state || state.length > 200) return fail(c, "Missing or invalid state.");
+        if (!starts.take(clientKey(c)) || !allStarts.take()) {
+            return fail(c, "Too many sign-ins. Wait a few minutes and try again.", 429);
+        }
         const id = Bun.randomUUIDv7();
         await sql`
             insert into auth_requests (id, code_challenge, redirect_uri, client_state, expires_at)
@@ -108,12 +122,29 @@ export function webAuth(sql: Db, config: Config, mailer: Mailer) {
         const emailError = (message: string, status: 400 | 429 | 502) =>
             c.html(signInPage(id, config.github !== null, email, message), status);
         if (!EMAIL.test(email) || email.length > 254) return emailError("Enter a valid email address.", 400);
-        const [{ count }] = await sql`
-            select count(*)::int as count from email_tokens
-            where email = ${email} and created_at > ${minutesFromNow(-EMAIL_WINDOW_MINUTES)}`;
-        if (count >= EMAILS_PER_WINDOW) return emailError("Too many sign-in emails. Wait a few minutes.", 429);
+        const client = clientKey(c);
+        if (!addressEmails.take(`${client} ${email}`) || !emails.take(client)) {
+            return emailError("Too many sign-in emails. Wait a few minutes.", 429);
+        }
         const token = randomToken();
-        await sql.begin(async (tx) => {
+        const refused = await sql.begin(async (tx) => {
+            // One at a time, so the counts hold.
+            await tx`select pg_advisory_xact_lock(${EMAIL_LOCK})`;
+            const [{ count }] = await tx`
+                select count(*)::int as count from email_tokens
+                where email = ${email} and created_at > ${minutesFromNow(-60)}`;
+            if (count >= limits.addressEmailsPerHour) return "Too many sign-in emails. Try again in an hour.";
+            await tx`delete from emails_sent where sent_at < ${minutesFromNow(-24 * 60)}`;
+            const [sent] = await tx`
+                select count(*)::int as day,
+                       (count(*) filter (where sent_at > ${minutesFromNow(-60)}))::int as hour
+                from emails_sent`;
+            // A quarter of the day's at most in an hour, so a burst can't take the whole day's.
+            if (sent.day >= config.emailsPerDay || sent.hour >= Math.ceil(config.emailsPerDay / 4)) {
+                console.warn(`[auth] sign-in email limit reached: ${sent.hour} in an hour, ${sent.day} in a day`);
+                return "We can't send more sign-in emails right now. Try again later.";
+            }
+            await tx`insert into emails_sent default values`;
             await tx`select id from auth_requests where id = ${id} for update`;
             await tx`
                 update email_tokens set expires_at = now()
@@ -121,7 +152,9 @@ export function webAuth(sql: Db, config: Config, mailer: Mailer) {
             await tx`
                 insert into email_tokens (token_hash, email, request_id, expires_at)
                 values (${hashToken(token)}, ${email}, ${id}, ${request.expires_at})`;
+            return null;
         });
+        if (refused) return emailError(refused, 429);
         try {
             await mailer.sendSignInLink(email, `${config.publicUrl}/auth/email/verify?token=${token}`, request.expires_at);
         } catch (error) {

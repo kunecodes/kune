@@ -312,6 +312,28 @@ describe("relay", () => {
         pc.ws.close();
     });
 
+    test("frames to devices that aren't there leave nothing behind and ask no database", async () => {
+        const a = await signIn("absent@example.com", A);
+        await signIn("absent@example.com", B);
+        const laptop = await connect(a.token);
+        const reasons = async (peer: string) => {
+            for (let i = 0; i < 5; i++) laptop.ws.send(frame(peer, { kind: 1 }));
+            const found = new Set<string>();
+            for (let i = 0; i < 5; i++) found.add((await laptop.control("undeliverable")).reason);
+            return [...found];
+        };
+        // Never "busy": no handshakes are counted for them.
+        expect(await reasons("01930000-0000-7000-8000-00000000dead")).toEqual(["unknown_device"]);
+        await sql`delete from devices where id = ${B} and user_id = ${a.userId}`;
+        expect(await reasons(B)).toEqual(["offline"]);
+
+        await signIn("absent@example.com", C, { public_key: "05".repeat(32) });
+        expect(await reasons(C)).toEqual(["offline"]);
+        await app.request(`/api/devices/${C}`, { method: "DELETE", headers: { Authorization: `Bearer ${a.token}` } });
+        expect(await reasons(C)).toEqual(["unknown_device"]);
+        laptop.ws.close();
+    });
+
     test("a socket sending too much is closed", async () => {
         const a = await signIn("flood@example.com", A);
         await signIn("flood@example.com", B);
