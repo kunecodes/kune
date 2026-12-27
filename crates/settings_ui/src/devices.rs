@@ -31,7 +31,7 @@ const SIGN_IN_WHY: &str =
 
 pub(crate) fn items(cx: &App) -> Vec<Item> {
     let Some(devices) = Devices::try_global(cx) else {
-        return vec![item("Devices", None, &[], |cx| {
+        return vec![item("Devices", Some(YOUR_DEVICES), &[], |cx| {
             empty_state(
                 IconName::ShieldWarning,
                 "Devices aren't available",

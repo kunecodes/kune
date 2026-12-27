@@ -186,7 +186,7 @@ fn command_entry(command: &Command, cx: &App) -> Entry {
         "Projects" => IconName::Folder,
         "Threads" => IconName::ChatRound,
         "Tabs" => IconName::Tab,
-        "Workbench" => IconName::SidebarLeft,
+        "Panels" => IconName::SidebarLeft,
         _ => IconName::Bolt,
     };
     Entry {

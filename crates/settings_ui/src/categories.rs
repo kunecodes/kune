@@ -3,8 +3,6 @@ use std::{
     rc::Rc,
 };
 
-use keymap::Command;
-
 use client::Client;
 use gpui::{
     AnimationExt, AnyElement, App, Div, ElementId, FontWeight, InteractiveElement, IntoElement,
@@ -18,8 +16,8 @@ use settings::{ChatWidth, FollowUp, ModelRef, SendKey, Settings, SyncedSettings,
 use theme::{ActiveTheme, Theme};
 
 use ui::{
-    Align, Button, Color, Icon, IconName, IconSize, Select, SelectOption, ShortcutInput, Side,
-    Slider, Switch, Text, TextSize, Tooltip, TooltipExt,
+    Align, Button, Color, Icon, IconName, IconSize, Select, SelectOption, Side, Slider, Switch,
+    Text, TextSize, Tooltip, TooltipExt, inert,
 };
 
 pub(crate) struct Group {
@@ -55,13 +53,8 @@ const GROUPS: &[Group] = &[
         dev_only: false,
     },
     Group {
-        label: "Account",
-        categories: &[Category::Account, Category::Devices],
-        dev_only: false,
-    },
-    Group {
         label: "Kune",
-        categories: &[Category::Updates],
+        categories: &[Category::Account, Category::Devices, Category::Updates],
         dev_only: false,
     },
     Group {
@@ -151,35 +144,37 @@ impl Category {
                 )
                 .section("General"),
                 Item::new(
-                    "Chat width",
-                    &[
-                        "column", "wide", "narrow", "full", "layout", "thread", "messages",
-                    ],
-                    chat_width_row,
-                )
-                .section("Chat"),
-                Item::new(
-                    "Chat font size",
-                    &[
-                        "text", "size", "zoom", "bigger", "smaller", "messages", "px",
-                    ],
-                    chat_font_size_row,
-                )
-                .section("Chat"),
-                Item::new(
                     "Show project icons",
                     &["sidebar", "favicon", "logo", "image", "folder"],
                     project_icons_row,
                 )
                 .section("Sidebar"),
                 Item::new(
-                    "Show usage in the rail",
-                    &["limit", "quota", "rate", "ring", "agent", "account"],
+                    "Show usage",
+                    &["limit", "quota", "rate", "ring", "rail", "agent", "account"],
                     rail_usage_row,
                 )
                 .section("Sidebar"),
             ],
             Category::Notifications => vec![
+                Item::new(
+                    "A thread finishes",
+                    &["notify", "done", "complete", "turn"],
+                    notify_finished_row,
+                )
+                .section("Notify me when"),
+                Item::new(
+                    "A thread needs you",
+                    &["notify", "approval", "permission", "question", "secret"],
+                    notify_needs_you_row,
+                )
+                .section("Notify me when"),
+                Item::new(
+                    "A thread fails",
+                    &["notify", "error", "crash"],
+                    notify_failed_row,
+                )
+                .section("Notify me when"),
                 Item::new(
                     "Desktop notifications",
                     &["system", "os", "banner", "alert", "toast", "popup"],
@@ -198,60 +193,52 @@ impl Category {
                     notification_volume_row,
                 )
                 .section("How"),
-                Item::new(
-                    "When a thread finishes",
-                    &["notify", "done", "complete", "turn"],
-                    notify_finished_row,
-                )
-                .section("When"),
-                Item::new(
-                    "When a thread needs you",
-                    &["notify", "approval", "permission", "question", "secret"],
-                    notify_needs_you_row,
-                )
-                .section("When"),
-                Item::new(
-                    "When a thread fails",
-                    &["notify", "error", "crash"],
-                    notify_failed_row,
-                )
-                .section("When"),
             ],
-            Category::Keyboard => keymap::commands(cx).iter().map(shortcut_item).collect(),
+            Category::Keyboard => crate::keyboard::items(cx),
             Category::Terminal => crate::terminal::items(),
             Category::Providers => crate::providers::items(cx),
             Category::Projects => crate::projects::items(cx),
             Category::Threads => vec![
                 Item::new(
-                    "Text generation",
-                    &["model", "title", "commit", "summary"],
-                    text_model_row,
+                    "Chat width",
+                    &[
+                        "column", "wide", "narrow", "full", "layout", "thread", "messages",
+                    ],
+                    chat_width_row,
                 )
-                .section("General"),
+                .section("Messages"),
                 Item::new(
-                    "Generate thread titles",
-                    &["auto", "automatic", "title", "name", "rename"],
-                    generate_titles_row,
+                    "Chat font size",
+                    &[
+                        "text", "size", "zoom", "bigger", "smaller", "messages", "px",
+                    ],
+                    chat_font_size_row,
                 )
-                .section("General"),
+                .section("Messages"),
                 Item::new(
-                    "Delete threads with their project",
-                    &["remove", "project", "keep", "worktree", "clean up"],
-                    delete_threads_row,
+                    "Expand tool calls",
+                    &["open", "collapse", "fold", "output", "commands", "details"],
+                    expand_tool_calls_row,
                 )
-                .section("General"),
+                .section("Timeline"),
                 Item::new(
-                    "Automatic cleanup",
-                    &["archive", "inactive", "old", "stale", "clean up", "done"],
-                    auto_cleanup_row,
+                    "Show reasoning",
+                    &["thinking", "thoughts", "hide"],
+                    show_reasoning_row,
                 )
-                .section("Cleanup"),
+                .section("Timeline"),
                 Item::new(
-                    "Clean up after",
-                    &["archive", "inactive", "days", "automatic", "cleanup"],
-                    cleanup_days_row,
+                    "Show elapsed time",
+                    &["duration", "timer", "worked for", "seconds", "hide"],
+                    show_elapsed_time_row,
                 )
-                .section("Cleanup"),
+                .section("Timeline"),
+                Item::new(
+                    "Show link titles",
+                    &["url", "favicon", "icon", "preview", "website", "privacy"],
+                    link_previews_row,
+                )
+                .section("Timeline"),
                 Item::new(
                     "Send messages with",
                     &[
@@ -294,29 +281,35 @@ impl Category {
                 )
                 .section("Composer"),
                 Item::new(
-                    "Expand tool calls",
-                    &["open", "collapse", "fold", "output", "commands", "details"],
-                    expand_tool_calls_row,
+                    "Text generation",
+                    &["model", "title", "commit", "summary"],
+                    text_model_row,
                 )
-                .section("Timeline"),
+                .section("Titles"),
                 Item::new(
-                    "Show reasoning",
-                    &["thinking", "thoughts", "hide"],
-                    show_reasoning_row,
+                    "Generate thread titles",
+                    &["auto", "automatic", "title", "name", "rename"],
+                    generate_titles_row,
                 )
-                .section("Timeline"),
+                .section("Titles"),
                 Item::new(
-                    "Show elapsed time",
-                    &["duration", "timer", "worked for", "seconds", "hide"],
-                    show_elapsed_time_row,
+                    "Automatic cleanup",
+                    &["archive", "inactive", "old", "stale", "clean up", "done"],
+                    auto_cleanup_row,
                 )
-                .section("Timeline"),
+                .section("Cleanup"),
                 Item::new(
-                    "Show link titles",
-                    &["url", "favicon", "icon", "preview", "website", "privacy"],
-                    link_previews_row,
+                    "Clean up after",
+                    &["archive", "inactive", "days", "automatic", "cleanup"],
+                    cleanup_days_row,
                 )
-                .section("Timeline"),
+                .section("Cleanup"),
+                Item::new(
+                    "Delete threads with their project",
+                    &["remove", "project", "keep", "worktree", "clean up"],
+                    delete_threads_row,
+                )
+                .section("Cleanup"),
             ],
             Category::ComputerUse => crate::apps::items(cx),
             Category::Worktrees => crate::worktrees::items(),
@@ -328,12 +321,14 @@ impl Category {
                     "Settings file",
                     &["settings.json", "json", "edit", "keybindings"],
                     settings_file_row,
-                ),
+                )
+                .section("On this device"),
                 Item::new(
                     "Data folder",
                     &["directory", "logs", "kune"],
                     data_folder_row,
-                ),
+                )
+                .section("On this device"),
             ],
         }
     }
@@ -341,7 +336,11 @@ impl Category {
     /// The items `query` (lowercase) finds: all of them when it matches the category's name,
     /// otherwise the ones it matches.
     pub fn search(self, query: &str, cx: &App) -> Vec<Item> {
-        let items = self.items(cx).into_iter();
+        let items = match self {
+            Category::Keyboard => crate::keyboard::shortcuts(cx),
+            _ => self.items(cx),
+        };
+        let items = items.into_iter();
         if contains(self.label(), query) {
             return items.collect();
         }
@@ -359,6 +358,8 @@ pub(crate) struct Item {
     pub section: Option<SharedString>,
     /// Drawn on its own instead of in a card, as the heading of the card after it.
     pub standalone: bool,
+    /// Drawn from edge to edge of its card, with padding of its own.
+    pub bleeds: bool,
     /// Makes the whole row a button, like an agent's in Providers.
     pub on_open: Option<(ElementId, OnOpen)>,
     pub row: Rc<dyn Fn(&App) -> AnyElement>,
@@ -387,6 +388,7 @@ impl Item {
             keywords,
             section: None,
             standalone: false,
+            bleeds: false,
             on_open: None,
             row: Rc::new(row),
         }
@@ -455,6 +457,14 @@ pub(crate) fn setting_row(
 
 fn spring(on: bool) -> SpringAnimation<f32> {
     SpringAnimation::new(SpringConfig::new(900., 60., 1.)).to(if on { 1. } else { 0. })
+}
+
+// A row that counts only while another setting is `on`.
+pub(crate) fn dependent_row(on: bool, row: AnyElement) -> AnyElement {
+    match on {
+        true => row,
+        false => inert(div().opacity(0.5).child(row), true),
+    }
 }
 
 #[derive(IntoElement)]
@@ -800,7 +810,7 @@ fn project_icons_row(cx: &App) -> AnyElement {
 
 fn rail_usage_row(cx: &App) -> AnyElement {
     switch_row(
-        "Show usage in the rail",
+        "Show usage",
         "How much of each agent's limits is gone, above the account button",
         |settings| settings.show_rail_usage,
         |settings, on| settings.show_rail_usage = on,
@@ -832,7 +842,7 @@ fn notification_volume_row(cx: &App) -> AnyElement {
     let volume = cx.settings().notification_volume();
     let default = SyncedSettings::default().notification_volume;
 
-    setting_row(
+    let row = setting_row(
         "Volume",
         "Of the sounds; plays one when you let go",
         volume != default,
@@ -853,7 +863,6 @@ fn notification_volume_row(cx: &App) -> AnyElement {
                         5.,
                     )
                     .value(volume)
-                    .disabled(!cx.settings().notification_sounds)
                     .on_change(|volume, _, cx| {
                         cx.update_settings(|settings| settings.notification_volume = volume)
                     })
@@ -867,12 +876,13 @@ fn notification_volume_row(cx: &App) -> AnyElement {
                         .color(Color::Muted),
                 ),
             ),
-    )
+    );
+    dependent_row(cx.settings().notification_sounds, row)
 }
 
 fn notify_finished_row(cx: &App) -> AnyElement {
     switch_row(
-        "When a thread finishes",
+        "A thread finishes",
         "Not when you stop it, or when another agent started it",
         |settings| settings.notify_finished,
         |settings, on| settings.notify_finished = on,
@@ -882,7 +892,7 @@ fn notify_finished_row(cx: &App) -> AnyElement {
 
 fn notify_needs_you_row(cx: &App) -> AnyElement {
     switch_row(
-        "When a thread needs you",
+        "A thread needs you",
         "For an approval, an answer or a secret",
         |settings| settings.notify_needs_you,
         |settings, on| settings.notify_needs_you = on,
@@ -892,7 +902,7 @@ fn notify_needs_you_row(cx: &App) -> AnyElement {
 
 fn notify_failed_row(cx: &App) -> AnyElement {
     switch_row(
-        "When a thread fails",
+        "A thread fails",
         "The agent ran into an error or crashed",
         |settings| settings.notify_failed,
         |settings, on| settings.notify_failed = on,
@@ -949,7 +959,7 @@ fn cleanup_days_row(cx: &App) -> AnyElement {
         })
         .collect();
 
-    setting_row(
+    let row = setting_row(
         "Clean up after",
         "How long a thread has to be inactive",
         current != default,
@@ -963,7 +973,8 @@ fn cleanup_days_row(cx: &App) -> AnyElement {
                     cx.update_settings(|settings| settings.cleanup_days = days);
                 }),
         ),
-    )
+    );
+    dependent_row(cx.settings().auto_cleanup, row)
 }
 
 fn suggest_prompts_row(cx: &App) -> AnyElement {
@@ -1192,62 +1203,6 @@ fn model_trigger(state: Option<&TriggerState>, open: bool, disabled: bool, cx: &
                 .color(Color::Muted),
         )
         .into_any_element()
-}
-
-fn shortcut_item(command: &Command) -> Item {
-    let name = command.name();
-    let keywords = ["shortcut", "keybinding", "hotkey", name]
-        .into_iter()
-        .map(SharedString::from)
-        .chain(command.description_text().cloned())
-        .chain(command.group_label().cloned())
-        .chain(command.default_shortcut().cloned())
-        .collect();
-    Item::build(command.label().clone(), keywords, move |cx| {
-        shortcut_row(name, cx)
-    })
-    .in_section(command.group_label().cloned())
-}
-
-fn shortcut_row(name: &'static str, cx: &App) -> AnyElement {
-    let Some(command) = keymap::command(name, cx) else {
-        return div().into_any_element();
-    };
-    let keys = command.keys(cx);
-    let invalid = keys
-        .as_ref()
-        .is_some_and(|keys| !keymap::is_valid(keys, cx));
-    let conflicts: Vec<_> = keymap::conflicts(name, cx)
-        .into_iter()
-        .map(|other| other.label().to_string())
-        .collect();
-    let description = if invalid {
-        ("Not a valid shortcut".into(), Color::Danger)
-    } else if !conflicts.is_empty() {
-        (
-            format!("Also used by {}", conflicts.join(", ")).into(),
-            Color::Warning,
-        )
-    } else {
-        (
-            command.description_text().cloned().unwrap_or_default(),
-            Color::Muted,
-        )
-    };
-    let reset = ResetDot {
-        id: name.into(),
-        modified: command.is_modified(cx),
-        on_reset: Rc::new(move |cx| keymap::reset(name, cx)),
-    };
-
-    row_with_reset(
-        command.label().clone(),
-        description,
-        Some(reset.into_any_element()),
-        ShortcutInput::new(SharedString::from(format!("settings-shortcut-{name}")))
-            .value(keys)
-            .on_change(move |keys, _, cx| keymap::set_keys(name, keys.as_deref(), cx)),
-    )
 }
 
 fn settings_file_row(_: &App) -> AnyElement {

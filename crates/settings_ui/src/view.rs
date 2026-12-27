@@ -452,7 +452,9 @@ fn card(items: &[Item], cx: &mut Context<SettingsView>) -> impl IntoElement {
         if i > 0 {
             children.push(Divider::horizontal().into_any_element());
         }
-        let row = div().px(CARD_PADDING).child((item.row)(cx));
+        let row = div()
+            .when(!item.bleeds, |row| row.px(CARD_PADDING))
+            .child((item.row)(cx));
         let Some((id, on_open)) = item.on_open.clone() else {
             children.push(row.into_any_element());
             continue;
@@ -479,8 +481,12 @@ fn card(items: &[Item], cx: &mut Context<SettingsView>) -> impl IntoElement {
 }
 
 pub(crate) fn section_heading(label: SharedString) -> AnyElement {
+    // As high as the headings with a button, so every page's first card starts at the same place.
     div()
+        .h(px(24.))
         .px(px(2.))
+        .flex()
+        .items_center()
         .child(
             Text::new(label)
                 .size(TextSize::Small)

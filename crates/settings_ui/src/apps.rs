@@ -18,7 +18,7 @@ use ui::{
     Spinner, Switch, Text, TextInput, TextInputEvent, TextSize,
 };
 
-use crate::categories::{Item, row_with_reset, setting_row};
+use crate::categories::{Item, dependent_row, row_with_reset, setting_row};
 
 const UNAVAILABLE: bool = !computer_use::SUPPORTED;
 
@@ -26,27 +26,34 @@ const WIDTH: Pixels = px(280.);
 const ROW: Pixels = px(32.);
 const ROWS: usize = 8;
 
+const ACCESS: &str = "Access";
+
 pub(crate) fn items(cx: &App) -> Vec<Item> {
-    let mut items = vec![Item::new(
-        "Let agents use apps",
-        &["desktop", "windows", "screen", "cursor", "click", "control"],
-        use_row,
-    )];
+    let mut items = vec![
+        Item::new(
+            "Let agents use apps",
+            &["desktop", "windows", "screen", "cursor", "click", "control"],
+            use_row,
+        )
+        .section(ACCESS),
+    ];
     items.extend(missing().into_iter().map(|access| {
         let keywords = vec!["permission".into(), "privacy".into(), "macos".into()];
-        Item::build(access.name(), keywords, move |_| access_row(access))
+        Item::build(access.name(), keywords, move |_| access_row(access)).section(ACCESS)
     }));
     items.extend([
         Item::new(
             "Ask first",
             &["permission", "approval", "allow", "apps", "confirm"],
             ask_row,
-        ),
+        )
+        .section(ACCESS),
         Item::new(
             "Let agents type",
             &["keyboard", "typing", "shortcuts", "keys", "focus", "apps"],
             type_row,
-        ),
+        )
+        .section(ACCESS),
         Item::new(
             "Block an app",
             &["blocked", "exclude", "hide", "private", "deny", "apps"],
@@ -114,32 +121,32 @@ fn access_row(access: Access) -> AnyElement {
 }
 
 fn ask_row(cx: &App) -> AnyElement {
-    device_switch_row(
+    let row = device_switch_row(
         "Ask first",
         "A thread asks once, and your yes covers every app it uses",
         |settings| settings.computer_use_asks,
         |settings, on| settings.computer_use_asks = on,
         cx,
-    )
+    );
+    dependent_row(cx.device_settings().computer_use, row)
 }
 
 fn type_row(cx: &App) -> AnyElement {
-    device_switch_row(
+    let row = device_switch_row(
         "Let agents type",
         match cfg!(target_os = "macos") {
             true => {
-                "Shortcuts bring their app to the front for a moment. Without typing and shortcuts, \
-                 agents still click, draw and fill in fields"
+                "Shortcuts bring their app to the front. Off, agents still click, draw and fill in fields"
             }
             false => {
-                "Typing and shortcuts need your keyboard for a moment. Without them, agents still \
-                 click, draw and fill in fields"
+                "Needs your keyboard for a moment. Off, agents still click, draw and fill in fields"
             }
         },
         |settings| settings.computer_use_types,
         |settings, on| settings.computer_use_types = on,
         cx,
-    )
+    );
+    dependent_row(cx.device_settings().computer_use, row)
 }
 
 fn device_switch_row(

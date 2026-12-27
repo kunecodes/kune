@@ -3,6 +3,7 @@ mod apps;
 mod categories;
 mod devices;
 mod folder_browser;
+mod keyboard;
 mod project_secrets;
 mod projects;
 mod providers;

@@ -10,18 +10,26 @@ use crate::{
     providers::MARK_GAP,
 };
 
+const YOUR_ACCOUNT: &str = "Your account";
+
 pub(crate) fn items(cx: &App) -> Vec<Item> {
     match Account::global(cx).read(cx).state() {
-        AccountState::SignedOut => vec![Item::new(
-            "Sign in to Kune",
-            &["log in", "login", "sign up", "register", "github", "email"],
-            signed_out_row,
-        )],
-        AccountState::SigningIn => vec![Item::new(
-            "Signing in",
-            &["log in", "login", "cancel", "browser"],
-            signing_in_row,
-        )],
+        AccountState::SignedOut => vec![
+            Item::new(
+                "Sign in to Kune",
+                &["log in", "login", "sign up", "register", "github", "email"],
+                signed_out_row,
+            )
+            .section(YOUR_ACCOUNT),
+        ],
+        AccountState::SigningIn => vec![
+            Item::new(
+                "Signing in",
+                &["log in", "login", "cancel", "browser"],
+                signing_in_row,
+            )
+            .section(YOUR_ACCOUNT),
+        ],
         AccountState::SignedIn(profile) => {
             let words = ["profile", "name", "email", "avatar", "picture"]
                 .into_iter()
@@ -29,13 +37,16 @@ pub(crate) fn items(cx: &App) -> Vec<Item> {
                 .chain([profile.user.email.clone().into()])
                 .collect();
             vec![
-                Item::build(profile.display_name().to_owned(), words, profile_row),
-                Item::new("Sign out", &["log out", "logout", "session"], sign_out_row),
+                Item::build(profile.display_name().to_owned(), words, profile_row)
+                    .section(YOUR_ACCOUNT),
+                Item::new("Sign out", &["log out", "logout", "session"], sign_out_row)
+                    .section(YOUR_ACCOUNT),
                 Item::new(
                     "Delete account",
                     &["remove", "erase", "close", "data", "privacy"],
                     |_| DeleteRow.into_any_element(),
-                ),
+                )
+                .section(YOUR_ACCOUNT),
             ]
         }
     }

@@ -5,7 +5,8 @@ The settings dialog: categories on the left, rows on the right, one search over 
 ## Map
 
 - `src/lib.rs`: `SettingsModal`, rendered by `AppShell` with its `settings_open`, sized as a fraction of the window between a minimum and maximum (`WIDTH`, `MIN_WIDTH`, …); `show_devices` and `ShowDeviceSettings`, which open it on Devices; `show_usage` and `OpenSettings`, on Providers.
-- `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, `font_size_row`, `choose_file` (the system's dialog), and the rows of Appearance, Notifications, Keyboard, Threads and Files.
+- `src/categories.rs`: `GROUPS`, `Category`, `Item`, the shared rows, `font_size_row`, `choose_file` (the system's dialog), and the rows of Appearance, Notifications, Threads and Files.
+- `src/keyboard.rs`: Keyboard: `items`, sorted by `GROUPS`, a `shortcut_row` each, and `ShortcutFold`, one row that opens onto several alike.
 - `src/apps.rs`: Computer use: `items`, `device_switch_row`, `access_row` for each permission macOS doesn't give Kune yet (`missing`), and the apps that are blocked, with the `Picker` to add one. It lists apps with `computer_use::apps` itself, as they're this device's.
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
 - `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code, also used by the [welcome screen](app_shell.md).
@@ -20,7 +21,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 
 ## How it works
 
-**Items.** `Category::items` builds a list of `Item`s every render: a label, keywords and a closure drawing the row. `SettingsView::blocks` puts neighbours with the same `section` in one card; a `standalone` item heads the ones after it, and `Item::on_open` makes the whole row a button, styled like `agent_row`. The search (`Category::search`) runs over every category and matches its label, the item's label and keywords, not descriptions.
+**Items.** `Category::items` builds a list of `Item`s every render: a label, keywords and a closure drawing the row. `SettingsView::blocks` puts neighbours with the same `section` in one card; a `standalone` item heads the ones after it, and `Item::on_open` makes the whole row a button, styled like `agent_row`. A `bleeds` item gets no padding from its card, for rows that open inside it (`ShortcutFold`). The search (`Category::search`) runs over every category and matches its label, the item's label and keywords, not descriptions. For Keyboard it takes `keyboard::shortcuts`, which has the folded ones on their own.
 
 **Opening.** `ToggleSettings` is the shell's. `SettingsView` is kept by `use_keyed_state`, so the category, scroll and expanded agents survive closing; `set_open` only clears and focuses the search. `show_devices` and `show_usage` leave a `Requested` global that the view takes when it opens. The sidebar's host menu dispatches `ShowDeviceSettings` for it.
 
@@ -46,7 +47,8 @@ A project's secrets are listed from `Project::secrets`. Values are only ever sen
 
 1. An `Item` in the category's function in `categories.rs` (or `worktrees.rs`, `providers.rs`), beside those in its section. Give it keywords users may search for, since the description isn't searched.
 2. For on / off, `switch_row` with a getter and setter; it knows the default and resets by itself. Else `setting_row` with the control, whether it differs from the default, and the reset. Copy `time_format_row` for a `Select`, `notification_volume_row` for a `Slider`, `text_row` for text.
-3. Nothing for the search or the reset dot.
+3. If it counts only while another setting is on, wrap it in `dependent_row`, which dims it and lets no click through.
+4. Nothing for the search or the reset dot.
 
 A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `location_row`, `shell_row` and, for on / off, `device_switch_row` in `apps.rs`.
 
@@ -54,13 +56,15 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 
 **A project's setting**: an `Item` in `project_items` (`projects.rs`), in the "General" section or a new one, drawn with `project_setting` if the host keeps it. The search doesn't cover a project's page, only the list.
 
-**A shortcut** appears by itself once registered ([`keymap`](keymap.md)), as does a theme in `theme_row` ([`theme`](theme.md)).
+**A shortcut** appears by itself once registered ([`keymap`](keymap.md)); a new group also needs its place in `keyboard::GROUPS`, or it goes last. A theme appears by itself too, in `theme_row` ([`theme`](theme.md)).
 
 **Something about agents**: `settings_items` in `providers.rs`; it shows both in an expanded agent and in search. The data is the host's `HarnessInfo` ([`protocol`](protocol.md)); see [`host`](host.md) for what fills it.
 
 ## Gotchas
 
 - Labels are also element IDs (the reset dot, the switch), so they must be unique across the whole dialog: a search shows several categories at once.
+- The first item of a page needs a section: headings are all as high as the ones with a button, so the first card doesn't jump between pages.
+- In a default-size window the sidebar just fits its groups. Another category or group makes it scroll, and it has no scrollbar.
 - Row closures should read settings when they run, not when the item is built.
 - A control inside a clickable row (`agent_row`'s Update and switch) sits in `keep_click`, which stops propagation, or the click also toggles the row. `ui::Button` doesn't stop it.
 - Escape in a row's text field also closes the dialog, since `TextInput` passes it on.

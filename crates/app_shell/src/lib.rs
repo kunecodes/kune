@@ -80,7 +80,8 @@ pub fn init(cx: &mut App) {
             command("Welcome screen", ShowWelcome)
                 .description("Sets up agents and projects, as on the first run")
                 .keywords("onboarding start setup install sign in")
-                .group("General"),
+                .group("General")
+                .in_settings(false),
             command("Add project…", AddProject)
                 .description("Adds a folder as a project")
                 .keywords("open import repository directory")
@@ -135,37 +136,37 @@ pub fn init(cx: &mut App) {
             command("Left sidebar", ToggleLeftSidebar)
                 .description("Shows or hides the left sidebar")
                 .keywords("toggle panel chats threads")
-                .group("Workbench")
+                .group("Panels")
                 .default_keys("secondary-b"),
             command("File tree", ToggleFileTree)
                 .description("Shows or hides the project file tree")
                 .keywords("toggle explorer browse")
-                .group("Workbench")
+                .group("Panels")
                 .default_keys("secondary-shift-e"),
             command("Right sidebar", ToggleRightSidebar)
                 .description("Shows or hides the right sidebar")
                 .keywords("toggle panel")
-                .group("Workbench")
+                .group("Panels")
                 .default_keys("secondary-alt-b"),
             command("Maximize right sidebar", ToggleRightSidebarMaximized)
                 .description("Lets the right sidebar fill the center, or puts it back")
                 .keywords("fullscreen expand")
-                .group("Workbench")
+                .group("Panels")
                 .default_keys("secondary-alt-shift-b"),
             command("New terminal", NewTerminal)
                 .description("Opens a new terminal")
                 .keywords("shell console command line powershell bash create tab")
-                .group("Workbench")
+                .group("Panels")
                 .default_keys("secondary-shift-j"),
             command("Changes", ToggleChanges)
                 .description("Goes to the files that changed, or hides them")
                 .keywords("toggle git diff review uncommitted turn branch")
-                .group("Workbench")
+                .group("Panels")
                 .default_keys("secondary-shift-d"),
             command("Git history", ToggleHistory)
                 .description("Goes to the project’s commits, or hides them")
                 .keywords("toggle log commits branches github graph changes repository")
-                .group("Workbench")
+                .group("Panels")
                 .default_keys("secondary-shift-h"),
         ],
     );
@@ -179,6 +180,7 @@ fn tab_command(label: &'static str, action: impl Action, n: usize) -> Command {
     command(label, action)
         .description(format!("Switches to tab {n}"))
         .group("Tabs")
+        .fold("Go to a tab")
         .default_keys(format!("secondary-{n}"))
         .in_palette(false)
 }

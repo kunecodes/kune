@@ -31,25 +31,25 @@ pub(crate) fn items() -> Vec<Item> {
             ],
             shell_row,
         )
-        .section("Shell"),
+        .section("General"),
         Item::new(
             "Terminal font size",
             &["text", "size", "zoom", "bigger", "smaller", "px"],
             size_row,
         )
-        .section("Look"),
+        .section("General"),
         Item::new(
             "Cursor shape",
             &["terminal", "caret", "block", "bar", "beam", "underline"],
             cursor_row,
         )
-        .section("Look"),
+        .section("General"),
         Item::new(
             "Blinking cursor",
             &["terminal", "caret", "blink", "flash", "steady"],
             blink_row,
         )
-        .section("Look"),
+        .section("General"),
     ]
 }
 

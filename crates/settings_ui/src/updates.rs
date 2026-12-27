@@ -31,19 +31,20 @@ pub(crate) fn items() -> Vec<Item> {
                 "changelog",
             ],
             version_row,
-        ),
+        )
+        .section("Version"),
         Item::new(
             "Channel",
             &["update", "stable", "preview", "beta", "release"],
             channel_row,
         )
-        .section("General"),
+        .section("Version"),
         Item::new(
-            "Check for updates",
-            &["automatic", "version", "upgrade", "github"],
+            "Check automatically",
+            &["check for updates", "version", "upgrade", "github"],
             check_row,
         )
-        .section("General"),
+        .section("Version"),
     ]
 }
 
@@ -546,7 +547,7 @@ fn check_row(cx: &App) -> AnyElement {
         cx.update_device_settings(|settings| settings.check_for_updates = on);
     };
     setting_row(
-        "Check for updates",
+        "Check automatically",
         "When Kune starts and every hour. Nothing downloads until you press Update",
         on != default,
         move |cx| set(default, cx),
