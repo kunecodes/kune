@@ -134,8 +134,8 @@ version: u8 = 2 | kind: u8 | flags: u8 | reserved: u8 = 0 | peer: [u8; 16] | cha
 - In JSON a `ChannelId` is 16 hex digits: a u64 doesn't survive JavaScript numbers.
 - Noise IK, with the controller as initiator. `prologue` binds account, both devices and channel, so a misrouted handshake fails.
 - IK's first message can be replayed: admit nobody before the initiator's first transport message decrypts.
-- Inside the encrypted channel, before any `ClientMessage`: `GateRequest` (`Open`, `PairingRequest`) and `GateReply` (`Admitted`, `PairingRequired`, `Paired`, `Denied` with a `DenyReason`).
-- `PairingCode::from_handshake_hash` gives both ends of one handshake the same code, and someone in the middle two different ones.
+- Inside the encrypted channel, before any `ClientMessage`: `GateRequest` (`Open`, `PairingRequest`, `PairingReveal`) and `GateReply` (`Admitted`, `PairingRequired`, `PairingReveal`, `Paired`, `Denied` with a `DenyReason`).
+- `PairingCode::new` is made from the handshake's hash and a `PairingNonce` from each side. Each side sends its `PairingNonce::commit` before it sees the other's nonce; without that, someone in the middle could search a million values for one that makes both codes match. A `PairingRequired` or `PairingRequest` without a commitment is from before 0.57 and must be refused, never paired the old way.
 - `RelayControl`, relay to device: `Ready` (with the account's `DirectoryDevice`s and `RevokedKey`s), `Presence`, `DeviceUpdated`, `DeviceRevoked`, `Undeliverable`, `ChannelReset`, `GoingAway`.
 - A new presence `epoch` means every channel with that device is gone.
 - `close` has the WebSocket close codes; what the server sends them for is in [server](../server.md#relay).

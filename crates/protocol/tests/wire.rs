@@ -7,8 +7,8 @@ use common::*;
 use protocol::{
     LineRange,
     relay::{
-        ChannelId, DenyReason, DirectoryDevice, GateReply, GateRequest, RelayControl, RevokedKey,
-        UndeliverableReason,
+        ChannelId, DenyReason, DirectoryDevice, GateReply, GateRequest, PairingCommitment,
+        PairingNonce, RelayControl, RevokedKey, UndeliverableReason,
     },
     *,
 };
@@ -242,7 +242,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 56 },
+            "version": { "major": 0, "minor": 57 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -918,7 +918,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 56 },
+            "version": { "major": 0, "minor": 57 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1568,13 +1568,38 @@ fn golden_gate_messages() {
         }),
     );
     golden(
-        GateRequest::PairingRequest,
+        GateRequest::PairingRequest {
+            commitment: Some(PairingCommitment::from_bytes([1; 32])),
+        },
+        json!({ "type": "pairing_request", "commitment": "01".repeat(32) }),
+    );
+    golden(
+        GateRequest::PairingReveal {
+            nonce: PairingNonce::from_bytes([2; 32]),
+        },
+        json!({ "type": "pairing_reveal", "nonce": "02".repeat(32) }),
+    );
+    // From before 0.57.
+    golden(
+        GateRequest::PairingRequest { commitment: None },
         json!({ "type": "pairing_request" }),
     );
     golden(GateReply::Admitted, json!({ "type": "admitted" }));
     golden(
-        GateReply::PairingRequired,
+        GateReply::PairingRequired {
+            commitment: Some(PairingCommitment::from_bytes([1; 32])),
+        },
+        json!({ "type": "pairing_required", "commitment": "01".repeat(32) }),
+    );
+    golden(
+        GateReply::PairingRequired { commitment: None },
         json!({ "type": "pairing_required" }),
+    );
+    golden(
+        GateReply::PairingReveal {
+            nonce: PairingNonce::from_bytes([2; 32]),
+        },
+        json!({ "type": "pairing_reveal", "nonce": "02".repeat(32) }),
     );
     golden(GateReply::Paired, json!({ "type": "paired" }));
     golden(

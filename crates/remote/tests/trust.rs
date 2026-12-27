@@ -170,6 +170,30 @@ async fn a_declined_device_waits_before_asking_again() {
     assert!(setup.requests.try_recv().is_err());
 }
 
+// Each attempt is a guess at the code for a relay in the middle.
+#[tokio::test(flavor = "multi_thread")]
+async fn pairing_attempts_are_capped() {
+    let mut setup = setup(|gate| gate.with_approval_timeout(Duration::from_millis(50))).await;
+    for _ in 0..5 {
+        // Only asking whether it has to pair isn't an attempt.
+        assert_eq!(setup.dial().await.err(), Some(DialError::PairingRequired));
+        let (expired, _) = setup.pair(drop).await;
+        assert_eq!(expired.err(), Some(DialError::Denied(DenyReason::Expired)));
+    }
+    let (code_tx, code_rx) = oneshot::channel();
+    let capped = setup
+        .controller
+        .link
+        .dial(setup.pc.id, setup.pc.key, Some(code_tx))
+        .await;
+    assert_eq!(
+        capped.err(),
+        Some(DialError::Denied(DenyReason::RateLimited))
+    );
+    assert!(code_rx.await.is_err());
+    assert!(setup.requests.try_recv().is_err());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unanswered_request_expires() {
     let mut setup = setup(|gate| gate.with_approval_timeout(Duration::from_millis(200))).await;

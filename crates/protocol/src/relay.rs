@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, str::FromStr};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use sha2::{Digest, Sha256};
@@ -20,7 +20,8 @@ pub const MAX_RELAY_FRAME: usize = HEADER_LEN + NOISE_MAX_MESSAGE;
 
 const INITIATOR: u8 = 0b0000_0001;
 const PROLOGUE_LABEL: &[u8] = b"kune-relay/2";
-const PAIRING_CODE_LABEL: &[u8] = b"kune-sas/1";
+const PAIRING_CODE_LABEL: &[u8] = b"kune-sas/2";
+const PAIRING_COMMITMENT_LABEL: &[u8] = b"kune-sas-commitment/1";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[repr(u8)]
@@ -194,16 +195,83 @@ pub fn prologue(
     prologue
 }
 
+macro_rules! hex_bytes {
+    ($($name:ident),* $(,)?) => {$(
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub struct $name([u8; 32]);
+
+        impl $name {
+            pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+                Self(bytes)
+            }
+        }
+
+        impl fmt::Display for $name {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(&hex::encode(self.0))
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = hex::FromHexError;
+
+            fn from_str(s: &str) -> Result<Self, Self::Err> {
+                let mut bytes = [0; 32];
+                hex::decode_to_slice(s, &mut bytes)?;
+                Ok(Self(bytes))
+            }
+        }
+
+        impl Serialize for $name {
+            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.collect_str(self)
+            }
+        }
+
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let s = String::deserialize(deserializer)?;
+                s.parse().map_err(de::Error::custom)
+            }
+        }
+    )*};
+}
+
+hex_bytes!(PairingNonce, PairingCommitment);
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(u8)]
+pub enum PairingRole {
+    Controller = 1,
+    Host = 2,
+}
+
+impl PairingNonce {
+    // Bound to the side and the handshake, so a commitment can't be passed on or sent back.
+    pub fn commit(&self, role: PairingRole, handshake_hash: &[u8]) -> PairingCommitment {
+        let digest = Sha256::new()
+            .chain_update(PAIRING_COMMITMENT_LABEL)
+            .chain_update([role as u8])
+            .chain_update(handshake_hash)
+            .chain_update(self.0)
+            .finalize();
+        PairingCommitment(digest.into())
+    }
+}
+
 // The six digits both screens show while pairing. Someone in the middle runs two
-// handshakes, which hash differently, so the codes don't match.
+// handshakes, which hash differently. Six digits are quick to search, so each side commits
+// to its nonce before it sees the other's: nobody can pick a value that makes them match.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct PairingCode(u32);
 
 impl PairingCode {
-    pub fn from_handshake_hash(hash: &[u8]) -> Self {
+    pub fn new(handshake_hash: &[u8], controller: &PairingNonce, host: &PairingNonce) -> Self {
         let digest = Sha256::new()
             .chain_update(PAIRING_CODE_LABEL)
-            .chain_update(hash)
+            .chain_update(handshake_hash)
+            .chain_update(controller.0)
+            .chain_update(host.0)
             .finalize();
         let head = u32::from_be_bytes(digest[..4].try_into().expect("4 bytes"));
         Self(head % 1_000_000)
@@ -229,7 +297,14 @@ pub enum GateRequest {
         app_version: String,
         protocol: ProtocolVersion,
     },
-    PairingRequest,
+    // Without a commitment it's from before 0.57, and must be refused.
+    PairingRequest {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commitment: Option<PairingCommitment>,
+    },
+    PairingReveal {
+        nonce: PairingNonce,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -238,7 +313,14 @@ pub enum GateRequest {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum GateReply {
     Admitted,
-    PairingRequired,
+    // Without a commitment it's from before 0.57, and pairing must be refused.
+    PairingRequired {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commitment: Option<PairingCommitment>,
+    },
+    PairingReveal {
+        nonce: PairingNonce,
+    },
     Paired,
     Denied {
         reason: DenyReason,

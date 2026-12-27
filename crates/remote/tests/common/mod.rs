@@ -10,7 +10,8 @@ use std::{
 
 use futures::{FutureExt, future::BoxFuture};
 use protocol::{
-    ClientMessage, DeviceId, HostMessage, ProtocolVersion, PublicKey, relay::DenyReason,
+    ClientMessage, DeviceId, HostMessage, ProtocolVersion, PublicKey,
+    relay::{DenyReason, PairingCode},
 };
 use remote::{
     Admission, Connection, Gatekeeper, Link, LinkConfig, LinkState, LinkStatus, Peer, TokenSource,
@@ -68,6 +69,7 @@ pub struct Gate {
     pub admission: Mutex<Admission>,
     pub pairing: Mutex<Result<(), DenyReason>>,
     pub peers: Mutex<Vec<Peer>>,
+    pub codes: Mutex<Vec<PairingCode>>,
     connections: mpsc::UnboundedSender<HostEnd>,
 }
 
@@ -78,6 +80,7 @@ impl Gate {
             admission: Mutex::new(admission),
             pairing: Mutex::new(Ok(())),
             peers: Mutex::default(),
+            codes: Mutex::default(),
             connections: tx,
         });
         (gate, rx)
@@ -91,8 +94,12 @@ impl Gatekeeper for Gate {
         async move { admission }.boxed()
     }
 
-    fn pair(&self, peer: &Peer) -> BoxFuture<'static, Result<(), DenyReason>> {
-        self.peers.lock().unwrap().push(peer.clone());
+    fn start_pairing(&self, _peer: &Peer) -> Result<(), DenyReason> {
+        Ok(())
+    }
+
+    fn pair(&self, _peer: &Peer, code: PairingCode) -> BoxFuture<'static, Result<(), DenyReason>> {
+        self.codes.lock().unwrap().push(code);
         let pairing = *self.pairing.lock().unwrap();
         async move { pairing }.boxed()
     }

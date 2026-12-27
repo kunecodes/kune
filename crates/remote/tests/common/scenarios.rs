@@ -107,9 +107,8 @@ pub async fn pairing_shows_one_code_on_both_screens(relay: &impl Relay) {
     let connection = controller.link.dial(pc.id, pc.key, Some(code_tx)).await;
     assert!(connection.is_ok());
     let code = code_rx.await.unwrap();
-    let host_saw = gate.peers.lock().unwrap().last().unwrap().code;
-    assert_eq!(code, host_saw);
-    assert_eq!(recv_end(&mut connections).await.peer.code, code);
+    assert_eq!(*gate.codes.lock().unwrap(), [code]);
+    assert_eq!(recv_end(&mut connections).await.peer.device.id, laptop.id);
 }
 
 pub async fn refusals_say_why(relay: &impl Relay) {

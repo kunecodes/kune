@@ -531,7 +531,7 @@ fn dial_error(error: DialError, name: &str) -> String {
             DenyReason::Expired => format!("Nobody answered on {name}"),
             DenyReason::IncomingDisabled => format!("{name} doesn't allow connections"),
             DenyReason::RateLimited => {
-                format!("{name} declined recently. Try again in a few minutes")
+                format!("{name} isn't taking requests right now. Try again in a few minutes")
             }
             DenyReason::Revoked => format!("{name} doesn't trust this device"),
             DenyReason::IdentityChanged => format!("{name} doesn't recognize this device's key"),

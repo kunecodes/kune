@@ -31,9 +31,10 @@ Split with [`devices`](devices.md): this crate owns the socket, the channels, th
 
 **Pairing** goes on in the same channel after `PairingRequired`:
 
-1. Both ends derive the same `PairingCode` from the handshake. The controller's goes out through the `pairing` sender given to `dial`; without one, dialing ends with `DialError::PairingRequired`.
-2. The controller sends `GateRequest::PairingRequest`. `TrustGate::pair` puts a `PairingRequest` on the receiver that `TrustGate::new` returned, for the host's UI, which shows its code.
-3. The user compares the codes and approves. `PairingRequest::approve` stores the controller with `Trust::trust`, the host answers `Paired`, and the channel opens. The controller's side pins the host itself (`devices` calls `Trust::pin`).
+1. `PairingRequired` carries the host's commitment to a random nonce. Without a `pairing` sender given to `dial`, dialing ends here with `DialError::PairingRequired`; with one, the controller answers `GateRequest::PairingRequest` with its own commitment.
+2. `Gatekeeper::start_pairing` counts the attempt. Then the host reveals its nonce, the controller checks it and reveals its own, and the host checks that.
+3. Both derive the `PairingCode` from the handshake and the two nonces. The controller's goes out through the `pairing` sender. `TrustGate::pair` puts a `PairingRequest` on the receiver that `TrustGate::new` returned, for the host's UI, which shows its code.
+4. The user compares the codes and approves. `PairingRequest::approve` stores the controller with `Trust::trust`, the host answers `Paired`, and the channel opens. The controller's side pins the host itself (`devices` calls `Trust::pin`).
 
 **When connections end**
 
@@ -58,6 +59,8 @@ Split with [`devices`](devices.md): this crate owns the socket, the channels, th
 - `remote.json` is written before a change takes effect; a corrupt file is an error, never an empty store.
 - Incoming connections are off by default. `controllers` and `hosts` are separate; neither implies the other.
 - Trust is by exact key: a new key is a new device. An account revocation at or after `approved_at` means pairing again, so `TrustGate::pair` sets `approved_at` after any known revocation, even with this clock behind the server's.
+- Pairing must hold against a hacked relay, which can swap the directory's keys and sit in the middle. A nonce is only revealed once the other side's commitment is in, so each attempt is one guess in a million; the cap in `TrustGate::start_pairing` keeps the guesses few. It counts before the reveal, since the relay knows the code after it, and for all devices together, since the relay can make them up.
+- Handshake messages carry no payload, and one that does ends the channel.
 - A declined device is blocked for a while, and a request expires, so nobody can keep asking.
 - TLS uses `ring`: rustls's default needs CMake and NASM on Windows.
 
@@ -66,5 +69,6 @@ Split with [`devices`](devices.md): this crate owns the socket, the channels, th
 `cargo test -p remote`
 
 - `tests/common/scenarios.rs` is run by `tests/link.rs` on a fake relay (`tests/common/fake_relay.rs`) and by `tests/real_relay.rs` on the server's, so the fake can't drift. The second only runs with `KUNE_RELAY_TEST=1`, and needs `bun` and the server's `TEST_DATABASE_URL`.
-- `tests/trust.rs`: pairing, revoking, and a real `Host` controlled remotely.
+- `src/channel.rs`: peers that break the pairing exchange or predate it.
+- `tests/trust.rs`: pairing and its cap, revoking, and a real `Host` controlled remotely.
 - `tests/e2e.rs`: a thread driven from another device, through a dropped connection.
