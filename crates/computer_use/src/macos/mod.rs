@@ -559,15 +559,14 @@ impl Worker {
         let hit = self.locate(spot)?;
         match action {
             Action::Click { tap, .. } => {
+                self.cursor.press();
                 if *tap == Tap::Single
                     && let Some((element, role)) = pressable(&hit)
                     && tree::is_awake(&element)
                     && let Some(outcome) = act::click(&element, role)
                 {
-                    self.cursor.press();
                     return outcome;
                 }
-                self.cursor.press();
                 hit.tap(*tap)?;
             }
             Action::Scroll { direction, .. } => hit.scroll(*direction, hit.area.size().1)?,

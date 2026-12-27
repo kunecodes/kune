@@ -500,9 +500,8 @@ impl Worker {
                     act::click_action(element).ok_or_else(|| unable(reference, seen, "clicked"))?;
                 self.go_to(seen, quick)?;
                 self.unblocked(reference, seen)?;
-                let outcome = act::bounded(element, press);
                 self.cursor.press();
-                outcome?
+                act::bounded(element, press)?
             }
             Action::SetText { text, .. } => {
                 if !act::editable(element) {
