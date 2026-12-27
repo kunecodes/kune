@@ -1,5 +1,6 @@
 mod access;
 mod action;
+mod approval;
 mod arrival;
 mod attachments;
 mod background;
@@ -16,6 +17,7 @@ mod goal;
 mod motion;
 mod placeholder;
 mod questions;
+mod row_action;
 mod secret;
 mod secret_paste;
 mod secret_scan;

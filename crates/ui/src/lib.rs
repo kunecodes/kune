@@ -70,7 +70,7 @@ pub use rows::{Row, Rows};
 pub use scrollbar::{ScrollArea, ScrollMark, ScrollTarget, Scrollbar, ScrollbarSize, Scrolled};
 pub use select::{Select, SelectOption};
 pub use selection::{InlineIcon, PaintIcon, RowContent, SelectableText, TextSelection, keep_press};
-pub use shelf::{SHELF_MOTION, Shelf, ShelfItem};
+pub use shelf::{SHELF_MOTION, Shelf, ShelfCard, ShelfLine};
 pub use shimmer::Shimmer;
 pub use shortcut_input::ShortcutInput;
 pub use slider::Slider;

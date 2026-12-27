@@ -1,22 +1,14 @@
 use client::ThreadStore;
 use gpui::{
-    Context, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
-    StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
+    Context, ElementId, InteractiveElement, ParentElement, Pixels, StatefulInteractiveElement,
+    Styled, div, prelude::FluentBuilder, px,
 };
 use protocol::{BackgroundTask, HarnessId, ItemId, Timestamp, ToolKind};
-use theme::ActiveTheme;
-use ui::{
-    AnimatedHeight, Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, Rows,
-    ShelfItem, Spinner, Text, TextSize, Tooltip, TooltipExt, inert, keep_press,
-};
+use ui::{AnimatedHeight, Color, Icon, IconName, IconSize, Rows, ShelfLine, Spinner, inert};
 
-use crate::{
-    ThreadView, status,
-    timeline::{faint, tool_icon},
-    tools,
-};
+use crate::{ThreadView, row_action::row_action, status, timeline::tool_icon, tools};
 
-const ROW: Pixels = px(32.);
+const ROW: Pixels = px(28.);
 // More rows than this scroll.
 const ROWS: f32 = 6.;
 
@@ -25,14 +17,18 @@ pub(crate) struct Running {
     task: BackgroundTask,
     // What a subagent does now; a command with a description, itself.
     detail: Option<String>,
+    // A subagent, for the user's yes.
+    waits: bool,
     harness: Option<HarnessId>,
 }
 
 pub(crate) fn running(store: &ThreadStore, root: Option<&str>) -> Vec<(ItemId, Running)> {
     (store.background().iter())
         .map(|task| {
+            let waits = waits(store, task);
             let running = Running {
-                detail: detail(store, task, root).filter(|detail| *detail != task.label),
+                detail: detail(store, task, root).filter(|detail| *detail != task.label && !waits),
+                waits,
                 task: task.clone(),
                 harness: (store.sessions().iter())
                     .find(|session| session.id == task.session_id)
@@ -45,122 +41,126 @@ pub(crate) fn running(store: &ThreadStore, root: Option<&str>) -> Vec<(ItemId, R
 
 fn detail(store: &ThreadStore, task: &BackgroundTask, root: Option<&str>) -> Option<String> {
     if task.tool != ToolKind::Task {
-        let command = tools::title(store.subagent_call(task.call)?);
+        let command = tools::title(store.tool_call(task.call)?);
         return command.lines().next().map(str::to_owned);
     }
-    let state = store.subagent(task.call)?;
-    let asked = (store.pending_approvals().iter()).filter_map(|approval| approval.item_id);
-    let waits = |id: ItemId| state.items.iter().any(|item| item.id == id);
-    Some(match asked.into_iter().any(waits) {
-        true => "Waiting for you".to_owned(),
-        false => tools::subagent_preview(state, root),
-    })
+    Some(tools::subagent_preview(store.subagent(task.call)?, root))
+}
+
+fn waits(store: &ThreadStore, task: &BackgroundTask) -> bool {
+    let Some(state) = store.subagent(task.call) else {
+        return false;
+    };
+    let mut asked = (store.pending_approvals().iter()).filter_map(|approval| approval.item_id);
+    asked.any(|id| state.items.iter().any(|item| item.id == id))
+}
+
+fn going(tasks: &Rows<ItemId, Running>) -> impl Iterator<Item = &Running> {
+    (tasks.iter())
+        .filter(|task| !task.leaving)
+        .map(|task| &task.value)
+}
+
+// A single one is its own row, so there's nothing to open.
+pub(crate) fn opens(tasks: &Rows<ItemId, Running>) -> bool {
+    going(tasks).nth(1).is_some()
 }
 
 pub(crate) fn item(
     tasks: &Rows<ItemId, Running>,
     open: bool,
-    // How much of the list does.
+    // How much of the list shows.
     shown: f32,
     elapsed: bool,
     cx: &mut Context<ThreadView>,
-) -> ShelfItem {
-    let mark = Spinner::new().size(IconSize::Small).color(Color::Muted);
-    let running = tasks.iter().filter(|task| !task.leaving).count();
-    let title = format!("{running} running in the background");
-    let item = ShelfItem::with_mark(mark, title).fold(
-        "background-tasks",
-        shown,
-        cx.listener(|this, _, _, cx| this.toggle_background(cx)),
-    );
+) -> ShelfLine {
+    let mark = || Spinner::new().size(IconSize::Small).color(Color::Muted);
+    let several = opens(tasks);
+    if !several
+        && shown == 0.
+        && let Some(running) = going(tasks).next()
+    {
+        let line = ShelfLine::with_mark("background-task", mark(), running.task.label.clone());
+        return task_line(line.verb("Running"), running, elapsed, cx);
+    }
+    let names: Vec<&str> = going(tasks)
+        .map(|running| running.task.label.as_str())
+        .collect();
+    let asking = match going(tasks).filter(|running| running.waits).count() {
+        0 => None,
+        1 => Some("1 needs approval".to_owned()),
+        count => Some(format!("{count} need approval")),
+    };
+    let line = ShelfLine::with_mark("background-tasks", mark(), names.join(", "))
+        .verb("Running")
+        .when_some(asking, |line, asking| {
+            line.colored_note(asking, Color::Warning)
+        })
+        .fold(
+            shown,
+            cx.listener(|this, _, _, cx| this.toggle_background(cx)),
+        );
     if !open && shown == 0. {
-        return item;
+        return line;
     }
     let rows: Vec<_> = (tasks.iter())
         .map(|task| {
+            let call = task.key;
+            let running = &task.value;
+            let icon = match running.task.tool {
+                ToolKind::Task => status::thread_icon(running.harness.as_ref()),
+                tool => Icon::new(tool_icon(tool)).color(Color::Muted),
+            };
+            let icon = icon.icon_size(IconSize::Small);
+            let id = format!("background-task-{call}");
+            let line = ShelfLine::with_mark(id, icon, running.task.label.clone()).nested();
             let row = div()
+                .debug_selector(|| "background-row".into())
                 .opacity(task.shown)
-                .child(row(task.value.clone(), elapsed, cx));
-            let id = ElementId::Name(format!("background-row-{}", task.key).into());
+                .child(task_line(line, running, elapsed, cx));
+            let id = ElementId::Name(format!("background-row-{call}").into());
             inert(AnimatedHeight::shown(id, task.shown, row), task.leaving)
         })
         .collect();
-    item.child(
+    line.child(
         div()
             .id("background-rows")
-            .py(px(4.))
-            .max_h(ROW * ROWS + px(8.))
+            .pb(px(4.))
+            .max_h(ROW * ROWS + px(4.))
             .overflow_y_scroll()
             .children(rows),
     )
 }
 
-fn row(running: Running, elapsed: bool, cx: &mut Context<ThreadView>) -> impl IntoElement + use<> {
-    let Running {
-        task,
-        detail,
-        harness,
-    } = running;
+fn task_line(
+    line: ShelfLine,
+    running: &Running,
+    elapsed: bool,
+    cx: &mut Context<ThreadView>,
+) -> ShelfLine {
+    let task = &running.task;
     let call = task.call;
-    let subagent = task.tool == ToolKind::Task;
-    let icon = match subagent {
-        true => status::thread_icon(harness.as_ref()),
-        false => Icon::new(tool_icon(task.tool))
-            .icon_size(IconSize::Small)
-            .color(Color::Muted),
-    };
-    let hover = cx.theme().colors.hover.opacity(0.6);
-    let detail = div().flex_1().min_w_0().children(detail.map(|detail| {
-        div()
-            .truncate()
-            .text_size(TextSize::Small.px())
-            .text_color(faint(cx))
-            .child(detail)
-    }));
-    let took = elapsed.then(|| {
-        div()
-            .flex_none()
-            .text_size(TextSize::Small.px())
-            .text_color(faint(cx))
-            .child(tools::duration(Timestamp::now().0 - task.started_at.0))
-    });
-    let stop = Button::new(ElementId::Name(format!("background-stop-{call}").into()))
-        .icon(IconName::StopFilled)
-        .size(ButtonSize::XSmall)
-        .variant(ButtonVariant::Ghost)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            // The row under it opens the subagent.
-            cx.stop_propagation();
-            this.stop_background(call, cx)
-        }))
-        .with_tooltip(Tooltip::new("Stop").side(ui::Side::Top));
-    div()
-        .id(ElementId::Name(format!("background-task-{call}").into()))
-        .debug_selector(|| "background-task".into())
-        .flex_none()
-        .h(ROW)
-        .px(px(12.))
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .whitespace_nowrap()
-        .when(subagent, |row| {
-            keep_press(row)
-                .cursor_pointer()
-                .hover(move |style| style.bg(hover))
-                .on_click(cx.listener(move |this, _, _, cx| this.open_subagent(call, cx)))
+    let stop = row_action(
+        format!("background-stop-{call}"),
+        IconName::StopFilled,
+        "Stop",
+        cx.listener(move |this, _, _, cx| this.stop_background(call, cx)),
+    );
+    line.when_some(running.detail.clone(), ShelfLine::detail)
+        .when(elapsed, |line| {
+            line.note(tools::rough_duration(
+                Timestamp::now().0 - task.started_at.0,
+            ))
         })
-        .child(icon)
-        .child(
-            div()
-                .min_w_0()
-                .child(Text::new(task.label).size(TextSize::Small).truncate(true)),
-        )
-        .child(detail)
-        .children(took)
-        .child(keep_press(
+        .when(running.waits, |line| {
+            line.colored_note("needs approval", Color::Warning)
+        })
+        .when(task.tool == ToolKind::Task, |line| {
+            line.on_click(cx.listener(move |this, _, _, cx| this.open_subagent(call, cx)))
+        })
+        .action(
             div()
                 .debug_selector(|| "background-stop".into())
                 .child(stop),
-        ))
+        )
 }

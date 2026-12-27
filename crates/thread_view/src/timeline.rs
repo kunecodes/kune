@@ -38,6 +38,7 @@ use crate::{
     diagrams::{self, Diagrams},
     goal,
     motion::{self, Heights, Measured, Motion},
+    row_action::row_action,
     secret::SECRET_ICON,
     status,
     thread_view::OpenDiff,
@@ -69,6 +70,8 @@ pub(crate) struct Timeline<'a> {
     pub items: &'a [Item],
     /// The message on its way, for `Block::Echo`.
     pub echo: Option<&'a Item>,
+    // For `Block::Waiting`.
+    pub waiting: Option<&'a Waiting<'a>>,
     // The whole thread's, whichever items these are.
     pub subagents: &'a [SubagentState],
     pub sessions: &'a [Session],
@@ -135,6 +138,17 @@ impl Timeline<'_> {
     }
 }
 
+// A message the agent hasn't read, and what can be done with it.
+pub(crate) struct Waiting<'a> {
+    pub id: usize,
+    pub message: &'a Item,
+    // On its way into the running turn, instead of waiting for it to end.
+    pub steering: bool,
+    pub steer: bool,
+    pub interrupt: bool,
+    pub remove: bool,
+}
+
 // The row under a running turn.
 pub(crate) struct TurnStatus {
     pub label: &'static str,
@@ -191,6 +205,7 @@ pub(crate) fn is_line(block: &Block, items: &[Item], subagents: &[SubagentState]
         },
         Block::Pages(_)
         | Block::Echo(_)
+        | Block::Waiting { .. }
         | Block::Worked { .. }
         | Block::Changes { .. }
         | Block::Footer { .. }
@@ -210,7 +225,9 @@ pub(crate) fn render_block(
         Block::Item(ix) => {
             let item = &timeline.items[*ix];
             match &item.kind {
-                ItemKind::UserMessage { content } => user_message(item, content, timeline, cx),
+                ItemKind::UserMessage { content } => {
+                    user_message(item, content, None, timeline, cx)
+                }
                 ItemKind::AssistantMessage { .. } => {
                     assistant_message(item, markdown, timeline, cx)
                 }
@@ -227,10 +244,25 @@ pub(crate) fn render_block(
         Block::Echo(_) => match timeline.echo.map(|item| (item, &item.kind)) {
             Some((item, ItemKind::UserMessage { content })) => div()
                 .debug_selector(|| "message-echo".into())
-                .child(user_message(item, content, timeline, cx))
+                .child(user_message(item, content, None, timeline, cx))
                 .into_any_element(),
             _ => div().into_any_element(),
         },
+        Block::Waiting { .. } => {
+            match (timeline.waiting).map(|waiting| (waiting, &waiting.message.kind)) {
+                Some((waiting, ItemKind::UserMessage { content })) => div()
+                    .debug_selector(|| format!("message-waiting-{}", waiting.id))
+                    .child(user_message(
+                        waiting.message,
+                        content,
+                        Some(waiting),
+                        timeline,
+                        cx,
+                    ))
+                    .into_any_element(),
+                _ => div().into_any_element(),
+            }
+        }
         Block::Pages(items) => attachments::page_cards(&timeline.items[items.clone()], cx),
         Block::Run { kind, items } => run(*kind, &timeline.items[items.clone()], timeline, cx),
         Block::Worked { turn, items } => {
@@ -767,11 +799,11 @@ fn open_code_file(cx: &Context<ThreadView>) -> OpenLink {
 }
 
 fn soft(cx: &App) -> gpui::Hsla {
-    cx.theme().colors.text.opacity(0.82)
+    Color::Soft.hsla(cx)
 }
 
 pub(crate) fn faint(cx: &App) -> gpui::Hsla {
-    cx.theme().colors.muted.opacity(0.7)
+    Color::Faint.hsla(cx)
 }
 
 fn render_target(
@@ -2430,11 +2462,29 @@ fn cut_short(
 fn user_message(
     item: &Item,
     content: &[ContentBlock],
+    waiting: Option<&Waiting>,
     timeline: &Timeline,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
     let colors = &cx.theme().colors;
     let id = item.id;
+    let key = MessageKey::Message(id);
+    let shown = timeline.actions_shown(key);
+    let beside_waiting = waiting.map(|waiting| {
+        let actions = fade_in(
+            format!("user-{id}-actions"),
+            shown,
+            waiting_actions(waiting, cx),
+        );
+        let label = (waiting.steering).then(|| Shimmer::new(format!("steering-{id}"), "Steering"));
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .child(actions)
+            .children(label)
+    });
     let (text, pills) = message_pills(content);
     let attached: Vec<&Attachment> = (content.iter())
         .filter_map(|block| match block {
@@ -2445,6 +2495,7 @@ fn user_message(
     let attached = (!attached.is_empty()).then(|| {
         div()
             .max_w(relative(0.8))
+            .when(waiting.is_some(), |this| this.opacity(0.7))
             .child(attachments::message_attachments(
                 &attached,
                 timeline.thumbnails,
@@ -2456,6 +2507,9 @@ fn user_message(
         return div()
             .flex()
             .justify_end()
+            .items_center()
+            .gap(px(6.))
+            .children(beside_waiting)
             .children(attached)
             .into_any_element();
     }
@@ -2466,43 +2520,56 @@ fn user_message(
         fold: Fold::Item(id),
         height: line * MESSAGE_LINES,
         fade: line * 1.5,
-        background: raised,
+        background: if waiting.is_some() { colors.bg } else { raised },
     };
     let body = timeline.selection.text_with_pills(text.clone(), pills);
     let (body, toggle) = cut_short(cut, body, timeline, cx);
 
-    let key = MessageKey::Message(id);
-    let copy = copy_button(format!("copy-message-{id}"), key, text, cx);
-    let actions = div()
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .child(message_time(item.created_at, cx))
-        .child(copy);
+    let beside = beside_waiting.unwrap_or_else(|| {
+        let copy = copy_button(format!("copy-message-{id}"), key, text, cx);
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(message_time(item.created_at, cx))
+            .child(copy);
+        div()
+            .flex_none()
+            .child(fade_in(format!("user-{id}-actions"), shown, actions))
+    });
+    let bubble = div()
+        .max_w(relative(0.8))
+        .rounded(px(12.))
+        .text_size(message_font_size(cx))
+        .line_height(line)
+        .map(|bubble| match waiting {
+            // The border takes a pixel of the padding, so it's as big once it's sent.
+            Some(_) => bubble
+                .min_w_0()
+                .px(px(11.))
+                .py(px(7.))
+                .border_1()
+                .border_dashed()
+                .border_color(colors.muted.opacity(0.5))
+                .text_color(if shown { colors.text } else { soft(cx) }),
+            None => bubble
+                .px(px(12.))
+                .py(px(8.))
+                .bg(raised)
+                .text_color(colors.text),
+        })
+        .child(body)
+        .children(toggle);
     let bubble_row = div()
         .w_full()
         .flex()
         .justify_end()
-        .items_end()
-        .gap(px(4.))
-        .child(fade_in(
-            format!("user-{id}-actions"),
-            timeline.actions_shown(key),
-            actions,
-        ))
-        .child(
-            div()
-                .max_w(relative(0.8))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(12.))
-                .bg(raised)
-                .text_size(message_font_size(cx))
-                .line_height(line)
-                .text_color(colors.text)
-                .child(body)
-                .children(toggle),
-        );
+        .map(|row| match waiting {
+            Some(_) => row.items_center().gap(px(6.)),
+            None => row.items_end().gap(px(4.)),
+        })
+        .child(beside)
+        .child(bubble);
     div()
         .flex()
         .flex_col()
@@ -2511,6 +2578,38 @@ fn user_message(
         .children(attached)
         .child(bubble_row)
         .into_any_element()
+}
+
+fn waiting_actions(waiting: &Waiting, cx: &Context<ThreadView>) -> impl IntoElement {
+    let id = waiting.id;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .when(waiting.steer, |this| {
+            this.child(row_action(
+                format!("message-steer-{id}"),
+                IconName::ArrowRight,
+                "Steer",
+                cx.listener(move |this, _, _, cx| this.steer_queued(id, cx)),
+            ))
+        })
+        .when(waiting.interrupt, |this| {
+            this.child(row_action(
+                format!("message-interrupt-{id}"),
+                IconName::ArrowUp,
+                "Stop and send",
+                cx.listener(move |this, _, _, cx| this.stop_and_send(id, cx)),
+            ))
+        })
+        .when(waiting.remove, |this| {
+            this.child(row_action(
+                format!("message-remove-{id}"),
+                IconName::WindowClose,
+                "Remove",
+                cx.listener(move |this, _, _, cx| this.remove_message(id, cx)),
+            ))
+        })
 }
 
 fn assistant_message(

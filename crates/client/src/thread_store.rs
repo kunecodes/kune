@@ -88,8 +88,8 @@ impl ThreadStore {
         self.state.subagent(call)
     }
 
-    // The call that started a subagent: the agent's own, or another subagent's.
-    pub fn subagent_call(&self, call: ItemId) -> Option<&ToolCall> {
+    // The agent's own, or a subagent's.
+    pub fn tool_call(&self, call: ItemId) -> Option<&ToolCall> {
         let item = self.state.all_items().find(|item| item.id == call)?;
         match &item.kind {
             ItemKind::ToolCall(call) => Some(call),

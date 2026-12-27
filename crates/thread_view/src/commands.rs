@@ -25,7 +25,7 @@ const COMPACT: SlashCommand = SlashCommand {
 const GOAL: SlashCommand = SlashCommand {
     name: "goal",
     description: "Keep working until what you describe is true",
-    icon: IconName::Target,
+    icon: IconName::Flag,
     title: "Goal",
     needs_conversation: false,
 };

@@ -89,31 +89,32 @@ pub fn usage_ring(limit: &UsageLimit) -> ProgressRing {
         .color(usage_color(limit))
 }
 
-// "90% of your weekly limit used", "Weekly limit for Fable used up".
-pub fn usage_headline(limit: &UsageLimit) -> String {
-    let mut name = window_name(limit);
-    if let Some(scope) = &limit.scope {
-        name = format!("{name} for {scope}");
-    }
-    match limit.is_full() {
-        true => format!("{name} used up"),
-        false => {
-            let name = name.replacen(
-                |c: char| c.is_ascii_uppercase(),
-                &name[..1].to_lowercase(),
-                1,
-            );
-            format!("{}% of your {name} used", limit.used / 10)
-        }
+// "Weekly limit", "Weekly limit for Fable".
+pub fn usage_name(limit: &UsageLimit) -> String {
+    let name = window_name(limit);
+    match &limit.scope {
+        Some(scope) => format!("{name} for {scope}"),
+        None => name,
     }
 }
 
-// What comes next: when it runs out, what's left at the reset, or when that is.
+pub fn usage_state(limit: &UsageLimit) -> String {
+    match limit.is_full() {
+        true => "used up".to_owned(),
+        false => format!("{}% used", limit.used / 10),
+    }
+}
+
+// What comes next, as a note: when it runs out, what's left at the reset, or when that is.
 pub fn usage_hint(limit: &UsageLimit, now: Timestamp) -> String {
-    match outlook(limit, now) {
+    let mut hint = match outlook(limit, now) {
         Some((text, _)) if !limit.is_full() => text,
         _ => reset_text(limit, now),
+    };
+    if let Some(first) = hint.get_mut(..1) {
+        first.make_ascii_lowercase();
     }
+    hint
 }
 
 fn usage_color(limit: &UsageLimit) -> Color {

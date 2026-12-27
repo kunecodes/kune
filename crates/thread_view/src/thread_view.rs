@@ -43,14 +43,15 @@ use settings::{
 use theme::{ActiveTheme, Theme};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, FileIcon, Glide, Icon, IconName, IconSize, InputSize,
-    Lightbox, LightboxImage, Paste, Presence, RowContent, Rows, SHELF_MOTION, Scrollbar, Shelf,
-    ShelfItem, Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip,
-    TooltipExt, ease_out_cubic, keep_press,
+    Lightbox, LightboxImage, MONOSPACE, Paste, Presence, RowContent, Rows, SHELF_MOTION, Scrollbar,
+    Shelf, ShelfCard, ShelfLine, Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize,
+    Tooltip, TooltipExt, ease_out_cubic, keep_press,
 };
 
 use crate::{
     AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval,
     Interrupt, StopSession, access, action,
+    approval::Ask,
     arrival::{self, Arrivals},
     attachments::{self, ImageRef, Pending, PendingState, Preview, Thumbnail, Thumbnails},
     background::{self, Running},
@@ -67,10 +68,11 @@ use crate::{
     motion::{self, Heights, Measured, Motion},
     placeholder::Moment,
     questions::QuestionForm,
+    row_action::row_action,
     secret::{SECRET_ICON, SecretForm, save_error},
     secret_paste::SecretPaste,
     subagent_bar::subagent_bar,
-    timeline::{self, MessageKey, Timeline, TurnStatus},
+    timeline::{self, MessageKey, Timeline, TurnStatus, Waiting},
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
     titling::Titling,
     tools, updates, usage_notice,
@@ -81,6 +83,8 @@ const SIDE_PADDING: Pixels = px(20.);
 const COMPOSER_GLIDE: Duration = Duration::from_millis(320);
 // How often the pointer on the question about using apps clicks.
 const CLICKS: Duration = Duration::from_millis(2600);
+// A longer command on an approval scrolls.
+const SUBJECT: Pixels = px(152.);
 // Kept between the composer's menu and the top of the view.
 const MENU_GAP: Pixels = px(8.);
 // How long a running turn sits with nothing live before its status says "Thinking": the gap
@@ -161,11 +165,11 @@ struct Child {
 
 // The approval the card shows: this thread's own first, then its children's.
 #[derive(Clone)]
-struct Shown {
-    thread_id: ThreadId,
-    approval: Approval,
-    // The child it's from, as "Codex · Review the diff".
-    from: Option<SharedString>,
+pub(crate) struct Shown {
+    pub thread_id: ThreadId,
+    pub approval: Approval,
+    // The title of the child it's from.
+    pub from: Option<SharedString>,
 }
 
 type Tail = (usize, Option<(ItemId, ItemStatus)>);
@@ -255,15 +259,25 @@ struct Queued {
     outgoing: Outgoing,
     // Interrupted the turn to go next, ahead of the ones that wait.
     first: bool,
+    // How the timeline shows it. The one it's sent as has another ID.
+    message: Item,
 }
 
 struct Steering {
     message_id: ItemId,
-    // Of its row on the shelf: the one it had in the queue, if it's from there.
+    // The one it had in the queue, if it's from there.
     id: usize,
-    preview: String,
+    message: Item,
     // The host has it, so it can be taken back.
     sent: bool,
+}
+
+fn waiting_messages<'a>(
+    steering: &'a [Steering],
+    queue: &'a [Queued],
+) -> impl Iterator<Item = (usize, &'a Item)> {
+    let steered = (steering.iter()).map(|steering| (steering.id, &steering.message));
+    steered.chain((queue.iter()).map(|queued| (queued.id, &queued.message)))
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -272,7 +286,6 @@ enum ShelfKey {
     Usage,
     Goal,
     Background,
-    Message(usize),
     // An approval, or the offer to compact.
     Card,
 }
@@ -284,7 +297,6 @@ impl ShelfKey {
             Self::Usage => "shelf-usage".into(),
             Self::Goal => "shelf-goal".into(),
             Self::Background => "shelf-background".into(),
-            Self::Message(id) => ("shelf-message", id).into(),
             Self::Card => "shelf-card".into(),
         }
     }
@@ -295,7 +307,7 @@ impl ShelfKey {
 enum ShelfRow {
     // What a draft continues.
     Source {
-        label: String,
+        title: String,
         removable: bool,
     },
     Usage {
@@ -307,22 +319,11 @@ enum ShelfRow {
         pursuit: Pursuit,
     },
     Background,
-    // Waiting for the agent's turn to end, or steered into it.
-    Message {
-        preview: String,
-        buttons: Option<MessageButtons>,
-    },
     Approval,
     Compaction {
         expiry: Timestamp,
         tokens: String,
     },
-}
-
-struct MessageButtons {
-    steer: bool,
-    // Stop the turn and send it.
-    interrupt: bool,
 }
 
 // What a send takes out of the composer, and puts back if it fails.
@@ -333,6 +334,16 @@ pub(crate) struct Outgoing {
 }
 
 impl Outgoing {
+    fn message(&self, id: ItemId) -> Item {
+        let kind = ItemKind::UserMessage {
+            content: self.content(),
+        };
+        Item {
+            id,
+            ..Item::new(SessionId::generate(), None, ItemStatus::Completed, kind)
+        }
+    }
+
     pub(crate) fn content(&self) -> Vec<ContentBlock> {
         let text = self.draft.value();
         let mut blocks = Vec::new();
@@ -537,7 +548,7 @@ pub struct ThreadView {
     pub(crate) secret_paste: Option<SecretPaste>,
     pub(crate) secret_paste_open: bool,
     // The shown approval, kept to draw its card while it leaves.
-    last_approval: Option<Shown>,
+    last_approval: Option<(Shown, Ask)>,
     shelf: Rows<ShelfKey, ShelfRow>,
     // Off until everything has loaded once, so what's there on opening just shows.
     shelf_ready: bool,
@@ -1194,10 +1205,7 @@ impl ThreadView {
 
     // `None` until the thread has loaded.
     pub fn subagent_title(&self, cx: &App) -> Option<SharedString> {
-        let call = self
-            .store()?
-            .read(cx)
-            .subagent_call(self.subagent_call()?)?;
+        let call = self.store()?.read(cx).tool_call(self.subagent_call()?)?;
         Some(tools::title(call).into())
     }
 
@@ -1496,6 +1504,11 @@ impl ThreadView {
         if self.subagent_call().is_some() {
             blocks.retain(|block| !matches!(block, Block::Status(_)));
         }
+        let at = self.items(cx).len();
+        blocks.extend(
+            self.waiting_messages()
+                .map(|(id, _)| Block::Waiting { at, id }),
+        );
         if std::mem::take(&mut self.reset) {
             self.list.reset(blocks.len());
             self.selection.clear();
@@ -1618,10 +1631,33 @@ impl ThreadView {
     }
 
     fn remeasure_changes(&self, turn: TurnId) {
-        let is_it = |block: &Block| matches!(block, Block::Changes { turn: of, .. } if *of == turn);
+        self.remeasure(|block| matches!(block, Block::Changes { turn: of, .. } if *of == turn));
+    }
+
+    fn remeasure(&self, is_it: impl Fn(&Block) -> bool) {
         if let Some(row) = self.blocks.iter().rposition(is_it) {
             self.list.remeasure_items(row..row + 1);
         }
+    }
+
+    // Messages at the end of the timeline that the agent hasn't read, by the ID they have here:
+    // steered ones, then those that wait for its turn to end.
+    fn waiting_messages(&self) -> impl Iterator<Item = (usize, &Item)> {
+        waiting_messages(&self.steering, &self.queue)
+    }
+
+    fn waiting_message(&self, id: usize) -> Option<&Item> {
+        self.waiting_messages()
+            .find_map(|(waiting, message)| (waiting == id).then_some(message))
+    }
+
+    // Whether the rows have the messages that wait now.
+    fn shows_waiting(&self) -> bool {
+        let shown = self.blocks.iter().filter_map(|block| match block {
+            Block::Waiting { id, .. } => Some(*id),
+            _ => None,
+        });
+        shown.eq(self.waiting_messages().map(|(id, _)| id))
     }
 
     fn mark_fold_dirty(&mut self, fold: Fold, cx: &App) {
@@ -1634,8 +1670,18 @@ impl ThreadView {
             // Its row has no item of its own.
             Fold::Changes(turn) | Fold::File(turn, _) => return self.remeasure_changes(turn),
         };
-        if let Some(index) = index {
-            self.mark_dirty(index);
+        match (index, fold) {
+            (Some(index), _) => self.mark_dirty(index),
+            (None, Fold::Item(id)) => {
+                let waiting = (self.waiting_messages()).find(|(_, message)| message.id == id);
+                let waiting = waiting.map(|(id, _)| id);
+                self.remeasure(|block| match block {
+                    Block::Waiting { id, .. } => Some(*id) == waiting,
+                    Block::Echo(_) => waiting.is_none(),
+                    _ => false,
+                });
+            }
+            _ => {}
         }
     }
 
@@ -1727,8 +1773,11 @@ impl ThreadView {
         let starting = (self.echo.as_ref())
             .filter(|_| self.echo_in_progress() && self.store().is_some())
             .map(|echo| echo.message.created_at);
-        let listed = self.background_open
-            && (self.store()).is_some_and(|store| !store.read(cx).background().is_empty());
+        // A single task shows its time with the list closed too.
+        let listed = match (self.store()).map_or(0, |store| store.read(cx).background().len()) {
+            0 => false,
+            count => count == 1 || self.background_open,
+        };
         // Without a turn, only one that waits shows a time.
         let waits = self.goal_row(cx).is_some_and(
             |row| matches!(row, ShelfRow::Goal { pursuit, .. } if pursuit == Pursuit::Waiting),
@@ -1789,6 +1838,9 @@ impl ThreadView {
         match self.blocks.get(ix)? {
             Block::Footer { turn, .. } => Some(MessageKey::Answer(*turn)),
             Block::Echo(_) => (self.echo.as_ref()).map(|echo| MessageKey::Message(echo.message.id)),
+            Block::Waiting { id, .. } => {
+                (self.waiting_message(*id)).map(|message| MessageKey::Message(message.id))
+            }
             Block::Changes { turn, .. } => (self.blocks.get(ix + 1))
                 .is_some_and(|next| matches!(next, Block::Footer { .. }))
                 .then_some(MessageKey::Answer(*turn)),
@@ -2025,7 +2077,8 @@ impl ThreadView {
                     .take_while(|queued| queued.first)
                     .count();
                 let id = self.next_queued();
-                self.enqueue(index, id, outgoing, true);
+                self.enqueue(index, id, outgoing, true, cx);
+                self.list.set_follow_mode(FollowMode::Tail);
                 if self.turn_running(cx) {
                     self.interrupt_turn(false, cx);
                 }
@@ -2035,7 +2088,8 @@ impl ThreadView {
             }
             Some(_) => {
                 let id = self.next_queued();
-                self.enqueue(self.queue.len(), id, outgoing, false);
+                self.enqueue(self.queue.len(), id, outgoing, false, cx);
+                self.list.set_follow_mode(FollowMode::Tail);
                 self.drain_queue(cx);
                 cx.notify();
                 return;
@@ -2166,13 +2220,22 @@ impl ThreadView {
         id
     }
 
-    fn enqueue(&mut self, index: usize, id: usize, outgoing: Outgoing, first: bool) {
+    fn enqueue(&mut self, index: usize, id: usize, outgoing: Outgoing, first: bool, cx: &App) {
         let queued = Queued {
             id,
+            message: self.arriving(&outgoing, cx),
             outgoing,
             first,
         };
         self.queue.insert(index, queued);
+    }
+
+    fn arriving(&mut self, outgoing: &Outgoing, cx: &App) -> Item {
+        let message = outgoing.message(ItemId::generate());
+        if !cx.reduce_motion() {
+            self.arrivals.inserted([&message]);
+        }
+        message
     }
 
     // The first queued message goes once the agent is done and nothing else is on its way.
@@ -2238,8 +2301,9 @@ impl ThreadView {
             return;
         }
         if let Some(index) = self.queue.iter().position(|queued| queued.id == id) {
-            let queued = self.queue.remove(index);
-            self.enqueue(0, id, queued.outgoing, true);
+            let mut queued = self.queue.remove(index);
+            queued.first = true;
+            self.queue.insert(0, queued);
             self.queue_held = false;
         } else if !self.steering.iter().any(|steering| steering.id == id) {
             return;
@@ -2302,11 +2366,11 @@ impl ThreadView {
             steer: true,
             queued: Some(id),
         };
-        // Already, so its row stays while the message is on its way.
+        // Already, so it stays in the timeline while it's on its way.
         self.steering.push(Steering {
             message_id: attempt.message_id,
             id,
-            preview: attempt.outgoing.preview(),
+            message: queued.message,
             sent: false,
         });
         self.list.set_follow_mode(FollowMode::Tail);
@@ -2361,40 +2425,32 @@ impl ThreadView {
         waiting.then_some(ShelfRow::Compaction { expiry, tokens })
     }
 
-    fn compaction_item(expiry: Timestamp, tokens: &str, cx: &mut Context<Self>) -> ShelfItem {
-        let dismiss = Button::new("idle-compact-dismiss")
-            .label("Not now")
-            .size(ButtonSize::Small)
-            .variant(ButtonVariant::Ghost)
-            .on_click(cx.listener(move |this, _, window, cx| {
+    fn compaction_item(expiry: Timestamp, tokens: &str, cx: &mut Context<Self>) -> ShelfCard {
+        let button = |id: &'static str, label: &'static str, variant| {
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .label(label)
+                .size(ButtonSize::Small)
+                .variant(variant)
+        };
+        let dismiss = button("idle-compact-dismiss", "Not now", ButtonVariant::Ghost).on_click(
+            cx.listener(move |this, _, window, cx| {
                 this.dismissed_compaction = Some(expiry);
                 this.focus_composer(window, cx);
                 cx.notify();
-            }));
-        let compact = Button::new("idle-compact")
-            .label("Compact")
-            .size(ButtonSize::Small)
-            .variant(ButtonVariant::Accent)
+            }),
+        );
+        let about = Tooltip::new("Makes the messages after it cheaper").side(ui::Side::Top);
+        let compact = button("idle-compact", "Compact", ButtonVariant::Accent)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.focus_composer(window, cx);
                 this.compact(cx);
-            }));
-        let body = format!(
-            "Its {tokens} tokens are no longer cached. Compacting makes the messages after it \
-             cheaper."
-        );
-        ShelfItem::new(IconName::Clock, "Compact this idle thread?")
-            .child(Text::new(body).size(TextSize::Small).color(Color::Muted))
-            .action(
-                div()
-                    .debug_selector(|| "idle-compact-dismiss".into())
-                    .child(dismiss),
-            )
-            .action(
-                div()
-                    .debug_selector(|| "idle-compact".into())
-                    .child(compact),
-            )
+            }))
+            .with_tooltip(about);
+        ShelfCard::new(IconName::Clock, "Compact this idle thread?")
+            .detail(format!("{tokens} tokens, no longer cached"))
+            .action(dismiss)
+            .action(compact)
     }
 
     // As its own message; what's typed stays in the composer.
@@ -2434,7 +2490,6 @@ impl ThreadView {
         .chain(self.usage_row(cx).map(|row| (ShelfKey::Usage, row)))
         .chain(self.goal_row(cx).map(|row| (ShelfKey::Goal, row)))
         .chain(background.then_some((ShelfKey::Background, ShelfRow::Background)))
-        .chain(self.message_rows(cx))
         .chain(card.map(|row| (ShelfKey::Card, row)))
         .collect()
     }
@@ -2444,15 +2499,13 @@ impl ThreadView {
             return None;
         }
         self.source(cx)?;
-        let label = match self.source_thread(cx) {
-            Some(source) => format!("Context handoff from {}", source.title),
-            None if self.host_store.read(cx).is_loaded() => {
-                "Context handoff from a deleted thread".to_owned()
-            }
-            None => "Context handoff from another thread".to_owned(),
+        let title = match self.source_thread(cx) {
+            Some(source) => source.title.clone(),
+            None if self.host_store.read(cx).is_loaded() => "a deleted thread".to_owned(),
+            None => "another thread".to_owned(),
         };
         Some(ShelfRow::Source {
-            label,
+            title,
             removable: self.can_move(),
         })
     }
@@ -2476,62 +2529,51 @@ impl ThreadView {
         })
     }
 
-    fn message_rows(&self, cx: &App) -> Vec<(ShelfKey, ShelfRow)> {
-        let can_steer = self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
+    // What can be done with one that waits.
+    fn waiting_look(&self, id: usize, cx: &App) -> Option<Waiting<'_>> {
+        let message = self.waiting_message(id)?;
         let interrupt = self.can_stop_for_message(cx);
-        let mut rows: Vec<_> = (self.queue.iter())
-            .map(|queued| {
-                let row = ShelfRow::Message {
-                    preview: queued.outgoing.preview(),
-                    buttons: Some(MessageButtons {
-                        steer: can_steer && !queued.outgoing.is_command(),
-                        interrupt,
-                    }),
-                };
-                (ShelfKey::Message(queued.id), row)
-            })
-            .collect();
-        // One from the queue stays where it was in it.
-        let place = |key| self.shelf.iter().position(|row| row.key == key);
-        for steering in &self.steering {
-            let key = ShelfKey::Message(steering.id);
-            let index = match place(key) {
-                Some(at) => (rows.iter())
-                    .position(|(other, _)| place(*other).is_none_or(|other| other > at)),
-                None => (rows.iter()).position(|(key, _)| {
-                    (self.queue.iter()).any(|queued| ShelfKey::Message(queued.id) == *key)
-                }),
-            };
-            let row = ShelfRow::Message {
-                preview: steering.preview.clone(),
-                buttons: steering.sent.then_some(MessageButtons {
-                    steer: false,
+        let steering = self.steering.iter().find(|steering| steering.id == id);
+        Some(match steering {
+            Some(steering) => Waiting {
+                id,
+                message,
+                steering: true,
+                steer: false,
+                interrupt: steering.sent && interrupt,
+                remove: steering.sent,
+            },
+            None => {
+                let command = (self.queue.iter())
+                    .any(|queued| queued.id == id && queued.outgoing.is_command());
+                let can_steer =
+                    self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
+                Waiting {
+                    id,
+                    message,
+                    steering: false,
+                    steer: can_steer && !command,
                     interrupt,
-                }),
-            };
-            rows.insert(index.unwrap_or(rows.len()), (key, row));
-        }
-        rows
+                    remove: true,
+                }
+            }
+        })
     }
 
-    fn source_item(label: &str, removable: bool, cx: &mut Context<Self>) -> ShelfItem {
-        let item = ShelfItem::new(IconName::Transfer, label.to_owned());
-        if !removable {
-            return item;
-        }
-        let remove = Button::new("source-remove")
-            .icon(IconName::WindowClose)
-            .size(ButtonSize::XSmall)
-            .variant(ButtonVariant::Ghost)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.drop_source(cx);
-                this.focus_composer(window, cx);
-            }))
-            .with_tooltip(Tooltip::new("Start without it").side(ui::Side::Top));
-        item.end(
-            div()
-                .debug_selector(|| "source-remove".into())
-                .child(remove),
+    fn source_item(title: &str, removable: bool, cx: &mut Context<Self>) -> ShelfLine {
+        ShelfLine::new("source", IconName::Transfer, "Continuing", title.to_owned()).when(
+            removable,
+            |line| {
+                line.action(row_action(
+                    "source-remove",
+                    IconName::WindowClose,
+                    "Start without it",
+                    cx.listener(|this, _, window, cx| {
+                        this.drop_source(cx);
+                        this.focus_composer(window, cx);
+                    }),
+                ))
+            },
         )
     }
 
@@ -2540,82 +2582,22 @@ impl ThreadView {
         harness: HarnessId,
         limit: UsageLimit,
         cx: &mut Context<Self>,
-    ) -> ShelfItem {
+    ) -> ShelfLine {
         let host = self.client.host_id();
         let hint = usage::usage_hint(&limit, Timestamp::now());
-        let item = ShelfItem::with_mark(usage::usage_ring(&limit), usage::usage_headline(&limit));
-        let dismiss = Button::new("usage-dismiss")
-            .icon(IconName::WindowClose)
-            .size(ButtonSize::XSmall)
-            .variant(ButtonVariant::Ghost)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                usage_notice::dismiss(host, harness.clone(), &limit, cx);
-                this.focus_composer(window, cx);
-            }))
-            .with_tooltip(Tooltip::new("Hide").side(ui::Side::Top));
-        item.end(
-            div()
-                .flex_none()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(Text::new(hint).size(TextSize::Small).color(Color::Muted))
-                .child(
-                    div()
-                        .debug_selector(|| "usage-dismiss".into())
-                        .child(dismiss),
-                ),
-        )
-    }
-
-    fn message_item(
-        id: usize,
-        preview: &str,
-        buttons: Option<&MessageButtons>,
-        cx: &mut Context<Self>,
-    ) -> ShelfItem {
-        let item = ShelfItem::new(IconName::Clock, preview.to_owned());
-        let Some(MessageButtons { steer, interrupt }) = buttons else {
-            return item;
-        };
-        let steer = steer.then(|| {
-            Button::new(("queued-steer", id))
-                .icon(IconName::ArrowRight)
-                .size(ButtonSize::XSmall)
-                .variant(ButtonVariant::Ghost)
-                .on_click(cx.listener(move |this, _, _, cx| this.steer_queued(id, cx)))
-                .with_tooltip(Tooltip::new("Steer").side(ui::Side::Top))
-        });
-        let interrupt = interrupt.then(|| {
-            let button = Button::new(("message-interrupt", id))
-                .icon(IconName::ArrowUp)
-                .size(ButtonSize::XSmall)
-                .variant(ButtonVariant::Ghost)
-                .on_click(cx.listener(move |this, _, _, cx| this.stop_and_send(id, cx)))
-                .with_tooltip(Tooltip::new("Stop and send").side(ui::Side::Top));
-            div()
-                .debug_selector(|| format!("message-interrupt-{id}"))
-                .child(button)
-        });
-        let remove = Button::new(("message-remove", id))
-            .icon(IconName::WindowClose)
-            .size(ButtonSize::XSmall)
-            .variant(ButtonVariant::Ghost)
-            .on_click(cx.listener(move |this, _, _, cx| this.remove_message(id, cx)))
-            .with_tooltip(Tooltip::new("Remove").side(ui::Side::Top));
-        item.end(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .children(steer)
-                .children(interrupt)
-                .child(
-                    div()
-                        .debug_selector(|| format!("message-remove-{id}"))
-                        .child(remove),
-                ),
-        )
+        let ring = usage::usage_ring(&limit);
+        ShelfLine::with_mark("usage", ring, usage::usage_state(&limit))
+            .verb(usage::usage_name(&limit))
+            .when(!hint.is_empty(), |line| line.note(hint))
+            .action(row_action(
+                "usage-dismiss",
+                IconName::WindowClose,
+                "Hide",
+                cx.listener(move |this, _, window, cx| {
+                    usage_notice::dismiss(host, harness.clone(), &limit, cx);
+                    this.focus_composer(window, cx);
+                }),
+            ))
     }
 
     pub(crate) fn toggle_goal(&mut self, cx: &mut Context<Self>) {
@@ -2640,17 +2622,17 @@ impl ThreadView {
         .detach();
     }
 
-    fn background_item(&mut self, window: &mut Window, cx: &mut Context<Self>) -> ShelfItem {
+    fn background_item(&mut self, window: &mut Window, cx: &mut Context<Self>) -> ShelfLine {
         let root = self.root(cx);
         let running = self.store().map_or_else(Vec::new, |store| {
             background::running(store.read(cx), root.as_deref())
         });
-        let open = self.background_open;
         // Once none are left the row itself leaves, with the list as it was.
         if !running.is_empty() {
-            let animate = open && !self.background_tasks.is_empty();
+            let animate = self.background_open && !self.background_tasks.is_empty();
             (self.background_tasks).sync(running, animate, window, cx);
         }
+        let open = self.background_open && background::opens(&self.background_tasks);
         let shown = self.background_fold.step(open, window, cx);
         let elapsed = self.chat_layout.show_elapsed_time;
         background::item(&self.background_tasks, open, shown, elapsed, cx)
@@ -2692,7 +2674,7 @@ impl ThreadView {
     // so the host can tell a retry from a new message.
     fn try_send(&mut self, mut attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = true;
-        // One steered in shows on the shelf until the agent takes it in.
+        // One steered in waits under the timeline until the agent takes it in.
         if !attempt.steer {
             self.show_echo(&attempt, cx);
         }
@@ -2785,13 +2767,7 @@ impl ThreadView {
         if (self.echo.as_ref()).is_some_and(|echo| echo.message.id == attempt.message_id) {
             return;
         }
-        let kind = ItemKind::UserMessage {
-            content: attempt.outgoing.content(),
-        };
-        let message = Item {
-            id: attempt.message_id,
-            ..Item::new(SessionId::generate(), None, ItemStatus::Completed, kind)
-        };
+        let message = attempt.outgoing.message(attempt.message_id);
         if !cx.reduce_motion() {
             self.arrivals.inserted([&message]);
         }
@@ -2850,10 +2826,11 @@ impl ThreadView {
                 steering.sent = true;
             } else {
                 let id = attempt.queued.unwrap_or_else(|| self.next_queued());
+                let message = self.arriving(&attempt.outgoing, cx);
                 self.steering.push(Steering {
                     message_id,
                     id,
-                    preview: attempt.outgoing.preview(),
+                    message,
                     sent: true,
                 });
             }
@@ -2891,7 +2868,7 @@ impl ThreadView {
             && busy
             && self.agent_working(cx)
         {
-            self.enqueue(0, id, attempt.outgoing, true);
+            self.enqueue(0, id, attempt.outgoing, true, cx);
             cx.notify();
             return;
         }
@@ -2899,7 +2876,7 @@ impl ThreadView {
         // Kept first in the queue, which waits until the user does something about it.
         if let Some(id) = attempt.queued {
             self.error = Some(err.to_string().into());
-            self.enqueue(0, id, attempt.outgoing, true);
+            self.enqueue(0, id, attempt.outgoing, true, cx);
             self.queue_held = true;
             cx.notify();
             return;
@@ -3175,6 +3152,8 @@ impl ThreadView {
         let item = match self.blocks.get(ix) {
             Some(Block::Item(item_ix)) => self.items(cx).get(*item_ix),
             Some(Block::Echo(_)) => self.echo.as_ref().map(|echo| &echo.message),
+            Some(Block::Waiting { id, .. }) => (waiting_messages(&self.steering, &self.queue))
+                .find_map(|(waiting, message)| (waiting == *id).then_some(message)),
             _ => None,
         };
         let Some(item) = item else {
@@ -3371,7 +3350,9 @@ impl ThreadView {
     // are only in it once loaded: they may well be gone by now.
     pub(crate) fn view(&mut self, image: &ImageRef, cx: &mut Context<Self>) {
         let echo = self.echo.as_ref().map(|echo| &echo.message);
+        let waiting = self.waiting_messages().map(|(_, message)| message);
         let shown: Vec<(ImageRef, SharedString)> = (self.items(cx).iter().chain(echo))
+            .chain(waiting)
             .flat_map(item_images)
             .filter(|(image, _)| match (image, self.thumbnails.get(image)) {
                 (ImageRef::Stored(_), thumbnail) => !matches!(thumbnail, Some(Thumbnail::Failed)),
@@ -3707,18 +3688,13 @@ impl ThreadView {
         });
     }
 
-    pub(crate) fn name_secret(
-        &mut self,
-        naming: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    // Whether the secret being typed is also saved to the project.
+    pub(crate) fn keep_secret(&mut self, cx: &mut Context<Self>) {
         let saved = (self.shown_approval(cx))
-            .filter(|_| naming)
             .and_then(|shown| self.saved_secrets(shown.thread_id, cx))
             .map(|(_, saved)| saved);
         if let Some(form) = &mut self.secret {
-            form.set_naming(saved, window, cx);
+            form.set_keep(saved.filter(|_| !form.keeps()));
             cx.notify();
         }
     }
@@ -3742,7 +3718,7 @@ impl ThreadView {
             return;
         };
         let approval_id = form.approval_id;
-        if !form.is_naming() {
+        if !form.keeps() {
             self.send_answer(thread_id, approval_id, cx, |client, cx| {
                 client.provide_secret(thread_id, approval_id, secret, cx)
             });
@@ -3842,11 +3818,7 @@ impl ThreadView {
         let host = self.host_store.read(cx);
         self.children.iter().find_map(|(id, child)| {
             let approval = child.store.read(cx).pending_approvals().first()?.clone();
-            let from = host.thread(*id).map(|thread| {
-                let harness = (host.harness(&thread.harness))
-                    .map_or_else(|| thread.harness.to_string(), |h| h.name.clone());
-                format!("{harness} · {}", thread.title)
-            });
+            let from = host.thread(*id).map(|thread| thread.title.clone());
             Some(Shown {
                 thread_id: *id,
                 approval,
@@ -3975,7 +3947,7 @@ impl ThreadView {
         leaving: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<ShelfItem> {
+    ) -> Option<ShelfCard> {
         if self.thread_id().is_none() {
             self.questions = None;
             self.close_secret(window, cx);
@@ -3983,14 +3955,15 @@ impl ThreadView {
             return None;
         }
         let count = self.pending_count(cx);
-        let (shown, busy) = match self.shown_approval(cx) {
+        let ((shown, ask), busy) = match self.shown_approval(cx) {
             Some(shown) => {
                 let busy = self.answering.contains(&shown.approval.id);
-                self.last_approval = Some(shown.clone());
-                (shown, busy)
+                let ask = self.ask(&shown, cx);
+                self.last_approval = Some((shown.clone(), ask.clone()));
+                ((shown, ask), busy)
             }
             None => match self.last_approval.clone().filter(|_| leaving) {
-                Some(shown) => (shown, true),
+                Some(last) => (last, true),
                 None => {
                     self.questions = None;
                     self.close_secret(window, cx);
@@ -3999,20 +3972,20 @@ impl ThreadView {
                 }
             },
         };
+        if shown.approval.secret.is_some() {
+            self.questions = None;
+            if self.secret.as_ref().map(|form| form.approval_id) != Some(shown.approval.id) {
+                self.close_secret(window, cx);
+                self.secret = Some(SecretForm::new(&shown.approval, window, cx));
+            }
+            let form = self.secret.as_ref()?;
+            return Some(form.card(shown, count, busy, window, cx));
+        }
         let Shown {
             thread_id,
             approval,
             from,
         } = shown;
-        if approval.secret.is_some() {
-            self.questions = None;
-            if self.secret.as_ref().map(|form| form.approval_id) != Some(approval.id) {
-                self.close_secret(window, cx);
-                self.secret = Some(SecretForm::new(&approval, window, cx));
-            }
-            let form = self.secret.as_ref()?;
-            return Some(form.card(thread_id, approval, from, count, busy, cx));
-        }
         self.close_secret(window, cx);
         if !approval.questions.is_empty() {
             if self.questions.as_ref().map(|form| form.approval_id) != Some(approval.id) {
@@ -4038,44 +4011,65 @@ impl ThreadView {
                     this.answer(thread_id, id, decision, Vec::new(), cx)
                 }))
         };
-        let item = ShelfItem::new(IconName::ShieldWarning, approval.title)
+        let muted = |text: String| Text::new(text).color(Color::Muted);
+        // The last of them goes beside the buttons.
+        let mut notes: Vec<AnyElement> = Vec::new();
+        notes.extend(
+            approval
+                .detail
+                .map(|detail| muted(detail).into_any_element()),
+        );
+        notes.extend(approval.reason.map(|reason| {
+            div()
+                .debug_selector(|| "approval-reason".into())
+                .child(muted(reason))
+                .into_any_element()
+        }));
+        notes.extend(from.map(|from| {
+            muted(format!("From {from}"))
+                .truncate(true)
+                .into_any_element()
+        }));
+        let action = approval.action.as_ref();
+        let facts = action.and_then(|action| action::facts(&action.details, window));
+        let warning = action.and_then(|action| action.warning.as_deref());
+        let last = match warning {
+            Some(warning) => Some(action::warning(warning).into_any_element()),
+            None if facts.is_some() => None,
+            None => notes.pop(),
+        };
+        let subject = ask.subject.map(|subject| {
+            div()
+                .id("approval-subject")
+                .debug_selector(|| "approval-subject".into())
+                .pt(px(2.))
+                .max_h(SUBJECT)
+                .overflow_y_scroll()
+                .font_family(MONOSPACE)
+                .text_size(TextSize::Small.px())
+                .line_height(px(19.))
+                .text_color(Color::Soft.hsla(cx))
+                .child(subject)
+        });
+        let card = ShelfCard::new(ask.icon, ask.question)
             .icon_color(Color::Warning)
-            .when(count > 1, |this| {
-                this.end(
-                    Text::new(format!("1 of {count}"))
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted),
-                )
-            })
-            .children(from.map(|from| {
-                Text::new(format!("From {from}"))
-                    .size(TextSize::Small)
-                    .color(Color::Muted)
-                    .truncate(true)
-            }))
-            .children(
-                approval
-                    .detail
-                    .map(|detail| Text::new(detail).size(TextSize::Small).color(Color::Muted)),
-            )
-            .children(approval.reason.map(|reason| {
-                div()
-                    .debug_selector(|| "approval-reason".into())
-                    .child(Text::new(reason).size(TextSize::Small).color(Color::Muted))
-            }))
-            .children((approval.action.as_ref()).map(|action| action::body(action, window)))
+            .when(count > 1, |card| card.note(format!("1 of {count}")))
+            .children(subject)
+            .children(notes)
+            .children(facts)
+            .when_some(last, ShelfCard::last)
             .action(button(
                 "approval-deny",
                 "Deny".into(),
                 ApprovalDecision::Deny,
                 ButtonVariant::Ghost,
             ))
-            .when(for_session, |this| {
-                this.action(button(
+            .when(for_session, |card| {
+                card.action(button(
                     "approval-allow-session",
                     "Allow for session".into(),
                     ApprovalDecision::AllowForSession,
-                    ButtonVariant::Outline,
+                    ButtonVariant::Ghost,
                 ))
             })
             .action(button(
@@ -4084,7 +4078,17 @@ impl ThreadView {
                 ApprovalDecision::Allow,
                 ButtonVariant::Accent,
             ));
-        Some(item)
+        Some(card)
+    }
+
+    fn ask(&self, shown: &Shown, cx: &App) -> Ask {
+        let store = match self.children.get(&shown.thread_id) {
+            Some(child) => Some(&child.store),
+            None => self.store(),
+        };
+        let call = (shown.approval.item_id.zip(store))
+            .and_then(|(id, store)| store.read(cx).tool_call(id));
+        Ask::new(&shown.approval, call, self.root(cx).as_deref())
     }
 
     // Whether an agent may use the device's apps.
@@ -4095,7 +4099,7 @@ impl ThreadView {
         from: Option<SharedString>,
         busy: bool,
         cx: &mut Context<Self>,
-    ) -> ShelfItem {
+    ) -> ShelfCard {
         let host = self.host_store.read(cx);
         let agent = match host.thread(thread_id).map(|thread| &thread.harness) {
             Some(id) if *id == HarnessId::CLAUDE_CODE => "Claude".to_owned(),
@@ -4125,35 +4129,26 @@ impl ThreadView {
         let about = Tooltip::new("Works in them with its own cursor")
             .meta("To type, it waits until you pause")
             .side(ui::Side::Top);
-        let detail = from.map_or_else(
+        let last = from.map_or_else(
             || "Sees all open windows. Esc twice stops it".into(),
             |from| SharedString::from(format!("From {from}")),
         );
-        ShelfItem::with_mark(pointer, format!("Let {agent} use your apps?"))
-            .detail(detail)
-            .end(
-                div()
-                    .flex_none()
-                    // The row stays as low as those with smaller buttons.
-                    .my(px(-2.))
-                    .mr(px(-4.))
-                    .flex()
-                    .gap(px(4.))
-                    .child(button(
-                        "apps-deny",
-                        "Not now",
-                        ApprovalDecision::Deny,
-                        ButtonVariant::Ghost,
-                    ))
-                    .child(
-                        button(
-                            "apps-allow",
-                            "Allow",
-                            ApprovalDecision::Allow,
-                            ButtonVariant::Accent,
-                        )
-                        .with_tooltip(about),
-                    ),
+        ShelfCard::with_mark(pointer, format!("Let {agent} use your apps?"))
+            .last(Text::new(last).color(Color::Muted))
+            .action(button(
+                "apps-deny",
+                "Not now",
+                ApprovalDecision::Deny,
+                ButtonVariant::Ghost,
+            ))
+            .action(
+                button(
+                    "apps-allow",
+                    "Allow",
+                    ApprovalDecision::Allow,
+                    ButtonVariant::Accent,
+                )
+                .with_tooltip(about),
             )
     }
 
@@ -4458,6 +4453,7 @@ impl ThreadView {
         let item = match block {
             Block::Item(ix) => items.get(*ix)?,
             Block::Echo(_) => &self.echo.as_ref()?.message,
+            Block::Waiting { id, .. } => self.waiting_message(*id)?,
             Block::Run { items: run, .. } => {
                 let texts: Vec<_> = (items.get(run.clone())?.iter())
                     .filter_map(|item| self.markdown_text(item))
@@ -4543,9 +4539,14 @@ impl ThreadView {
             .collect();
         let now = Instant::now();
         let echo = self.echo.as_ref().map(|echo| &echo.message);
+        let waiting = match block {
+            Block::Waiting { id, .. } => self.waiting_look(*id, cx),
+            _ => None,
+        };
         let timeline = Timeline {
             items,
             echo,
+            waiting: waiting.as_ref(),
             subagents,
             sessions: store.map_or(&[][..], |store| store.sessions()),
             harness,
@@ -4579,6 +4580,7 @@ impl ThreadView {
         let line = |block: &Block| timeline::is_line(block, items, subagents);
         let between = |above: &Block, below: &Block| match below {
             Block::Footer { .. } => px(4.),
+            Block::Waiting { .. } if matches!(above, Block::Waiting { .. }) => px(3.),
             _ if line(above) && line(below) => px(0.),
             _ => px(6.),
         };
@@ -4589,6 +4591,9 @@ impl ThreadView {
                 self.arrivals.item(items[block.items().start].id)
             }
             Block::Echo(_) => echo.and_then(|message| self.arrivals.item(message.id)),
+            Block::Waiting { id, .. } => {
+                (self.waiting_message(*id)).and_then(|message| self.arrivals.item(message.id))
+            }
             _ => None,
         };
         let content = match arrived {
@@ -4889,7 +4894,7 @@ impl ThreadView {
         let mut approval = self.approval_card(leaving, window, cx);
         // One that's leaving goes as it was.
         let content = card.filter(|card| !card.leaving).map(|_| {
-            let shown = self.last_approval.as_ref().map(|shown| shown.approval.id);
+            let shown = (self.last_approval.as_ref()).map(|(shown, _)| shown.approval.id);
             let step = self.questions.as_ref().map_or(0, |form| form.step);
             (shown, step)
         });
@@ -4901,28 +4906,25 @@ impl ThreadView {
         let mut shelf = Shelf::new().tuck(composer::SHELF_TUCK);
         for row in rows.iter() {
             let item = match &row.value {
-                ShelfRow::Source { label, removable } => Self::source_item(label, *removable, cx),
-                ShelfRow::Usage { harness, limit } => {
-                    self.usage_item(harness.clone(), limit.clone(), cx)
+                ShelfRow::Source { title, removable } => {
+                    Self::source_item(title, *removable, cx).into_any_element()
                 }
+                ShelfRow::Usage { harness, limit } => self
+                    .usage_item(harness.clone(), limit.clone(), cx)
+                    .into_any_element(),
                 ShelfRow::Goal { goal, pursuit } => {
                     let shown = self.goal_fold.step(self.goal_open, window, cx);
                     let elapsed = self.chat_layout.show_elapsed_time;
                     goal::item(goal, *pursuit, self.goal_open, shown, elapsed, cx)
+                        .into_any_element()
                 }
-                ShelfRow::Background => self.background_item(window, cx),
-                ShelfRow::Message { preview, buttons } => {
-                    let ShelfKey::Message(id) = row.key else {
-                        continue;
-                    };
-                    Self::message_item(id, preview, buttons.as_ref(), cx)
-                }
+                ShelfRow::Background => self.background_item(window, cx).into_any_element(),
                 ShelfRow::Approval => match approval.take() {
-                    Some(item) => item.opacity(opacity),
+                    Some(card) => card.opacity(opacity).into_any_element(),
                     None => continue,
                 },
                 ShelfRow::Compaction { expiry, tokens } => {
-                    Self::compaction_item(*expiry, tokens, cx).opacity(opacity)
+                    (Self::compaction_item(*expiry, tokens, cx).opacity(opacity)).into_any_element()
                 }
             };
             shelf = shelf.row(row.key.element_id(), row.shown, row.leaving, item);
@@ -5150,7 +5152,7 @@ impl Focusable for ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.blocks_stale {
+        if self.blocks_stale || !self.shows_waiting() {
             self.sync_blocks(cx);
         }
         if !self.selection.has_selection() {

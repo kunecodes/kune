@@ -27,10 +27,11 @@ Composer:
 - `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`), and `clears_goal`.
 - `attachments.rs`: `Pending` files, their `Preview` (an image, or a text file's first lines from `snippet`), `Thumbnails`, and how files and images draw, in the composer (`composer_strip`) and in messages (`message_attachments`). Both draw files as a `file_card`. `page_cards` draws `Block::Pages`, the pages the agent made in a row ([`html_page`](html_page.md)).
 - `access.rs`: the access trigger. `context.rs`: the context meter, a ring with its percentage if `show_context_percentage` is on. `updates.rs`: checking for and offering harness updates on the start screen.
-- `background.rs`: the shelf's row for what runs in the background (`running`, `item`).
-- `goal.rs`: the shelf's row for the goal (`item`, `Pursuit`), and how its checks draw in the timeline (`marker`).
+- `background.rs`: the shelf's line for what runs in the background (`running`, `item`), and whether it has a list to open (`opens`).
+- `goal.rs`: the shelf's line for the goal (`item`, `Pursuit`), and how its checks draw in the timeline (`marker`).
 - `usage_notice.rs`: when the shelf says a limit is nearly used up (`limit`), and dismissing it (`dismiss`).
-- `questions.rs`, `secret.rs`: the approval card's forms (`QuestionForm`, `SecretForm`). `action.rs`: the details and warning on a card an agent asked for with `request_approval` (`body`).
+- `approval.rs`: what an approval's card asks (`Ask`): "Run this command?" with the command under it, from the tool call it's for. `questions.rs`, `secret.rs`: the cards with a form (`QuestionForm`, `SecretForm`). `action.rs`: the details and warning on a card an agent asked for with `request_approval` (`facts`, `warning`).
+- `row_action.rs`: the icon buttons of the shelf's lines and of messages that wait.
 - `secret_scan.rs`: `scan` finds keys and passwords in a pasted text. `secret_paste.rs`: the dialog that offers to save them (`SecretPaste`).
 
 Shared with other crates:
@@ -55,7 +56,7 @@ In file order, roughly:
 - **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`; further down `loading` and `starting`, whether the start screen shows.
 - **Suggested prompt and placeholder:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `moment`, `sync_placeholder`.
 - **Sending:** `take_outgoing`, `send`, `try_send`, `show_echo`, `sync_echo`, `drop_echo`, `become_thread`, `send_unseen`, `sent`, `failed`, `restore`, `confirm_sent`, `retry`, `take_back`; `continue_elsewhere`; `prepare` starts the agent early.
-- **Queue:** `enqueue`, `drain_queue`, `stop_and_send`, `remove_message`, `withdraw_steered`, `steer_queued`, `remove_queued`, `message_rows`, `message_item`.
+- **Queue:** `enqueue`, `drain_queue`, `stop_and_send`, `remove_message`, `withdraw_steered`, `steer_queued`, `remove_queued`; their rows in the timeline: `arriving`, `waiting_messages`, `shows_waiting`, `waiting_look`.
 - **Background work:** `background_item`, `toggle_background`, `stop_background`.
 - **The goal:** `goal_row`, `toggle_goal`, `clear_goal`.
 - **Idle compaction:** `cache_expiry`, `compaction_offer`, `compaction_item`, `compact`.
@@ -63,9 +64,9 @@ In file order, roughly:
 - **Images and links in rows:** `load_thumbnails`, `load_file_snippet`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `load_code_files` (in `code_files.rs`), `view_image`, `view_diagram`, `open_viewer`, `viewer`.
 - **Stopping:** `interrupt`, `stop_turn`, `unanswered`, `sync_taken_back`, `put_back`, `interrupt_turn`, `stop_session`.
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
-- **Approvals:** `answer`, `name_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`.
+- **Approvals:** `answer`, `keep_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`, `ask`, `apps_item`.
 - **Menu and config:** `open_menu`, `opens_menu`, `harness_id`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`, `configure`.
-- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `apps_item`, `shelf`, `shelf_rows`, `source_row`, `source_item`, `usage_row`, `usage_item`, `composer_footer`, `composer_box`, `render`.
+- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `shelf`, `shelf_rows`, `source_row`, `source_item`, `usage_row`, `usage_item`, `composer_footer`, `composer_box`, `render`.
 - **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`.
 
 ## How it works
@@ -88,14 +89,16 @@ In file order, roughly:
 1. Enter calls `send`. `take_outgoing` empties the composer into an `Outgoing`, whose `content` is the message's `ContentBlock`s and whose `from_content` reads them back.
 2. While the agent works (`follows_up`), `settings.follow_up` decides. Queue adds it to the queue. Steer sends it into the turn, unless it's a command or others already wait. Interrupt puts it first and stops the turn.
 3. Otherwise it becomes an `Attempt` with its thread and message IDs. From a draft, `try_send` first calls `Client::create_thread` (with `WorktreeOptions` for a worktree); `become_thread` turns the view into the thread and emits `ThreadViewEvent::Created`; then `try_send` runs again for `Client::send_message`.
-4. The message shows at once: the host only has an item for it after starting the agent and taking a [checkpoint](host.md#a-checkpoint). `try_send` keeps it in `echo` (`show_echo`), and `sync_blocks` puts `Block::Echo` after the items, which it isn't one of, with "Starting" or "Working" under it. A new thread leaves the start screen with it, and has `Block::Worktree` under it if it gets one. `sync_echo` drops it once the thread's own item, with the same ID, is there; `failed`, `take_back` and `put_back` drop it too. A steered message has none: it shows on the shelf. A tab closed meanwhile still sends (`send_unseen`).
+4. The message shows at once: the host only has an item for it after starting the agent and taking a [checkpoint](host.md#a-checkpoint). `try_send` keeps it in `echo` (`show_echo`), and `sync_blocks` puts `Block::Echo` after the items, which it isn't one of, with "Starting" or "Working" under it. A new thread leaves the start screen with it, and has `Block::Worktree` under it if it gets one. `sync_echo` drops it once the thread's own item, with the same ID, is there; `failed`, `take_back` and `put_back` drop it too. A steered message has none: it shows as one that waits (below). A tab closed meanwhile still sends (`send_unseen`).
 5. `sent` starts the auto title and drains the queue. `failed` puts the message back (`restore`), or at the front of the queue, which then waits for the user (`queue_held`).
 
 **A lost reply** (`ClientError::Disconnected` or `Timeout`): the message may have arrived, so it stays in `unconfirmed`, and in the timeline, and is never resent by itself. `confirm_sent` runs on every host or store change, looking for the thread, then the message. `unconfirmed_notice` offers Retry, with the same IDs so the host can tell it's the same one, or Edit, which takes it back.
 
-**Queue:** `drain_queue` runs on every store, host and connection change, and sends one message once nothing runs or is on its way. `steering` holds steered messages until their items arrive; one from the queue is in it from the moment it's sent. A queued message keeps its ID wherever it goes (`Attempt::queued`, `Steering::id`), so its row on the shelf stays the same one.
+**Queue:** `drain_queue` runs on every store, host and connection change, and sends one message once nothing runs or is on its way. `steering` holds steered messages until their items arrive; one from the queue is in it from the moment it's sent. A queued message keeps its ID wherever it goes (`Attempt::queued`, `Steering::id`), so its row stays the same one.
 
-Both kinds of row have "Stop and send" (`stop_and_send`) and "Remove" (`remove_message`). Stopping puts a queued message first; a steered one the agent already has and goes on with by itself. Removing a steered one asks the host (`Client::withdraw_message`), and if the agent has read it by then, it shows in the timeline.
+Both are the last rows of the timeline, as messages with a dashed border (`Block::Waiting`), steered ones first. Each has an `Item` made for it when it's sent (`Outgoing::message`), as `user_message` draws items. They aren't the thread's, so `sync_blocks` adds them from `waiting_messages`, and `render` calls it when they aren't what the rows show (`shows_waiting`). What each can do is worked out when it's drawn (`waiting_look`), and its buttons show on hover, beside it. Sending one scrolls to the end.
+
+Both have "Stop and send" (`stop_and_send`) and "Remove" (`remove_message`). Stopping puts a queued message first; a steered one the agent already has and goes on with by itself. Removing a steered one asks the host (`Client::withdraw_message`), and if the agent has read it by then, it shows in the timeline.
 
 **Starting early:** while something is being written, `prepare` calls `Client::prepare_session`, as agents take seconds to come up. It repeats, since the host ends a session nothing comes for.
 
@@ -105,15 +108,15 @@ Both kinds of row have "Stop and send" (`stop_and_send`) and "Remove" (`remove_m
 
 In a thread, the model picker lists every harness's models. `configure` calls `Client::set_thread_harness` for another harness's model, `set_thread_config` for one of the same. Either way the next message goes to the new model with what it missed; how it's told is the [host's](host.md#a-handoff). The timeline shows the `ItemKind::Handoff` that comes of it (`handoff_marker`), naming the models with their harness's mark (`handoff_models`).
 
-Timeline rows and the composer's shelf call this a context handoff and mark it with `IconName::Transfer`. The action that starts a new thread is "Continue in a new thread", with `IconName::Continue`.
+The timeline's rows call this a context handoff and mark it with `IconName::Transfer`. The action that starts a new thread is "Continue in a new thread", with `IconName::Continue`.
 
-The button under an answer (`continue_button`) emits `ThreadViewEvent::Continue`, and the [workspace](workspace.md) opens a draft and calls `continue_from`. The draft takes over the source's agent and folder (`Draft::from`, `files`), says what it continues on the shelf (`source_row`), and `try_send` calls `Client::fork_thread` for it. The thread has `Block::Source` as its first row, which opens the source and names the models once its first message has gone out. It keeps the source's title, so there's no auto title.
+The button under an answer (`continue_button`) emits `ThreadViewEvent::Continue`, and the [workspace](workspace.md) opens a draft and calls `continue_from`. The draft takes over the source's agent and folder (`Draft::from`, `files`), says on the shelf which thread it continues (`source_row`), and `try_send` calls `Client::fork_thread` for it. The thread has `Block::Source` as its first row, which opens the source and names the models once its first message has gone out. It keeps the source's title, so there's no auto title.
 
 ### The composer menu
 
 The composer's triggers are set in `build`; `TextInputEvent::WordTriggered` calls `open_menu`, which hands `ComposerMenu` its source: the thread's files (`Client::search_files`) and its project's secrets, `slash_commands`, or `list_skills`. The search is what's typed after the sigil in the composer itself (`ComposerMenu::sync`, `TextInput::typed_since`). Picking emits `Picked`, and `build`'s subscription puts a pill in its place.
 
-`@` has a tab each for files and secrets, and one for both (`TABS`). `show_mentions` puts `matches` together from `secrets`, which are there at once, and `found`, the last file search; `is_waiting` is only about the latter. With both in the list, headings are lines of it, so `line_of` maps an entry to its line.
+`@` has a tab each for files and secrets, and one for both (`TABS`). `show_mentions` puts `matches` together from `secrets`, which are there at once, and `found`, the last file search; `is_waiting` is only about the latter. With both in the list, headings are lines of it, so `line_of` maps an entry to its line. Descriptions start at the same place: `names` is how wide the widest name is, up to `NAMES`.
 
 When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef` (with `lines` for `@src/a.rs:40-52`, which `mention_path` puts in for the file viewer), or a `ContentBlock::Secret` if it has the `SECRET_ICON`, and a `$` pill a `ContentBlock::Skill`, which each harness writes its own way. A `/` pill stays text, which the harness runs.
 
@@ -135,15 +138,17 @@ The strip above the composer. Each render, `shelf_rows` lists what's on it now, 
 
 An approval and the offer to compact share `ShelfKey::Card`: when one takes over from another, or a question from the one before, the row stays, its body moves to the new height and the content fades in (`Arrivals::card`). Background tasks have a `Rows` of their own in the open list.
 
+What's there is either a [`ShelfLine`](ui.md), which says how something is in the timeline's type (a muted verb, a title, muted detail, notes at the end that its buttons replace on hover), or a `ShelfCard`, which asks something and has its buttons on its last line. Messages that wait aren't on the shelf but at the end of the timeline.
+
 ### Approvals, questions and secrets
 
-`shown_approval` picks one at a time: the thread's own first, then those of threads its agent started. `sync_children` keeps those threads' stores open while they wait. `approval_card` draws it as a plain card, a `QuestionForm` or a `SecretForm`, on the shelf above the composer.
+`shown_approval` picks one at a time: the thread's own first, then those of threads its agent started. `sync_children` keeps those threads' stores open while they wait. `approval_card` draws it on the shelf as a plain card, a `QuestionForm`, a `SecretForm`, or `apps_item` if it's whether an agent may use the device's apps (`Approval::computer_use`).
 
-Whether an agent may use the device's apps (`Approval::computer_use`) is a single row instead of a card (`apps_item`).
+A plain card asks in Kune's words (`Ask::new`) and shows what it's about under that, for the kinds of tool it knows: the harnesses' titles say it each in their own way. A title that says more than the tool call does (`says_more`, some of Codex's) is kept as the question. The call comes from the store of the thread that asks (`ask`, `ThreadStore::tool_call`), which may be a subagent's.
 
 Answers go through `send_answer` with `Client::resolve_approval`, or `Client::provide_secret` for a secret. `answering` keeps the buttons off until the approval is gone (`prune_answering`). The allow actions do nothing for questions and secrets; only denying works on every kind. One with an `action` has its own button label. "Allow for session" is there only if `Approval::can_allow_for_session`; the harness's `reason` for asking, if any, is below the detail.
 
-A `SecretForm` gives the value for the session, or asks for a name first (`name_secret`) and saves it to the project: `submit_secret` then calls `Client::save_secret` and `Client::provide_saved_secret`.
+A `SecretForm` gives the value for the session, or with "Save to project" on (`keep_secret`) saves it to the project under the name beside it: `submit_secret` then calls `Client::save_secret` and `Client::provide_saved_secret`.
 
 ### Pasting a secret
 
@@ -151,17 +156,17 @@ A `SecretForm` gives the value for the session, or asks for a name first (`name_
 
 ### Background work
 
-`shelf_rows` puts one row on the shelf (`background_item`) while `ThreadStore::background` has anything. It's closed until clicked (`background_open`, per view); open, it lists each task with what a subagent does now, or a described command's own text, and a stop button. A subagent has its harness's icon, and its row opens it (`open_subagent`). A command's output isn't shown: Claude Code only writes it to a file on the host. `update_turn_status` keeps the ticker going for the times while it's open. A task that ends leaves the list, and its marker comes in the timeline.
+`shelf_rows` puts one line on the shelf (`background_item`) while `ThreadStore::background` has anything. One task is that line, with its stop button. Several are named on it and it opens onto a list with a line each (`background::opens`, `background_open` per view). A task says what a subagent does now, or a described command's own text, and that it needs approval if its thread waits for one. A subagent has its harness's icon, and its row opens it (`open_subagent`). A command's output isn't shown: Claude Code only writes it to a file on the host. `update_turn_status` keeps the ticker going for the times while they show. A task that ends leaves the list, and its marker comes in the timeline.
 
 ### The goal
 
-While `ThreadStore::goal` has one, `goal_row` puts it on top of the background work. Its `Pursuit` says whether the agent is at it, waits for something in the background that it goes on from by itself (not Codex), or stopped with the goal still set, which the next message goes on with. Open, it shows the whole condition and why the last check failed. Setting a goal is an ordinary message; how it's pursued is the [host's](host.md#a-goal).
+While `ThreadStore::goal` has one, `goal_row` puts it on top of the background work. Its `Pursuit` says whether the agent is at it, waits for something in the background that it goes on from by itself (not Codex), or stopped with the goal still set, which the next message goes on with. Open, the condition wraps instead of being cut, with why the last check failed below it. Setting a goal is an ordinary message; how it's pursued is the [host's](host.md#a-goal).
 
 The row's button and `/goal clear` both call `Client::clear_goal`, which also stops the turn. `send` catches the command (`commands::clears_goal`) because as a follow-up it would wait for a turn that only ends with the goal.
 
 ### The usage notice
 
-From `CLOSE` on, `usage_row` puts one row on the shelf for the thread's or draft's agent; it only informs. `usage_notice::limit` picks the most pressing of the limits that are close and not dismissed (`HarnessUsage::tightest_for`), so one that isn't close can't hide one that is. A limit for one model counts only when the thread is on that model. The ring and texts are [`usage`](usage.md)'s.
+From `CLOSE` on, `usage_row` puts one line on the shelf for the thread's or draft's agent; it only informs. `usage_notice::limit` picks the most pressing of the limits that are close and not dismissed (`HarnessUsage::tightest_for`), so one that isn't close can't hide one that is. A limit for one model counts only when the thread is on that model. The ring and texts are [`usage`](usage.md)'s.
 
 A dismissal is kept per host, harness and limit in the `Dismissed` global, so it holds in every thread until a restart. It ends when the limit reaches the next `Level` or a new window starts.
 
@@ -205,6 +210,7 @@ Timeline:
 - A row's agent comes from its item's session, since a thread can change agent: `Timeline::harness` isn't always the thread's.
 - `Block::Changes` has no item, so its folds (`Fold::Changes`, `Fold::File`) remeasure its row (`remeasure_changes`) instead of `mark_dirty`. All its files are one row, which is why it shows only some at first.
 - `Block::Source` is added by `sync_blocks` too. The `Handoff` item a continued thread starts with is hidden, as it says the same.
+- `Block::Waiting` has no item of the thread's either: its fold remeasures its row (`mark_fold_dirty`), found by the ID of the item made for it.
 - `Block::Worktree` stays under the first message. It isn't an item: `sync_blocks` adds it when the thread has a worktree of its own (`worktree_branch`), so one shared with the thread that started it, or the one it continues, shows none.
 - A `BackgroundEnded` item (`background_marker`) that came while the answer was written goes under the turn's footer, or the answer would lose it. One in the middle of the work folds with it. So it is with a goal's verdict (`GoalChecked`, `blocks::goes_under`).
 - Folded work keeps in view what `stays_in_view` names: steered messages, shown images, subagents at work.

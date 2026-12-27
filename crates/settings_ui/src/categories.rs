@@ -126,7 +126,7 @@ impl Category {
             Category::Providers => IconName::Plug,
             Category::Projects => IconName::Folder,
             Category::Threads => IconName::ChatRound,
-            Category::ComputerUse => IconName::Cursor,
+            Category::ComputerUse => IconName::Pointer,
             Category::Worktrees => IconName::Worktree,
             Category::Account => IconName::User,
             Category::Devices => IconName::Devices,

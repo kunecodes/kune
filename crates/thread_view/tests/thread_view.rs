@@ -877,7 +877,7 @@ async fn an_agents_own_request_is_allowed_once(cx: &mut TestAppContext) {
 // Only lists what's open, which needs a system computer use works on.
 #[cfg(windows)]
 #[gpui::test]
-async fn using_apps_is_asked_on_one_row(cx: &mut TestAppContext) {
+async fn using_apps_is_asked_on_a_card_of_its_own(cx: &mut TestAppContext) {
     let harness = FakeHarness::new().holding();
     let sessions = harness.sessions();
     let (setup, _view, store, _, cx) = running_thread(harness, 2, cx).await;
@@ -890,7 +890,7 @@ async fn using_apps_is_asked_on_one_row(cx: &mut TestAppContext) {
     cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
         .await;
     settle(cx);
-    assert!(cx.debug_bounds("approval-allow").is_none(), "no card too");
+    assert!(cx.debug_bounds("approval-allow").is_none());
     let deny = cx.debug_bounds("apps-deny").unwrap();
     let allow = cx.debug_bounds("apps-allow").unwrap();
     let shelf = cx.debug_bounds("composer-shelf").unwrap();
@@ -912,6 +912,43 @@ fn saved_file(setup: &Setup, name: &str) -> std::path::PathBuf {
     (setup._dir.path().join("project-secrets"))
         .join(setup.project.id.to_string())
         .join(format!("secret-{name}"))
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_secret_is_saved_to_the_project_from_its_card(cx: &mut TestAppContext) {
+    let harness = FakeHarness::new().holding();
+    let sessions = harness.sessions();
+    let (setup, _view, store, _, cx) = running_thread(harness, 2, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let call = std::thread::spawn(move || {
+        let ask = serde_json::json!({ "label": "Stripe API key", "reason": "For the tests." });
+        sessions.call_tool("request_secret", ask)
+    });
+    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
+        .await;
+    settle(cx);
+    let field = cx.debug_bounds("secret-field").unwrap();
+    cx.simulate_click(field.center(), Default::default());
+    cx.write_to_clipboard(ClipboardItem::new_string("sk_test_1".into()));
+    cx.simulate_keystrokes("secondary-v");
+    assert!(cx.debug_bounds("secret-name").is_none());
+
+    click("secret-keep", cx);
+    settle(cx);
+    let (keep, name) = (
+        cx.debug_bounds("secret-keep").unwrap(),
+        cx.debug_bounds("secret-name").unwrap(),
+    );
+    assert!(name.left() >= keep.right(), "on the same line");
+    click("secret-use", cx);
+    cx.condition(&store, |store, _| store.pending_approvals().is_empty())
+        .await;
+    let result = call.join().unwrap();
+    assert_ne!(result["isError"], true, "{result}");
+    let saved = std::fs::read_to_string(saved_file(&setup, "STRIPE_API_KEY")).unwrap();
+    assert_eq!(saved, "sk_test_1");
+    setup.host.shutdown().await;
 }
 
 #[cfg(debug_assertions)]
@@ -1467,12 +1504,19 @@ async fn a_queued_message_can_stop_the_turn_and_go_first(cx: &mut TestAppContext
         cx.simulate_input(text);
         cx.simulate_keystrokes("enter");
     }
+    let second = wait_for_bounds("message-waiting-0", cx);
+    let third = wait_for_bounds("message-waiting-1", cx);
+    let shelf = cx.debug_bounds("composer-shelf").unwrap();
+    assert!(third.top() >= second.bottom() && third.bottom() < shelf.top());
+    assert_eq!(shelf.size.height, px(0.), "they aren't on it");
     click("message-interrupt-1", cx);
     wait_for_store(&store, cx, |store| {
         store.items().len() == 4 && store.active_turn().is_some()
     });
     assert_eq!(user_texts(&store, cx), ["First", "Third"]);
     assert_eq!(view.read_with(cx, |view, _| view.queued()), 1);
+    wait_until_gone("message-waiting-1", cx);
+    wait_for_bounds("message-waiting-0", cx);
     interrupt(thread_id, cx).await;
     setup.host.shutdown().await;
 }
@@ -1853,10 +1897,7 @@ async fn the_shelf_shows_the_goal_until_its_cleared(cx: &mut TestAppContext) {
     cx.simulate_input("Next");
     cx.simulate_click(row.center(), Default::default());
     let body = wait_for_bounds("goal-body", cx);
-    assert!(
-        body.size.height > px(30.),
-        "the condition and the last check"
-    );
+    assert!(body.size.height > px(20.), "why the last check failed");
     let raised = wait_for_bounds("goal", cx);
     cx.simulate_click(raised.center(), Default::default());
     wait_until_gone("goal-body", cx);
@@ -1876,9 +1917,17 @@ async fn the_shelf_shows_the_goal_until_its_cleared(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+// A turn that left the server running, with the composer focused.
 #[cfg(debug_assertions)]
-#[gpui::test]
-async fn the_shelf_lists_background_work_once_opened(cx: &mut TestAppContext) {
+async fn serving_thread(
+    servers: usize,
+    cx: &mut TestAppContext,
+) -> (
+    Setup,
+    gpui::Entity<ThreadView>,
+    gpui::Entity<client::ThreadStore>,
+    &mut VisualTestContext,
+) {
     let call = protocol::ToolCall {
         name: "Bash".into(),
         title: "bun dev".into(),
@@ -1889,30 +1938,65 @@ async fn the_shelf_lists_background_work_once_opened(cx: &mut TestAppContext) {
     let harness = FakeHarness::with_reply("Started")
         .holding()
         .backgrounding("Run the server", call);
-    let (setup, view, store, _, cx) = running_thread(harness, 3, cx).await;
+    let (setup, view, store, thread_id, cx) = running_thread(harness, 3, cx).await;
     cx.update(|_, cx| cx.set_reduce_motion(true));
-    let row = wait_for_bounds("background-tasks", cx);
+    for started in 2..=servers {
+        interrupt(thread_id, cx).await;
+        cx.condition(&store, |store, _| store.active_turn().is_none())
+            .await;
+        cx.simulate_input("Again");
+        cx.simulate_keystrokes("enter");
+        cx.condition(&store, move |store, _| {
+            store.background().len() == started && store.active_turn().is_some()
+        })
+        .await;
+    }
+    (setup, view, store, cx)
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn one_background_task_has_its_own_row_on_the_shelf(cx: &mut TestAppContext) {
+    let (setup, view, store, cx) = serving_thread(1, cx).await;
+    wait_for_bounds("background-task", cx);
     assert!(
-        cx.debug_bounds("background-task").is_none(),
-        "starts closed"
+        cx.debug_bounds("background-tasks").is_none(),
+        "nothing to open"
     );
+    cx.simulate_input("Next");
+    let stop = wait_for_bounds("background-stop", cx);
+    cx.simulate_click(stop.center(), Default::default());
+    cx.condition(&store, |store, _| store.background().is_empty())
+        .await;
+    wait_until_gone("background-task", cx);
+    wait_for_bounds("background-ended", cx);
+    assert_eq!(composer_text(&view, cx), "Next");
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn the_shelf_lists_background_work_once_opened(cx: &mut TestAppContext) {
+    let (setup, view, store, cx) = serving_thread(2, cx).await;
+    let row = wait_for_bounds("background-tasks", cx);
+    assert!(cx.debug_bounds("background-row").is_none(), "starts closed");
 
     cx.simulate_input("Next");
     cx.simulate_click(row.center(), Default::default());
     let stop = wait_for_bounds("background-stop", cx);
     let raised = wait_for_bounds("background-tasks", cx);
     cx.simulate_click(raised.center(), Default::default());
-    wait_until_gone("background-task", cx);
+    wait_until_gone("background-row", cx);
     cx.simulate_click(row.center(), Default::default());
     assert_eq!(wait_for_bounds("background-stop", cx), stop);
 
     cx.simulate_input(" one");
     assert_eq!(composer_text(&view, cx), "Next one", "it keeps the focus");
     cx.simulate_click(stop.center(), Default::default());
-    cx.condition(&store, |store, _| store.background().is_empty())
+    cx.condition(&store, |store, _| store.background().len() == 1)
         .await;
     wait_until_gone("background-tasks", cx);
-    wait_for_bounds("background-ended", cx);
+    wait_for_bounds("background-task", cx);
     setup.host.shutdown().await;
 }
 

@@ -102,6 +102,11 @@ pub(crate) enum Block {
     Echo(usize),
     // Under a running turn, after all the items.
     Status(usize),
+    // A message the agent hasn't read, under everything else. `id` is `Queued::id`.
+    Waiting {
+        at: usize,
+        id: usize,
+    },
     Interrupted(usize),
     // Under the first message of a thread that got a worktree, from while it's being made.
     Worktree(usize),
@@ -129,6 +134,7 @@ impl Block {
             }
             Block::Echo(at)
             | Block::Status(at)
+            | Block::Waiting { at, .. }
             | Block::Interrupted(at)
             | Block::Worktree(at)
             | Block::Changes { at, .. } => *at..*at,

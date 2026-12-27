@@ -662,12 +662,14 @@ pub(crate) fn is_mcp(name: &str) -> bool {
     name.starts_with("mcp__")
 }
 
+// The server and tool of `mcp__server__tool`.
+pub(crate) fn mcp_name(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix("mcp__")?.split_once("__")
+}
+
 /// `mcp__server__tool` as "server · tool"; other names as they are.
 fn tool_name(name: &str) -> String {
-    match name
-        .strip_prefix("mcp__")
-        .and_then(|rest| rest.split_once("__"))
-    {
+    match mcp_name(name) {
         Some((server, tool)) => format!("{server} · {tool}"),
         None => name.to_owned(),
     }
@@ -1174,6 +1176,14 @@ pub(crate) fn duration(ms: i64) -> String {
         0..60 => format!("{s}s"),
         60..3600 => format!("{}m {}s", s / 60, s % 60),
         _ => format!("{}h {}m", s / 3600, s / 60 % 60),
+    }
+}
+
+// Without the seconds once it's been a minute, for one that stands beside something running.
+pub(crate) fn rough_duration(ms: i64) -> String {
+    match ms / 60_000 {
+        minutes @ 1..60 => format!("{minutes}m"),
+        _ => duration(ms),
     }
 }
 

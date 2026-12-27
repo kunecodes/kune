@@ -13,11 +13,12 @@ use gpui::{
 use protocol::{FileRoot, Skill, SkillScope};
 use theme::ActiveTheme;
 use ui::{
-    Color, FileIcon, Icon, IconName, SHELF_MOTION, Scrollbar, Shelf, Text, TextInput,
+    Color, FileIcon, Icon, IconName, IconSize, SHELF_MOTION, Scrollbar, Shelf, Text, TextInput,
     TextInputEvent, TextSize, ease_out_cubic, inert,
 };
 
 use crate::{
+    action::text_width,
     commands::{SKILL_ICON, SlashCommand},
     composer::SHELF_TUCK,
     secret::SECRET_ICON,
@@ -31,13 +32,16 @@ const SECRETS: usize = 2;
 const SEARCH_DELAY: Duration = Duration::from_millis(140);
 const ROW: Pixels = px(28.);
 const ROWS: usize = 8;
-const HEADING: Pixels = px(22.);
+const HEADING: Pixels = px(26.);
 const PADDING: Pixels = px(4.);
-const TAB: Pixels = px(24.);
+const TABS_HEIGHT: Pixels = px(32.);
 const BORDER: Pixels = px(1.);
+// A longer command or skill name is cut, so descriptions stay in a column.
+const NAMES: Pixels = px(200.);
 
 const MENTIONS: &str = "MentionMenu";
 const COMMANDS: &str = "CommandMenu";
+const GROUP: &str = "composer-menu-entry";
 
 actions!(
     composer_menu,
@@ -113,24 +117,34 @@ impl Entry {
         }
     }
 
-    fn description(&self) -> Option<&str> {
+    // After the name: a file's folder, or what a command or skill does.
+    fn about(&self) -> Option<&str> {
         match self {
-            Entry::File(_) | Entry::Secret(_) => None,
+            Entry::File(path) => path.rsplit_once('/').map(|(folder, _)| folder),
+            Entry::Secret(_) => None,
             Entry::Command(command) => Some(command.description),
             Entry::Skill(skill) => skill.description.as_deref(),
         }
     }
 
-    // At the row's end: a file's folder, or where a skill is from.
-    fn origin(&self) -> Option<&str> {
+    // At the row's end: where a skill is from.
+    fn origin(&self) -> Option<&'static str> {
         match self {
-            Entry::File(path) => path.rsplit_once('/').map(|(folder, _)| folder),
-            Entry::Secret(_) | Entry::Command(_) => None,
             Entry::Skill(skill) => match skill.scope {
-                SkillScope::User => Some("Personal"),
-                SkillScope::Project => Some("Project"),
+                SkillScope::User => Some("personal"),
+                SkillScope::Project => Some("project"),
                 SkillScope::Unknown => None,
             },
+            _ => None,
+        }
+    }
+
+    // As it's typed.
+    fn label(&self) -> String {
+        match self {
+            Entry::File(_) | Entry::Secret(_) => self.name().to_owned(),
+            Entry::Command(_) => format!("/{}", self.name()),
+            Entry::Skill(_) => format!("${}", self.name()),
         }
     }
 
@@ -205,6 +219,8 @@ pub(crate) struct ComposerMenu {
     pending_pick: bool,
     scroll: UniformListScrollHandle,
     height: Resize,
+    // How wide the names' column is, for commands and skills.
+    names: Pixels,
     _subscriptions: [Subscription; 2],
 }
 
@@ -246,6 +262,7 @@ impl ComposerMenu {
             pending_pick: false,
             scroll: UniformListScrollHandle::new(),
             height: Resize::default(),
+            names: px(0.),
             _subscriptions,
         }
     }
@@ -613,7 +630,7 @@ impl ComposerMenu {
         let heading = mentions && self.tab == ALL && !headed && !self.matches.is_empty();
         let mut around = PADDING * 2.;
         if mentions {
-            around += BORDER + PADDING * 2. + TAB;
+            around += BORDER + TABS_HEIGHT;
         }
         if hint.is_some() {
             around += ROW;
@@ -629,7 +646,12 @@ impl ComposerMenu {
             return None;
         }
 
-        let muted = |text: SharedString, size| Text::new(text).size(size).color(Color::Muted);
+        // Of all of them, so it holds still while the list narrows.
+        self.names = (self.all.iter())
+            .map(|entry| text_width(entry.label().into(), TextSize::Medium, window))
+            .fold(px(0.), Pixels::max)
+            .ceil()
+            .min(NAMES);
         let line = |height: Pixels| {
             (div().flex_none().flex().items_center())
                 .h(height)
@@ -640,9 +662,9 @@ impl ComposerMenu {
             .flex()
             .flex_col()
             .p(PADDING)
-            .children(hint.map(|hint| line(ROW).child(muted(hint, TextSize::Small))))
+            .children(hint.map(|hint| line(ROW).child(Text::new(hint).color(Color::Muted))))
             .when(heading, |this| {
-                this.child(line(HEADING).child(muted(TABS[FILES].into(), TextSize::XSmall)))
+                this.child(line(HEADING).child(heading_text(FILES)))
             })
             .when(!self.matches.is_empty(), |this| {
                 this.child(
@@ -705,48 +727,45 @@ impl ComposerMenu {
             Some(secrets) if line == secrets + 1 => FILES,
             Some(_) => return self.row(line - 2, cx).into_any_element(),
         };
-        let label = Text::new(TABS[heading])
-            .size(TextSize::XSmall)
-            .color(Color::Muted);
         (div().h(ROW).flex().items_center().px(px(8.)))
-            .child(label)
+            .child(heading_text(heading))
             .into_any_element()
     }
 
     fn row(&self, ix: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let hover = cx.theme().colors.hover;
+        let colors = &cx.theme().colors;
+        let (hover, text) = (colors.hover, colors.text);
         let entry = &self.matches[ix];
-        let (icon, label) = match entry {
-            Entry::File(_) => {
-                let icon = FileIcon::new(entry.name());
-                (icon.into_any_element(), entry.name().to_owned())
-            }
-            Entry::Secret(name) => (entry_icon(SECRET_ICON), name.clone()),
-            Entry::Command(SlashCommand { icon, .. }) => (
-                entry_icon(*icon),
-                format!("{}{}", self.kind.sigil(), entry.name()),
-            ),
-            Entry::Skill(_) => (
-                entry_icon(SKILL_ICON),
-                format!("{}{}", self.kind.sigil(), entry.name()),
-            ),
+        let selected = self.selected == ix && !self.is_waiting();
+        let icon = match entry {
+            Entry::File(_) => FileIcon::new(entry.name())
+                .icon_size(IconSize::Small.px())
+                .into_any_element(),
+            Entry::Secret(_) => entry_icon(SECRET_ICON),
+            Entry::Command(SlashCommand { icon, .. }) => entry_icon(*icon),
+            Entry::Skill(_) => entry_icon(SKILL_ICON),
         };
-        let muted = |text: &str, size| {
-            Text::new(text.to_owned())
-                .size(size)
-                .color(Color::Muted)
-                .truncate(true)
+        let name = div()
+            .truncate()
+            .text_color(if selected { text } else { Color::Soft.hsla(cx) })
+            .group_hover(GROUP, move |style| style.text_color(text))
+            .child(entry.label());
+        let name = match entry {
+            Entry::File(_) | Entry::Secret(_) => name.min_w_0(),
+            Entry::Command(_) | Entry::Skill(_) => name.flex_none().w(self.names).mr(px(6.)),
         };
         div()
             .id(("composer-menu-entry", ix))
             .debug_selector(|| format!("composer-menu-entry-{ix}"))
+            .group(GROUP)
             .h(ROW)
             .w_full()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .px(px(8.))
-            .rounded(px(8.))
+            .rounded(px(7.))
+            .text_size(TextSize::Medium.px())
             .cursor_pointer()
             // While a search is on its way, what's shown isn't what a pick would take.
             .when(!self.is_waiting(), |row| {
@@ -754,36 +773,34 @@ impl ComposerMenu {
                     this.selected = ix;
                     this.pick_selected(cx);
                 }))
-                .map(|row| match self.selected == ix {
+                .map(|row| match selected {
                     true => row.bg(hover),
                     false => row.hover(move |row| row.bg(hover.opacity(0.5))),
                 })
             })
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .child(icon)
-                    .child(
-                        (div().min_w_0())
-                            .child(Text::new(label).size(TextSize::Small).truncate(true)),
-                    ),
-            )
-            .child((div().flex_1().min_w_0()).children(
-                (entry.description()).map(|description| muted(description, TextSize::Small)),
-            ))
+            .child(icon)
+            .child(name)
+            .children(entry.about().map(|about| {
+                (div().flex_1().min_w_0()).child(
+                    Text::new(about.to_owned())
+                        .color(Color::Muted)
+                        .truncate(true),
+                )
+            }))
             .children(entry.origin().map(|origin| {
-                (div().min_w_0().max_w(relative(0.5))).child(muted(origin, TextSize::XSmall))
+                div()
+                    .flex_none()
+                    .ml_auto()
+                    .child(Text::new(origin).size(TextSize::Small).color(Color::Faint))
             }))
     }
 
     fn tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let colors = &cx.theme().colors;
-        let hover = colors.hover;
+        let soft = Color::Soft.hsla(cx);
         let files = self.found.len();
         let secrets = matching_secrets(&self.secrets, &self.query).len();
+        let faint = |text: String| Text::new(text).size(TextSize::Small).color(Color::Faint);
         let tabs = TABS.into_iter().enumerate().map(|(ix, label)| {
             let active = self.tab == ix;
             let count = match ix {
@@ -800,51 +817,44 @@ impl ComposerMenu {
                 .id(label)
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .h(TAB)
-                .px(px(8.))
-                .rounded(px(8.))
+                .gap(px(5.))
+                .h_full()
+                .text_size(TextSize::Medium.px())
                 .cursor_pointer()
                 .map(|tab| match active {
-                    true => tab.bg(hover),
-                    false => tab.hover(move |tab| tab.bg(hover.opacity(0.5))),
+                    true => tab.text_color(colors.text),
+                    false => (tab.text_color(colors.muted)).hover(move |tab| tab.text_color(soft)),
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.show_tab(ix, cx);
                 }))
-                .child(Text::new(label).size(TextSize::Small).color(match active {
-                    true => Color::Default,
-                    false => Color::Muted,
-                }))
-                .child(
-                    Text::new(format!("{count}{more}"))
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted),
-                )
+                .child(label)
+                .child(faint(format!("{count}{more}")))
         });
         div()
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .p(PADDING)
+            .gap(px(14.))
+            .h(TABS_HEIGHT + BORDER)
+            .px(px(12.))
             .border_t_1()
             .border_color(colors.border)
             .children(tabs)
             .child(div().flex_1())
-            .child(
-                div().pr(px(8.)).child(
-                    Text::new("Tab to switch")
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted),
-                ),
-            )
+            .child(faint("Tab to switch".to_owned()))
     }
+}
+
+fn heading_text(tab: usize) -> Text {
+    Text::new(TABS[tab])
+        .size(TextSize::Small)
+        .color(Color::Faint)
 }
 
 fn entry_icon(icon: IconName) -> AnyElement {
     Icon::new(icon)
-        .size(px(16.))
+        .icon_size(IconSize::Small)
         .color(Color::Muted)
         .into_any_element()
 }

@@ -1,74 +1,66 @@
 use gpui::{
-    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, TextRun, Window,
-    div, px,
+    Div, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, TextRun,
+    Window, div, px,
 };
-use protocol::ActionRequest;
+use protocol::ActionDetail;
 use ui::{Color, Icon, IconName, IconSize, Text, TextSize};
 
-const SIZE: TextSize = TextSize::Small;
+const SIZE: TextSize = TextSize::Medium;
 
-// What an agent's own approval request says below its reason.
-pub(crate) fn body(action: &ActionRequest, window: &Window) -> impl IntoElement {
-    let labels = (action.details.iter())
-        .map(|detail| text_width(detail.label.clone().into(), window))
+// What an agent's own approval request lists below its reason.
+pub(crate) fn facts(details: &[ActionDetail], window: &Window) -> Option<Div> {
+    let labels = (details.iter())
+        .map(|detail| text_width(detail.label.clone().into(), SIZE, window))
         .fold(px(0.), Pixels::max)
         .ceil();
-    let details = (!action.details.is_empty()).then(|| {
+    let rows = details.iter().map(|detail| {
+        let value = Text::new(detail.value.clone()).color(Color::Soft);
+        let value = match detail.code {
+            true => value.size(TextSize::Small).monospace(true),
+            false => value.size(SIZE),
+        };
+        div()
+            .flex()
+            .gap(px(14.))
+            .child(
+                div()
+                    .flex_none()
+                    .w(labels)
+                    .whitespace_nowrap()
+                    .child(Text::new(detail.label.clone()).color(Color::Muted)),
+            )
+            .child(div().flex_1().min_w_0().child(value))
+    });
+    (!details.is_empty()).then(|| {
         div()
             .debug_selector(|| "approval-details".into())
-            .py(px(4.))
+            .pt(px(4.))
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .children(action.details.iter().map(|detail| {
-                div()
-                    .flex()
-                    .gap(px(16.))
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(labels)
-                            .whitespace_nowrap()
-                            .child(muted(&detail.label)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(plain(&detail.value).monospace(detail.code)),
-                    )
-            }))
-    });
-    let warning = (action.warning.as_ref()).map(|warning| {
-        div()
-            .debug_selector(|| "approval-warning".into())
-            .flex()
-            .gap(px(6.))
-            .child(
-                Icon::new(IconName::DangerTriangle)
-                    .icon_size(IconSize::Small)
-                    .color(Color::Danger)
-                    .mt(px(3.)),
-            )
-            .child(div().flex_1().min_w_0().child(plain(warning)))
-    });
+            .children(rows)
+    })
+}
+
+pub(crate) fn warning(text: &str) -> impl IntoElement {
     div()
+        .debug_selector(|| "approval-warning".into())
         .flex()
-        .flex_col()
-        .gap(px(4.))
-        .children(details)
-        .children(warning)
+        .gap(px(7.))
+        .child(
+            Icon::new(IconName::DangerTriangle)
+                .icon_size(IconSize::Small)
+                .color(Color::Danger)
+                .mt(px(3.)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(Text::new(text.to_owned()).color(Color::Soft)),
+        )
 }
 
-fn plain(text: &str) -> Text {
-    Text::new(text.to_owned()).size(SIZE)
-}
-
-fn muted(text: &str) -> Text {
-    plain(text).color(Color::Muted)
-}
-
-fn text_width(text: SharedString, window: &Window) -> Pixels {
+pub(crate) fn text_width(text: SharedString, size: TextSize, window: &Window) -> Pixels {
     let style = window.text_style();
     let run = TextRun {
         len: text.len(),
@@ -79,6 +71,6 @@ fn text_width(text: SharedString, window: &Window) -> Pixels {
         strikethrough: None,
     };
     (window.text_system())
-        .shape_line(text, SIZE.px(), &[run], None)
+        .shape_line(text, size.px(), &[run], None)
         .width
 }

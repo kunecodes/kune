@@ -8,7 +8,7 @@ All in `src/lib.rs`. In both drawings the faint part is what will be used by the
 
 - `UsageMeters`: a bar per limit with its reset and forecast. Used by Providers' Usage section ([`settings_ui`](settings_ui.md)) and the rail's hover card ([`app_shell`](app_shell.md)).
 - `usage_ring`: a ring for one limit. Used by the rail and the composer's notice ([`thread_view`](thread_view.md)).
-- `usage_headline`, `usage_hint`: the notice's two texts.
+- `usage_name`, `usage_state`, `usage_hint`: the notice's texts: which limit, how much of it is used, and when it resets or runs out.
 
 ## Gotchas
 

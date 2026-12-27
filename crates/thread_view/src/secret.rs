@@ -1,15 +1,16 @@
 use client::ClientError;
 use gpui::{
     App, AppContext, Context, Entity, Focusable, InteractiveElement, ParentElement, SharedString,
-    Styled, Subscription, Window, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
-use protocol::{Approval, ApprovalDecision, ApprovalId, ErrorCode, Secret, ThreadId, secret_name};
+use protocol::{Approval, ApprovalDecision, ApprovalId, ErrorCode, Secret, secret_name};
+use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, IconName, InputSize, ShelfItem, Text, TextInput,
-    TextInputEvent, TextSize,
+    Button, ButtonSize, ButtonVariant, Checkbox, CheckboxSize, Color, IconName, InputSize,
+    MONOSPACE, ShelfCard, Text, TextInput, TextInputEvent, keep_press,
 };
 
-use crate::ThreadView;
+use crate::{ThreadView, thread_view::Shown};
 
 pub(crate) const SECRET_ICON: IconName = IconName::Key;
 
@@ -19,8 +20,8 @@ pub(crate) struct SecretForm {
     input: Entity<TextInput>,
     // What the project would keep it as.
     name: Entity<TextInput>,
-    // Asked for once it's to be kept: with the names the project has by then.
-    naming: Option<Vec<String>>,
+    // Set once it's to be kept: the names the project has by then.
+    keep: Option<Vec<String>>,
     _typing: [Subscription; 2],
 }
 
@@ -50,7 +51,10 @@ impl SecretForm {
         });
         let name = cx.new(|cx| {
             TextInput::new(window, cx)
-                .size(InputSize::Medium)
+                .size(InputSize::XSmall)
+                .bordered(false)
+                .filled(false)
+                .padding_x(px(0.))
                 .placeholder("Name")
                 .text(secret_name(&approval.title).unwrap_or_default())
         });
@@ -65,7 +69,7 @@ impl SecretForm {
             approval_id: approval.id,
             input,
             name,
-            naming: None,
+            keep: None,
             _typing,
         }
     }
@@ -76,24 +80,16 @@ impl SecretForm {
             .any(|input| input.focus_handle(cx).is_focused(window))
     }
 
-    pub fn is_naming(&self) -> bool {
-        self.naming.is_some()
+    pub fn keeps(&self) -> bool {
+        self.keep.is_some()
     }
 
     pub fn name(&self, cx: &App) -> Option<String> {
         secret_name(self.name.read(cx).value())
     }
 
-    pub fn set_naming(&mut self, saved: Option<Vec<String>>, window: &mut Window, cx: &mut App) {
-        self.naming = saved;
-        let input = match self.is_naming() {
-            true => self.name.clone(),
-            false => self.input.clone(),
-        };
-        window.focus(&input.focus_handle(cx), cx);
-        if self.is_naming() {
-            input.update(cx, |input, cx| input.select_all_text(cx));
-        }
+    pub fn set_keep(&mut self, saved: Option<Vec<String>>) {
+        self.keep = saved;
     }
 
     // Trimmed: a pasted value often brings its line break along. `None` while it's empty.
@@ -104,94 +100,99 @@ impl SecretForm {
 
     pub fn card(
         &self,
-        thread_id: ThreadId,
-        approval: Approval,
-        from: Option<SharedString>,
+        shown: Shown,
         count: usize,
         busy: bool,
+        window: &Window,
         cx: &mut Context<ThreadView>,
-    ) -> ShelfItem {
+    ) -> ShelfCard {
+        let Shown {
+            thread_id,
+            approval,
+            from,
+        } = shown;
         let id = approval.id;
-        let empty = self.value(cx).is_none();
         let name = self.name(cx);
-        let nameless = name.is_none();
+        let ready = self.value(cx).is_some() && (self.keep.is_none() || name.is_some());
+        let keeps = self.keep.is_some();
+        let replaces =
+            (self.keep.as_ref().zip(name)).and_then(|(saved, name)| replaces_note(saved, &name));
+        let colors = &cx.theme().colors;
+        let naming = self.name.focus_handle(cx).is_focused(window);
+        let underline = if naming { colors.muted } else { colors.border };
+        let text = colors.text;
+        let keep = keep_press(
+            div()
+                .id("secret-keep")
+                .debug_selector(|| "secret-keep".into())
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .when(keeps, |this| this.text_color(Color::Soft.hsla(cx)))
+                .hover(move |style| style.text_color(text))
+                .on_click(cx.listener(|this, _, _, cx| this.keep_secret(cx))),
+        )
+        .child(
+            Checkbox::new("secret-keep-check")
+                .checked(keeps)
+                .size(CheckboxSize::Small),
+        )
+        .child(match keeps {
+            true => "Save to project as",
+            false => "Save to project",
+        });
+        let name = keeps.then(|| {
+            div()
+                .debug_selector(|| "secret-name".into())
+                .w(px(140.))
+                .min_w_0()
+                .font_family(MONOSPACE)
+                .border_b_1()
+                .border_color(underline)
+                .child(self.name.clone())
+        });
+        let muted = |text: String| Text::new(text).color(Color::Muted);
         let button = |id: &'static str, label: &'static str, variant| {
             Button::new(id)
+                .debug_selector(move || id.into())
                 .label(label)
-                .size(ButtonSize::Medium)
+                .size(ButtonSize::Small)
                 .variant(variant)
         };
-        ShelfItem::new(IconName::Key, approval.title)
-            .icon_color(Color::Accent)
-            .when(count > 1, |this| {
-                this.end(
-                    Text::new(format!("1 of {count}"))
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted),
-                )
-            })
-            .children(from.map(|from| {
-                Text::new(format!("From {from}"))
-                    .size(TextSize::Small)
-                    .color(Color::Muted)
-                    .truncate(true)
-            }))
-            .children(
-                (approval.detail)
-                    .map(|reason| Text::new(reason).size(TextSize::Small).color(Color::Muted)),
-            )
+        ShelfCard::new(SECRET_ICON, approval.title)
+            .when(count > 1, |card| card.note(format!("1 of {count}")))
+            .children(from.map(|from| muted(format!("From {from}")).truncate(true)))
+            .children(approval.detail.map(muted))
             .child(
                 div()
                     .debug_selector(|| "secret-field".into())
-                    .pt(px(2.))
+                    .pt(px(6.))
+                    .pb(px(3.))
                     .child(self.input.clone()),
             )
-            .when_some(self.naming.as_ref(), |this, saved| {
-                let note = (name.and_then(|name| replaces_note(saved, &name)))
-                    .unwrap_or_else(|| "Mention it with @ in any of the project’s chats".into());
-                this.child(
-                    div()
-                        .debug_selector(|| "secret-name".into())
-                        .child(self.name.clone()),
-                )
-                .child(Text::new(note).size(TextSize::Small).color(Color::Muted))
-            })
-            .map(|this| match self.is_naming() {
-                false => this
-                    .action(
-                        button("secret-decline", "Decline", ButtonVariant::Ghost)
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.answer(thread_id, id, ApprovalDecision::Deny, Vec::new(), cx)
-                            })),
-                    )
-                    .action(
-                        div().debug_selector(|| "secret-keep".into()).child(
-                            button("secret-keep", "Save to project", ButtonVariant::Outline)
-                                .disabled(busy || empty)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.name_secret(true, window, cx)
-                                })),
-                        ),
-                    )
-                    .action(
-                        button("secret-use", "Use for session", ButtonVariant::Accent)
-                            .disabled(busy || empty)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_secret(cx))),
-                    ),
-                true => this
-                    .action(
-                        button("secret-back", "Back", ButtonVariant::Ghost)
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.name_secret(false, window, cx)
-                            })),
-                    )
-                    .action(
-                        button("secret-save", "Save to project", ButtonVariant::Accent)
-                            .disabled(busy || empty || nameless)
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_secret(cx))),
-                    ),
-            })
+            .children(replaces.map(muted))
+            .last(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .child(keep)
+                    .children(name),
+            )
+            .action(
+                button("secret-decline", "Decline", ButtonVariant::Ghost)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.answer(thread_id, id, ApprovalDecision::Deny, Vec::new(), cx)
+                    })),
+            )
+            .action(
+                button("secret-use", "Use", ButtonVariant::Accent)
+                    .disabled(busy || !ready)
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_secret(cx))),
+            )
     }
 }
