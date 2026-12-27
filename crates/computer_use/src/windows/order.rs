@@ -12,7 +12,8 @@ use windows::Win32::{
     },
 };
 
-use super::{keyboard, list};
+use super::{hwnd, keyboard, list, screen};
+use crate::motion::Point;
 
 /// Browsers and apps made with their engines don't draw while other windows cover them fully.
 const SLEEPERS: [&str; 2] = [list::CHROMIUM, "MozillaWindowClass"];
@@ -99,6 +100,14 @@ pub(super) fn to_back(window: HWND) {
     }
 }
 
+/// Whether what the person sees at a point is the window, or a menu or dialog of it. `None` if it
+/// can't be told right now.
+pub(crate) fn shows_at(window: u32, at: Point) -> Option<bool> {
+    // It looks through agents' cursors, as clicks do.
+    let there = unsafe { GetAncestor(WindowFromPoint(screen::pixel(at)), GA_ROOT) };
+    Some(list::belongs_to(there, hwnd(window)))
+}
+
 pub(super) fn is_above(window: HWND, other: HWND) -> bool {
     let order = shown();
     let place = |window: HWND| order.iter().position(|&hwnd| hwnd == window);
@@ -179,5 +188,91 @@ impl Region {
 impl Drop for Region {
     fn drop(&mut self) {
         let _ = unsafe { DeleteObject(self.0.into()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::{
+        Win32::UI::{
+            HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext},
+            Input::KeyboardAndMouse::EnableWindow,
+        },
+        core::w,
+    };
+
+    use super::*;
+
+    unsafe extern "system" fn plain(
+        hwnd: HWND,
+        message: u32,
+        w: windows::Win32::Foundation::WPARAM,
+        l: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        unsafe { DefWindowProcW(hwnd, message, w, l) }
+    }
+
+    /// Topmost, so that nothing of the person's is in between.
+    fn open(style: WINDOW_EX_STYLE, side: i32, owner: Option<HWND>) -> HWND {
+        unsafe {
+            let class = w!("KuneOrderTest");
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(plain),
+                lpszClassName: class,
+                ..Default::default()
+            });
+            let style = style | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+            let window = CreateWindowExW(
+                style,
+                class,
+                w!(""),
+                WS_POPUP,
+                200,
+                200,
+                side,
+                side,
+                owner,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+            if style.contains(WS_EX_LAYERED) {
+                SetLayeredWindowAttributes(window, COLORREF(0), 255, LWA_ALPHA).unwrap();
+            }
+            let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+            window
+        }
+    }
+
+    #[test]
+    #[ignore = "shows small windows for a moment"]
+    fn a_window_shows_where_no_other_covers_it() {
+        unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let window = open(WINDOW_EX_STYLE(0), 200, None);
+        let id = window.0 as usize as u32;
+        let shows = |x: f32| shows_at(id, Point { x, y: 220.0 }).unwrap();
+        let close = |window| unsafe { DestroyWindow(window).unwrap() };
+        assert!(shows(220.0) && !shows(500.0));
+
+        let cursor = open(WS_EX_LAYERED | WS_EX_TRANSPARENT, 100, None);
+        assert!(shows(220.0), "a cursor covers nothing");
+        close(cursor);
+
+        let dialog = open(WINDOW_EX_STYLE(0), 100, Some(window));
+        assert!(shows(220.0), "its dialog is part of it");
+        let _ = unsafe { EnableWindow(window, false) };
+        assert!(shows(220.0) && shows(350.0), "also while that disables it");
+        let _ = unsafe { EnableWindow(window, true) };
+        close(dialog);
+
+        let other = open(WINDOW_EX_STYLE(0), 100, None);
+        assert!(!shows(220.0) && shows(350.0));
+        let _ = unsafe { EnableWindow(other, false) };
+        assert!(!shows(220.0), "a disabled one still covers it");
+        close(other);
+        assert!(shows(220.0));
+        close(window);
+        assert!(!shows(220.0));
     }
 }

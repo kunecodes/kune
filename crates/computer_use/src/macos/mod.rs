@@ -45,6 +45,7 @@ use keyboard::{Busy, Keyboard, Waiting};
 use list::Handle;
 use mouse::Hit;
 use peek::Peek;
+pub(crate) use peek::shows_at;
 pub(crate) use screen::{Layer, Screen, Waker, animations, density};
 pub(crate) use text::draw_text;
 
@@ -549,7 +550,7 @@ impl Worker {
         // Before moving, so that a drag that can't be finished isn't started.
         self.stroke(action, spot)?;
         let at = self.locate(spot)?;
-        self.cursor.travel(place((at.x, at.y)), pace(quick));
+        (self.cursor).travel(spot.window, place((at.x, at.y)), pace(quick));
         self.going()?;
         // It may have changed while the cursor moved. Scrolling does no harm on another page, and
         // several in a row leave nothing where it was.
@@ -915,7 +916,7 @@ impl Worker {
     /// stop it.
     fn go_to(&self, window: &Handle, seen: &Seen, quick: bool) -> Result<(), Error> {
         if let Some(middle) = middle(window, &seen.element) {
-            self.cursor.travel(place(middle), pace(quick));
+            (self.cursor).travel(window.id, place(middle), pace(quick));
         }
         self.going()
     }

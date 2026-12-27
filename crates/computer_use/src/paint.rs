@@ -75,8 +75,14 @@ impl Sprite {
         (ROOM * self.scale).round() as i32
     }
 
-    /// `pressed` is the time since the last click.
-    pub fn frame(&self, pressed: Option<Duration>, card: Option<&CardPose>) -> Option<Pixmap> {
+    /// `pressed` is the time since the last click. `strength` is how much shows of all but the
+    /// card, which the person has to read.
+    pub fn frame(
+        &self,
+        pressed: Option<Duration>,
+        strength: f32,
+        card: Option<&CardPose>,
+    ) -> Option<Pixmap> {
         let side = 2.0 * self.tip() as f32;
         let mut size = (side, side);
         if let Some(card) = card {
@@ -91,10 +97,17 @@ impl Sprite {
         if let Some(card) = card {
             self.draw_card(&mut frame, card)?;
         }
+        // Apart from the card, as its strokes lie over each other and would show through.
+        let mut pointer = Pixmap::new(side as u32, side as u32)?;
         if let Some(pressed) = pressed {
-            self.draw_ring(&mut frame, pressed);
+            self.draw_ring(&mut pointer, pressed);
         }
-        self.draw_pointer(&mut frame, pressed)?;
+        self.draw_pointer(&mut pointer, pressed)?;
+        let paint = PixmapPaint {
+            opacity: strength,
+            ..PixmapPaint::default()
+        };
+        frame.draw_pixmap(0, 0, pointer.as_ref(), &paint, Transform::identity(), None);
         Some(frame)
     }
 
@@ -336,7 +349,7 @@ mod tests {
     #[test]
     fn the_tip_is_drawn_and_the_corner_is_not() {
         let sprite = sprite(1.0);
-        let frame = sprite.frame(None, None).unwrap();
+        let frame = sprite.frame(None, 1.0, None).unwrap();
         let tip = sprite.tip() as u32;
         assert_eq!(frame.pixel(tip + 4, tip + 4).unwrap().alpha(), 255);
         assert_eq!(frame.pixel(0, 0).unwrap().alpha(), 0);
@@ -348,7 +361,7 @@ mod tests {
             let sprite = sprite(scale);
             for pressed in [None, Some(0), Some(90), Some(200), Some(400)] {
                 let frame = sprite
-                    .frame(pressed.map(Duration::from_millis), None)
+                    .frame(pressed.map(Duration::from_millis), 1.0, None)
                     .unwrap();
                 let last = frame.width() - 1;
                 for at in 0..=last {
@@ -382,7 +395,7 @@ mod tests {
         for offset in [(21.0, 0.0), (0.0, 21.0), (-21.0, 0.0), (0.0, -21.0)] {
             for open in [0.4, 1.0, 1.08] {
                 let card = pose(&words, offset, open);
-                let frame = sprite.frame(None, Some(&card)).unwrap();
+                let frame = sprite.frame(None, 1.0, Some(&card)).unwrap();
                 let (right, bottom) = (frame.width() - 1, frame.height() - 1);
                 let edges = (0..=right)
                     .flat_map(|x| [(x, 0), (x, bottom)])
@@ -399,13 +412,27 @@ mod tests {
     }
 
     #[test]
+    fn only_the_pointer_gets_faint() {
+        let sprite = sprite(1.0);
+        let words = Words::new("Needs your OK", 1.0).unwrap();
+        let card = pose(&words, (0.0, 0.0), 1.0);
+        let frame = sprite.frame(None, 0.35, Some(&card)).unwrap();
+        let alpha = |x: f32, y: f32| {
+            let at = |place: f32| (sprite.tip() as f32 + place) as u32;
+            frame.pixel(at(x), at(y)).unwrap().alpha()
+        };
+        assert!((85..=93).contains(&alpha(4.0, 4.0)));
+        assert_eq!(alpha(CARD_AT.0 + 40.0, CARD_AT.1 + 4.0), 255);
+    }
+
+    #[test]
     fn the_light_brightens_the_text_under_it() {
         let sprite = sprite(1.0);
         let words = Words::new("mmmmmmmmmmmmmmmmmmmm", 1.0).unwrap();
         let brightest = |light: f32, from: f32| {
             let mut card = pose(&words, (0.0, 0.0), 1.0);
             card.words[0].light = Some(light);
-            let frame = sprite.frame(None, Some(&card)).unwrap();
+            let frame = sprite.frame(None, 1.0, Some(&card)).unwrap();
             let left = sprite.tip() as f32 + CARD_AT.0 + CARD_PADDING + from;
             let area = (0..20).flat_map(|x| (0..CARD_HEIGHT as u32).map(move |y| (x, y)));
             let top = sprite.tip() as u32 + CARD_AT.1 as u32;

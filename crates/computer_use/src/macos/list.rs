@@ -26,7 +26,7 @@ const FIND_AGAIN: Duration = Duration::from_millis(3);
 /// The first of the system's own layers, for the Dock. Windows that float are below it.
 const DOCK_LAYER: i64 = 20;
 /// Where menus are.
-const MENU_LAYER: i64 = 101;
+pub(super) const MENU_LAYER: i64 = 101;
 /// What the subroles of windows people use have in common, unlike bubbles and tooltips.
 const WINDOWS: [&str; 5] = [
     "AXStandardWindow",
@@ -151,6 +151,12 @@ pub(super) fn find(id: u32) -> Result<Handle, Error> {
     (handles(pid, &self::shown()).into_iter())
         .find(|handle| handle.id == id)
         .ok_or(missing)
+}
+
+/// Whether it's one people would call a window, and not a menu or sheet of one, as far as the apps
+/// have been asked. `None` while one is being asked.
+pub(super) fn is_known(id: u32) -> Option<bool> {
+    (KNOWN.try_lock().ok()).map(|known| known.contains_key(&id))
 }
 
 pub(super) fn is_gone(id: u32) -> bool {

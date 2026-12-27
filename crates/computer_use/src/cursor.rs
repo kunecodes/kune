@@ -12,7 +12,7 @@ use std::{
 use crate::{
     CursorStyle, Error, Look, Title,
     motion::{Pace, Path, Point},
-    os::{Layer, Screen, Waker, animations, density},
+    os::{Layer, Screen, Waker, animations, density, shows_at},
     paint::{PRESS, Sprite},
     title::Card,
 };
@@ -24,6 +24,11 @@ const FADE_IN: Duration = Duration::from_millis(100);
 const FADE_OUT: Duration = Duration::from_millis(250);
 /// How long it stays after the agent last used an app. It comes back where it was.
 const REST: Duration = Duration::from_secs(60);
+/// How much of the pointer shows while something covers the window it works in.
+const FAINT: f32 = 0.35;
+const FAINT_TIME: Duration = Duration::from_millis(150);
+/// The person may cover or uncover that window at any time.
+const LOOK_AGAIN: Duration = Duration::from_millis(200);
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 static STAGE: OnceLock<Option<Stage>> = OnceLock::new();
@@ -43,7 +48,7 @@ struct Stage {
 
 enum Cue {
     Enter(CursorStyle),
-    Travel(Point, Pace, mpsc::Sender<()>),
+    Travel(u32, Point, Pace, mpsc::Sender<()>),
     Follow(Path),
     Press,
     Title(Option<Title>),
@@ -63,10 +68,10 @@ impl Cursor {
         Ok(Self { id, stage })
     }
 
-    /// Returns once it's there.
-    pub fn travel(&self, to: Point, pace: Pace) {
+    /// To a point in a window. Returns once it's there.
+    pub fn travel(&self, window: u32, to: Point, pace: Pace) {
         let (arrived, arrival) = mpsc::channel();
-        self.stage.cue(self.id, Cue::Travel(to, pace, arrived));
+        (self.stage).cue(self.id, Cue::Travel(window, to, pace, arrived));
         let _ = arrival.recv_timeout(ARRIVAL_LIMIT);
     }
 
@@ -174,6 +179,12 @@ struct Actor {
     at: Option<Point>,
     travel: Option<(Path, Instant, mpsc::Sender<()>)>,
     pressed: Option<Instant>,
+    /// The window it works in, and where it's headed there.
+    goal: Option<(u32, Option<Point>)>,
+    covered: bool,
+    next_look: Instant,
+    /// How much of the pointer shows, from 0 to 1.
+    strength: Option<f32>,
     shown: Option<Instant>,
     card: Card,
     hide_at: Instant,
@@ -192,6 +203,10 @@ impl Actor {
             at: None,
             travel: None,
             pressed: None,
+            goal: None,
+            covered: false,
+            next_look: now,
+            strength: None,
             shown: None,
             card: Card::new(now),
             hide_at: now,
@@ -202,7 +217,10 @@ impl Actor {
 
     fn take(&mut self, cue: Cue, now: Instant) {
         match cue {
-            Cue::Travel(to, pace, arrived) => self.travel(to, pace, arrived, now),
+            Cue::Travel(window, to, pace, arrived) => {
+                self.goal = Some((window, Some(to)));
+                self.travel(to, pace, arrived, now);
+            }
             Cue::Follow(path) => self.follow(path, now),
             Cue::Press => self.press(now),
             Cue::Title(title) => self.set_title(title, now),
@@ -234,6 +252,7 @@ impl Actor {
         if self.at.is_some() {
             self.hide_at = now + REST;
             self.next_frame = now;
+            self.next_look = now;
             self.shown.get_or_insert(now);
             self.window.raise();
         }
@@ -264,6 +283,10 @@ impl Actor {
     }
 
     fn follow(&mut self, path: Path, now: Instant) {
+        // It acts all along the way, not only at its end.
+        if let Some((_, spot)) = &mut self.goal {
+            *spot = None;
+        }
         self.show(now);
         if animations() {
             // Nobody waits for it to arrive.
@@ -289,11 +312,29 @@ impl Actor {
         }
     }
 
-    /// Draws the frame for `now` and says how long until the next: zero while something moves.
+    /// Whether the window it works in still shows where it is.
+    fn look(&mut self, at: Point, now: Instant) {
+        if now < self.next_look {
+            return;
+        }
+        self.next_look = now + LOOK_AGAIN;
+        if let Some((window, spot)) = self.goal
+            && let Some(shows) = shows_at(window, spot.unwrap_or(at))
+            && self.covered == shows
+        {
+            self.covered = !shows;
+            self.last_frame = now;
+            self.next_frame = now;
+        }
+    }
+
+    /// Draws the frame for `now` and says how long until it's needed again: zero while something
+    /// moves.
     fn draw(&mut self, now: Instant) -> Option<Duration> {
         let (shown, mut at) = (self.shown?, self.at?);
+        self.look(at, now);
         if now < self.next_frame {
-            return Some(self.next_frame - now);
+            return Some(self.next_frame.min(self.next_look) - now);
         }
         if let Some((path, started, arrived)) = &self.travel {
             match path.at(now - *started) {
@@ -321,11 +362,20 @@ impl Actor {
         if opacity <= 0.0 && hiding.is_some() {
             self.window.hide();
             self.shown = None;
+            self.strength = None;
             return None;
         }
 
-        self.paint(at, opacity, now);
+        let wanted = if self.covered { FAINT } else { 1.0 };
+        let strength = self.strength.map_or(wanted, |strength| {
+            let step = part(now - self.last_frame, FAINT_TIME) * (1.0 - FAINT);
+            strength + (wanted - strength).clamp(-step, step)
+        });
+        self.strength = Some(strength);
+
+        self.paint(at, opacity, strength, now);
         let moving = self.travel.is_some()
+            || strength != wanted
             || self.pressed.is_some()
             || now - shown < FADE_IN
             || hiding.is_some();
@@ -337,10 +387,10 @@ impl Actor {
         };
         self.last_frame = now;
         self.next_frame = now + wait;
-        Some(wait)
+        Some(self.next_frame.min(self.next_look) - now)
     }
 
-    fn paint(&mut self, at: Point, opacity: f32, now: Instant) {
+    fn paint(&mut self, at: Point, opacity: f32, strength: f32, now: Instant) {
         let (scale, pixels) = density(at);
         if self
             .sprite
@@ -358,7 +408,7 @@ impl Actor {
         let card = (self.card).pose(in_pixels, scale, elapsed, animations(), now);
         let pressed = self.pressed.map(|pressed| now - pressed);
         if let Some((_, sprite)) = &self.sprite
-            && let Some(picture) = sprite.frame(pressed, card.as_ref())
+            && let Some(picture) = sprite.frame(pressed, strength, card.as_ref())
         {
             self.window.show(at, sprite.tip(), picture, opacity);
         }

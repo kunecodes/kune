@@ -56,6 +56,7 @@ use capture::Frame;
 use keyboard::{Busy, Keyboard};
 use mouse::{Hears, Hit};
 use order::Stand;
+pub(crate) use order::shows_at;
 pub(crate) use screen::{Layer, Screen, Waker, animations, density};
 pub(crate) use text::draw_text;
 
@@ -545,7 +546,7 @@ impl Worker {
         // Before moving, so that a drag that can't be finished isn't started.
         self.stroke(action, spot)?;
         let (_, at) = self.locate(spot)?;
-        self.cursor.travel(place(at), pace(quick));
+        (self.cursor).travel(spot.window, place(at), pace(quick));
         self.going()?;
         let first = !self.pages.contains_key(&spot.window);
         // It may have changed while the cursor moved. Scrolling does no harm on another page, and
@@ -927,7 +928,7 @@ impl Worker {
     /// stop it.
     fn go_to(&self, seen: &Seen, quick: bool) -> Result<(), Error> {
         if let Some(middle) = middle(seen) {
-            self.cursor.travel(place(middle), pace(quick));
+            (self.cursor).travel(seen.window, place(middle), pace(quick));
         }
         self.going()
     }

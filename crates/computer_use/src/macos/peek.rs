@@ -1,8 +1,16 @@
-use std::{thread, time::Duration};
+use std::{cell::LazyCell, thread, time::Duration};
 
+use objc2::rc::autoreleasepool;
 use objc2_core_graphics::{CGDisplayBounds, CGGetActiveDisplayList};
 
-use super::{area::Area, ax::Element, list, list::Handle, tree};
+use super::{
+    area::Area,
+    ax::Element,
+    list,
+    list::{Handle, MENU_LAYER, Shown},
+    tree,
+};
+use crate::motion::Point;
 
 /// How long a page takes to draw again.
 const WAKE: Duration = Duration::from_millis(250);
@@ -63,27 +71,54 @@ impl Drop for Moved {
 
 /// The parts of the screens that nothing over the window covers.
 fn free(window: u32) -> Vec<Area> {
-    let covers = (list::on_screen().into_iter()).take_while(|other| other.id != window);
     let displays = displays();
-    let mut free = displays.clone();
-    let apps = list::all_running();
-    for cover in covers {
-        // Helpers that dim or blur the screen lay a window over all of it that shows what's below.
-        let whole = displays
-            .iter()
-            .any(|display| display.within(&cover.area) == *display);
-        if whole && !apps.contains(&cover.pid) {
-            continue;
-        }
+    let covers = covers(window, list::on_screen(), &displays);
+    covers.iter().fold(displays, |free, cover| {
+        (free.iter())
+            .flat_map(|part| part.without(&cover.area))
+            .collect()
+    })
+}
+
+/// What hides the things below it, of all that's over the window, topmost first.
+fn covers(window: u32, shown: Vec<Shown>, displays: &[Area]) -> Vec<Shown> {
+    let apps = LazyCell::new(list::all_running);
+    (shown.into_iter())
+        .take_while(|other| other.id != window)
         // The Dock's window spans the whole screen, but shows only at its edge.
-        if cover.layer < DOCK_LAYER || cover.layer == MENU_BAR_LAYER {
-            free = free
-                .iter()
-                .flat_map(|part| part.without(&cover.area))
-                .collect();
+        .filter(|cover| cover.layer < DOCK_LAYER || cover.layer == MENU_BAR_LAYER)
+        .filter(|cover| {
+            // Helpers that dim or blur the screen lay a window over all of it that shows what's
+            // below.
+            let whole = (displays.iter()).any(|display| display.within(&cover.area) == *display);
+            !whole || apps.contains(&cover.pid)
+        })
+        .collect()
+}
+
+/// Whether what the person sees at a point is the window, or a menu or sheet of it. `None` if it
+/// can't be told right now. Asks no app, as the thread that draws the cursors can't wait for one.
+pub(crate) fn shows_at(window: u32, at: Point) -> Option<bool> {
+    autoreleasepool(|_| {
+        let shown = list::on_screen();
+        let Some(own) = shown.iter().find(|other| other.id == window).cloned() else {
+            return Some(false);
+        };
+        let is_there =
+            |other: &Shown| (other.area).contains(at.x.round() as i32, at.y.round() as i32);
+        let is_menu = |other: &Shown| other.pid == own.pid && other.layer == MENU_LAYER;
+        if shown.iter().any(|other| is_menu(other) && is_there(other)) {
+            return Some(true);
         }
-    }
-    free
+        match covers(window, shown, &displays())
+            .into_iter()
+            .find(is_there)
+        {
+            None => Some(is_there(&own)),
+            Some(cover) if cover.pid == own.pid => list::is_known(cover.id).map(|known| !known),
+            Some(_) => Some(false),
+        }
+    })
 }
 
 /// The smallest move after which it shows somewhere.

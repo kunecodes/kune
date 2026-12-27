@@ -118,7 +118,7 @@ pub(crate) fn density(at: Point) -> (f32, f32) {
     (x as f32 / 96.0, 1.0)
 }
 
-fn pixel(at: Point) -> POINT {
+pub(super) fn pixel(at: Point) -> POINT {
     POINT {
         x: at.x.round() as i32,
         y: at.y.round() as i32,
