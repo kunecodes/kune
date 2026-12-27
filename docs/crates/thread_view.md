@@ -12,8 +12,8 @@ What a workspace tab shows: a thread, a new thread's draft, or a subagent's read
 Timeline:
 
 - `blocks.rs`: `blocks` derives the rows (`Block`) from items, `splice` says which changed. `Fold` and `Folds` are what's open. `run_kind`, `finished_turn`, `stays_in_view` and `is_plumbing` decide what folds or hides.
-- `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_call` is a call: its line (`tool_row`) and what that opens onto (`tool_body`), one card while it's open. `live_output` is what's under a running command. `Row` is any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`.
-- `tools.rs`: reads tool calls, without UI. Wording (`verbs`, and `own_wording` for calls that don't read by their kind: `kune_tool`, `codex_step`, `web_search`), `title`, `purpose` (what a command is for, in the agent's words), `program` (a command in a word or two, for a run's row), `detail` (what an MCP call was about, from its input by `TELLING`), `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…) and for Claude Code's web searches (`web_answer`), `is_denied`, `failure`, `duration`.
+- `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_call` is a call: its line (`tool_row`) and what that opens onto (`tool_body`), in a box under it. `live_output` is what's under a running command. `Row` is any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`. `turn_status` is the line under a turn that's running, `error_banner` an `Error` item.
+- `tools.rs`: reads tool calls, without UI. Wording (`verbs`, and `own_wording` for calls that don't read by their kind: `kune_tool`, `codex_step`, `web_search`), `title`, `purpose` (what a command is for, in the agent's words), `program` (a command in a word or two, for a run's row), `doing` (what a running item does, for the line under its turn), `detail` (what an MCP call was about, from its input by `TELLING`), `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…) and for Claude Code's web searches (`web_answer`), `is_denied`, `failure`, `duration`.
 - `output.rs`: reads what calls gave back, without UI. `digest` cuts a command's output to what matters, `found_files` groups a search's by file and `matches` finds its pattern in a line, `read_lines` gets the code out of a read.
 - `mcp.rs`: an MCP call in plain words (`mcp_call`) and an answer that's a list (`listed_things`).
 - `motion.rs`: folds opening and closing (`Motion`, `Heights`, `reveal`). `arrival.rs`: new rows coming in, and the shelf's card changing what it shows (`Arrivals`, `rise`).
@@ -27,12 +27,12 @@ Composer:
 - `composer_menu.rs`: `ComposerMenu`, the list for `@`, `/` and `$`.
 - `placeholder.rs`: the composer's placeholder lines by `Moment` (new chat, reply, stopped, and one per `FollowUp`). A line with a sigil in it is a tip, shown only if `opens_menu` says its menu opens.
 - `commands.rs`: the slash commands per harness (`SlashCommand`, `commands`, `leading`, `leading_for`), and `clears_goal`.
-- `attachments.rs`: `Pending` files, their `Preview` (an image, or a text file's first lines from `snippet`), `Thumbnails`, and how files and images draw, in the composer (`composer_strip`) and in messages (`message_attachments`). Both draw files as a `file_card`. `page_cards` draws `Block::Pages`, the pages the agent made in a row ([`html_page`](html_page.md)).
+- `attachments.rs`: `Pending` files, `Thumbnails`, and how files and images draw, in the composer (`composer_strip`) and in messages (`message_attachments`). Both draw files as a `file_chip`; images are an `image_tile`, or in the thread a `shown_image`. `page_cards` draws `Block::Pages`, the pages the agent made in a row ([`html_page`](html_page.md)).
 - `access.rs`: the access trigger. `context.rs`: the context meter, a ring with its percentage if `show_context_percentage` is on. `updates.rs`: checking for and offering harness updates on the start screen.
 - `background.rs`: the shelf's line for what runs in the background (`running`, `item`), and whether it has a list to open (`opens`).
 - `goal.rs`: the shelf's line for the goal (`item`, `Pursuit`), and how its checks draw in the timeline (`marker`).
 - `usage_notice.rs`: when the shelf says a limit is nearly used up (`limit`), and dismissing it (`dismiss`).
-- `approval.rs`: what an approval's card asks (`Ask`): "Run this command?" with the command under it, from the tool call it's for. `questions.rs`, `secret.rs`: the cards with a form (`QuestionForm`, `SecretForm`). `action.rs`: the details and warning on a card an agent asked for with `request_approval` (`facts`, `warning`).
+- `approval.rs`: what an approval's card asks (`Ask`): "Run this command?" with the command under it, from the tool call it's for. `questions.rs`, `secret.rs`: the cards with a form (`QuestionForm`, `SecretForm`). `action.rs`: the details and warning on a card an agent asked for with `request_approval` (`facts`, `warning`), and `panel`, the box around what any approval is about.
 - `row_action.rs`: the icon buttons of the shelf's lines and of messages that wait.
 - `secret_scan.rs`: `scan` finds keys and passwords in a pasted text. `secret_paste.rs`: the dialog that offers to save them (`SecretPaste`).
 
@@ -63,12 +63,12 @@ In file order, roughly:
 - **The goal:** `goal_row`, `toggle_goal`, `clear_goal`.
 - **Idle compaction:** `cache_expiry`, `compaction_offer`, `compaction_item`, `compact`.
 - **Attachments:** `pick_files`, `paste`, `drop_files`, `attach_paths`, `attach_image`, `add_pending`, `upload`, `attachment_failed`, `remove_attachment`.
-- **Images and links in rows:** `load_thumbnails`, `load_file_snippet`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `load_code_files` (in `code_files.rs`), `view_image`, `view_diagram`, `open_viewer`, `viewer`.
+- **Images and links in rows:** `load_thumbnails`, `load_diagrams`, `diagram_drawn`, `load_link_previews`, `load_code_files` (in `code_files.rs`), `view_image`, `view_diagram`, `open_viewer`, `viewer`.
 - **Stopping:** `interrupt`, `stop_turn`, `unanswered`, `sync_taken_back`, `put_back`, `interrupt_turn`, `stop_session`.
 - **Saved drafts:** `draft_key`, `keep_draft`, `drop_draft`, `clear_draft`, `write_draft`, `load_draft`, `load_previews`.
 - **Approvals:** `answer`, `keep_secret`, `submit_secret`, `send_answer`, `sync_children`, `shown_approval`, `answer_shown`, the question steps (`pick_option`, `next_question`…), `approval_card`, `ask`, `apps_item`.
 - **Menu and config:** `open_menu`, `opens_menu`, `harness_id`, `slash_commands`, `list_skills`; `harness_config`, `access_trigger`, `cycle_access`, `model_picker`, `pick_model`, `set_config`, `configure`.
-- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `start_screen`, `connection_banner`, `composer_card`, `shelf`, `shelf_rows`, `source_row`, `source_item`, `usage_row`, `usage_item`, `composer_footer`, `composer_box`, `render`.
+- **Rendering:** `row_text`, `markdown_text`, `render_row`, `header`, `timeline`, `skeleton` (while a thread loads), `start_screen`, `recent_threads` (under a new thread's composer), `connection_banner`, `notice` (a line about something wrong, by the composer), `drop_hint`, `composer_card`, `shelf`, `shelf_rows`, `source_row`, `source_item`, `usage_row`, `usage_item`, `composer_footer`, `composer_box`, `render`.
 - **Free functions:** `file_pill`, `auto_title`, `generate_title`, `text_generation_model`.
 
 ## How it works
@@ -127,6 +127,8 @@ When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef` (with
 ### Attachments
 
 Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. `can_send` waits until all are `PendingState::Ready`. Sent files draw from the host's copy (`ImageRef::Stored`), or from the composer's preview if they were sent from this view (`take_outgoing`). Images a message links to (`ImageRef::Linked`) are loaded per message.
+
+`drop_hint` covers the composer while files are dragged over the view, but takes no input: the whole view is what they're dropped on.
 
 ### The composer's place
 
@@ -220,8 +222,9 @@ Timeline:
 - Folded work keeps in view what `stays_in_view` names: steered messages, shown images, subagents at work.
 - A row animates only if its item arrived live. Ones from a snapshot or a replay after reconnecting just show. Nothing moves with reduce motion.
 - One `TextSelection` covers the whole timeline. Controls over it need `keep_press`, or pressing them starts a selection.
-- A call's card reaches `CARD_EDGE` past its row on both sides, so opening it moves no text. Something moving is cut off at its own sides, so whatever holds calls (`run`) must be as wide as their cards.
-- A tool body draws no box of its own: it starts with `card_body`, and a diff in it is `frameless`.
+- A tool body draws no box of its own: `tool_call` puts it in one, and a diff in it is `frameless`.
+- A row's notes and buttons come right after its text, so only the text gives way when there's no room.
+- GPUI only applies `group_drag_over` to something with a hitbox, so `drop_hint` has a `group` it doesn't otherwise need.
 - A web search shows icons from its sites' own pages (`WebPage::home`), so a site isn't told which of its pages came up. A closed row asks only the few sites it shows (`shown_sites`).
 - Link previews that arrive while text is selected wait in `arrived_previews`, since titles change the offsets.
 - Tool calls have Claude Code's input shapes; the host converts Codex's.
@@ -244,7 +247,6 @@ Sending and drafts:
 - A draft that continues a thread is kept in `Drafts` even with nothing written, or reopening its tab would lose what it continues. `Drafts::summary` leaves it out of lists until something is.
 - Moving a draft to another project drops what it continues.
 - A picked model, effort or access becomes the default for new drafts, and so does a harness picked in a draft, but not one picked in a thread. `draft_harness` stands in for one that isn't installed or is turned off.
-- A file's first lines aren't shown if `scan` finds a secret in them; it gets its icon instead. `GetAttachment` has no ranges, so only small files are fetched for their lines (`may_have_snippet`).
 - Pasted bitmaps become PNG: models don't take BMP.
 - A host never checks its harnesses for updates by itself. Drafts ask it to, at most every `CHECK_EVERY`, as a check runs every CLI.
 

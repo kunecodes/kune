@@ -26,11 +26,11 @@ use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, CopyButton, FileIcon, Icon, IconName, IconSize,
     LabeledDivider, MONOSPACE, MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection,
-    TextSize, Tooltip, TooltipExt, harness_icon, keep_press, relative_time,
+    TextSize, Tooltip, TooltipExt, harness_icon, keep_press, keys_text, relative_time,
 };
 
 use crate::{
-    ThreadStatusIcon, ThreadView,
+    Interrupt, ThreadStatusIcon, ThreadView,
     attachments::{self, Thumbnails},
     blocks::{Block, Fold, Folds, RunKind, is_plumbing},
     changes::{self, Changes},
@@ -64,8 +64,6 @@ const WHOLE_LINES: usize = 400;
 const FOUND_LINES: usize = 200;
 // A pattern longer than this may be cut short in its row.
 const LONG_PATTERN: usize = 60;
-// How far a call's card reaches past its row on each side.
-const CARD_EDGE: Pixels = px(10.);
 // `DiffView`'s, whose last bar follows the corners.
 const CARD_RADIUS: Pixels = px(9.);
 pub(crate) const SITES_SHOWN: usize = 3;
@@ -166,7 +164,7 @@ pub(crate) struct Waiting<'a> {
 
 // The row under a running turn.
 pub(crate) struct TurnStatus {
-    pub label: &'static str,
+    pub label: SharedString,
     pub since: Timestamp,
     pub waiting: bool,
 }
@@ -314,7 +312,7 @@ pub(crate) fn render_block(
         Block::Worktree(_) => worktree_marker(timeline.branch),
         Block::Source => source_marker(timeline, cx),
         Block::Status(_) => match timeline.status {
-            Some(status) => turn_status(status, timeline.elapsed, cx),
+            Some(status) => turn_status(status, timeline.elapsed, true, cx),
             None => div().into_any_element(),
         },
     }
@@ -580,18 +578,29 @@ fn copy_button(id: String, key: MessageKey, text: String, cx: &Context<ThreadVie
         .on_change(cx.listener(move |this, copied, _, cx| this.mark_copied(key, *copied, cx)))
 }
 
-pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyElement {
-    let (mode, color, label) = match status.waiting {
-        true => (MarkSpinnerMode::Waiting, Color::Warning, "Waiting for you"),
-        false => (MarkSpinnerMode::Working, Color::Muted, status.label),
+/// `stops`: whether pointing at it tells the keys that stop the turn.
+pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, stops: bool, cx: &App) -> AnyElement {
+    let (mode, color) = match status.waiting {
+        true => (MarkSpinnerMode::Waiting, Color::Warning),
+        false => (MarkSpinnerMode::Working, Color::Muted),
     };
     let label = match status.waiting {
         true => (div().flex_none())
             .text_color(cx.theme().colors.muted)
-            .child(label)
+            .child("Waiting for you")
             .into_any_element(),
-        false => Shimmer::new("turn-status-label", label).into_any_element(),
+        false => (div().min_w_0().flex())
+            .child(Shimmer::new("turn-status-label", status.label.clone()).truncate(true))
+            .into_any_element(),
     };
+    let stop = (stops.then(|| keymap::keys_for(&Interrupt, cx)).flatten()).map(|keys| {
+        div()
+            .flex_none()
+            .text_color(faint(cx))
+            .opacity(0.)
+            .group_hover("turn-status", |style| style.opacity(1.))
+            .child(format!("{} to stop", keys_text(&keys)))
+    });
     let elapsed = elapsed.then(|| {
         div()
             .flex_none()
@@ -599,6 +608,7 @@ pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyEl
             .child(tools::duration(Timestamp::now().0 - status.since.0))
     });
     div()
+        .group("turn-status")
         .h(ROW_HEIGHT)
         .w_full()
         .flex()
@@ -617,6 +627,7 @@ pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyEl
         )
         .child(label)
         .children(elapsed)
+        .children(stop)
         .into_any_element()
 }
 
@@ -647,8 +658,6 @@ struct Row {
     // Empty when the target says it.
     verb: SharedString,
     live: bool,
-    // Its body and itself are one card while it's open.
-    card: bool,
     target: Option<Target>,
     notes: Vec<Note>,
     // How open it is, and what a click does, for a row that opens.
@@ -664,7 +673,6 @@ impl Row {
             icon,
             verb: verb.into(),
             live: false,
-            card: false,
             target: None,
             notes: Vec::new(),
             toggle: None,
@@ -728,16 +736,17 @@ impl Row {
         let target = self
             .target
             .map(|target| render_target(target, live, &group, timeline, cx));
-        let notes = div()
-            .ml_auto()
-            .pl(px(10.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(GAP)
-            .text_size(NOTE)
-            .text_color(faint(cx))
-            .children((self.notes.into_iter()).map(|note| render_note(note, timeline, cx)));
+        let notes = (!self.notes.is_empty()).then(|| {
+            div()
+                .ml(px(2.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(GAP)
+                .text_size(NOTE)
+                .text_color(faint(cx))
+                .children((self.notes.into_iter()).map(|note| render_note(note, timeline, cx)))
+        });
 
         let open_file = self.file.map(|place| {
             let selector = self.id.replacen("tool", "open", 1);
@@ -753,23 +762,11 @@ impl Row {
             div().debug_selector(move || selector).child(button)
         });
         let copy = self.copy.map(|(label, text)| {
-            let bg = match self.card && open {
-                true => colors.surface,
-                false => colors.bg,
-            };
             div()
-                .absolute()
-                .top_0()
-                .right_0()
-                .h(ROW_HEIGHT)
+                .ml(px(-2.))
+                .flex_none()
                 .flex()
                 .items_center()
-                .pl(px(28.))
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(bg.opacity(0.), 0.),
-                    linear_color_stop(bg, 0.45),
-                ))
                 .opacity(0.)
                 .group_hover(group.clone(), |style| style.opacity(1.))
                 .children(open_file)
@@ -804,7 +801,7 @@ impl Row {
             .child(glyph)
             .children(verb)
             .children(target)
-            .child(notes)
+            .children(notes)
             .children(copy)
             .into_any_element()
     }
@@ -1050,7 +1047,6 @@ fn tool_call(
         .flatten();
     let row = Row {
         toggle: opens.then_some((openness, fold)),
-        card: true,
         ..tool_row(item, call, timeline)
     };
     let body = opens
@@ -1062,30 +1058,22 @@ fn tool_call(
             })
         })
         .flatten();
-    let colors = &cx.theme().colors;
-    let is_card = opens && openness > 0.;
-    // The border takes its pixel from the edges, so opening moves nothing sideways.
-    let border = if is_card { px(1.) } else { px(0.) };
+    let well = body.map(|body| {
+        div()
+            .ml(INDENT)
+            .mt(px(2.) * openness)
+            .mb(px(8.) * openness)
+            .rounded(CARD_RADIUS)
+            .bg(cx.theme().colors.surface)
+            .overflow_hidden()
+            .child(body)
+    });
     div()
-        .mx(-CARD_EDGE)
         .flex()
         .flex_col()
-        .when(is_card, |card| {
-            card.mt(px(4.) * openness - border)
-                .mb(px(8.) * openness - border)
-                .rounded(CARD_RADIUS)
-                .border_1()
-                .border_color(colors.border.opacity(openness))
-                .bg(colors.surface.opacity(openness))
-        })
-        .child(
-            div()
-                .px(CARD_EDGE - border)
-                .when(is_card, |row| row.py(px(3.) * openness))
-                .child(row.render(timeline, cx)),
-        )
+        .child(row.render(timeline, cx))
         .children(running)
-        .children(body)
+        .children(well)
         .into_any_element()
 }
 
@@ -1454,7 +1442,7 @@ fn diff_body(
                 .ok();
         });
     }
-    card_body(cx).child(view.render(cx)).into_any_element()
+    div().child(view.render(cx)).into_any_element()
 }
 
 // The whole command, then its output without what says little (`output::digest`).
@@ -1540,7 +1528,7 @@ fn shell_body(
         let what = tools::plural(left_out, "more line", "more lines");
         bar(usize::MAX, format!("Show {what} of the command"))
     });
-    card_body(cx)
+    div()
         .child(
             code(cx)
                 .child(div().text_color(colors.text).child(command))
@@ -1678,7 +1666,7 @@ fn found_body(
         .children(rows)
         .children(more);
     let (body, more) = cut_card(id, body, timeline, cx);
-    card_body(cx)
+    div()
         .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
         .into_any_element()
 }
@@ -1738,7 +1726,7 @@ fn things_body(
         .children(rows)
         .children((hidden > 0).then(|| note(format!("{hidden} more"))));
     let (body, more) = cut_card(id, body, timeline, cx);
-    card_body(cx)
+    div()
         .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
         .into_any_element()
 }
@@ -1750,7 +1738,7 @@ fn output_box(
     cx: &App,
 ) -> AnyElement {
     let colors = &cx.theme().colors;
-    card_body(cx)
+    div()
         .child(
             code(cx)
                 .gap(px(6.))
@@ -1800,7 +1788,7 @@ fn question_body(asked: Vec<tools::Asked>, error: Option<&str>, cx: &App) -> Any
             .children((asked.options.into_iter()).map(|(label, picked)| choice(label, picked)))
             .children(asked.own.map(|own| choice(format!("“{own}”"), true)))
     });
-    card_body(cx)
+    div()
         .child(
             div()
                 .px(px(12.))
@@ -1846,7 +1834,7 @@ fn facts_body(facts: Vec<tools::Fact>, cx: &App) -> AnyElement {
             )
             .child(div().flex_1().min_w_0().child(value))
     });
-    card_body(cx)
+    div()
         .child(
             div()
                 .px(px(12.))
@@ -1914,7 +1902,7 @@ fn threads_body(threads: Vec<tools::ListedThread>, cx: &App) -> AnyElement {
         ),
         _ => body.children(rows),
     };
-    card_body(cx).child(body).into_any_element()
+    div().child(body).into_any_element()
 }
 
 // The other thread as a short transcript: messages up to three lines each, a quiet line per tool
@@ -2015,7 +2003,7 @@ fn read_thread_body(read: tools::ReadThread, cx: &App) -> AnyElement {
         ),
         _ => body.children(earlier).children(rows),
     };
-    card_body(cx).child(body).into_any_element()
+    div().child(body).into_any_element()
 }
 
 // The other thread's answer as it came back, its mark beside it; while it still works (or waits
@@ -2073,7 +2061,7 @@ fn waited_body(
                 .children(more)
         }
     };
-    card_body(cx)
+    div()
         .child(
             div()
                 .px(px(12.))
@@ -2128,7 +2116,7 @@ fn sent_body(
             )
     });
     let (body, more) = cut_card(id, text(&sent.text, colors.text), timeline, cx);
-    card_body(cx)
+    div()
         .child(
             div()
                 .px(px(12.))
@@ -2198,7 +2186,7 @@ fn agents_body(
         _ => div().flex().flex_col().gap(px(6.)).children(groups),
     };
     let (body, more) = cut_card(id, body, timeline, cx);
-    card_body(cx)
+    div()
         .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
         .into_any_element()
 }
@@ -2217,7 +2205,7 @@ fn stopped_body(stopped: tools::Stopped, cx: &App) -> AnyElement {
             .text_color(cx.theme().colors.muted)
             .child(agent)
     });
-    card_body(cx)
+    div()
         .child(
             div()
                 .px(px(12.))
@@ -2346,17 +2334,9 @@ fn web_body(
                 .child(summary)
         }));
     let (body, more) = cut_card(id, body, timeline, cx);
-    card_body(cx)
+    div()
         .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
         .into_any_element()
-}
-
-// What's under a row in its card.
-fn card_body(cx: &App) -> gpui::Div {
-    div()
-        .border_t_1()
-        .border_color(cx.theme().colors.border)
-        .overflow_hidden()
 }
 
 fn code(cx: &App) -> gpui::Div {
@@ -2420,8 +2400,7 @@ fn live_output(output: &str, cx: &App) -> Option<AnyElement> {
     });
     Some(
         div()
-            .ml(CARD_EDGE + INDENT)
-            .mr(CARD_EDGE)
+            .ml(INDENT)
             .mt(px(2.))
             .mb(px(8.))
             .relative()
@@ -2571,13 +2550,8 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
     };
     row.toggle = Some((timeline.openness(fold), fold));
     let body = timeline.body(fold, || {
-        // As wide as the cards in it, which are cut off at its sides while it moves.
         div()
-            .ml(CARD_EDGE + px(6.))
-            .mr(CARD_EDGE)
-            .pl(px(15.))
-            .border_l_1()
-            .border_color(cx.theme().colors.border)
+            .pl(INDENT)
             .flex()
             .flex_col()
             .children(calls.iter().map(|(item, call)| {
@@ -2587,10 +2561,9 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
             .into_any_element()
     });
     div()
-        .mx(-CARD_EDGE)
         .flex()
         .flex_col()
-        .child(div().px(CARD_EDGE).child(row.render(timeline, cx)))
+        .child(row.render(timeline, cx))
         .children(body)
         .into_any_element()
 }
@@ -2657,6 +2630,9 @@ fn reasoning(
     row.live = live;
     if openness <= 0. {
         row.target = tools::thought_preview(text, live).map(|p| Target::Soft(p.into()));
+        if row.target.is_some() && !live {
+            row.verb = SharedString::default();
+        }
     }
     row.toggle = (!text.trim().is_empty()).then_some((openness, fold));
     let body = markdown.and_then(|markdown| {
@@ -2993,22 +2969,22 @@ fn user_message(
     });
     let bubble = div()
         .max_w(relative(0.8))
-        .rounded(px(12.))
+        .rounded(px(18.))
         .text_size(message_font_size(cx))
         .line_height(line)
         .map(|bubble| match waiting {
             // The border takes a pixel of the padding, so it's as big once it's sent.
             Some(_) => bubble
                 .min_w_0()
-                .px(px(11.))
-                .py(px(7.))
+                .px(px(14.))
+                .py(px(8.))
                 .border_1()
                 .border_dashed()
                 .border_color(colors.muted.opacity(0.5))
                 .text_color(if shown { colors.text } else { soft(cx) }),
             None => bubble
-                .px(px(12.))
-                .py(px(8.))
+                .px(px(15.))
+                .py(px(9.))
                 .bg(raised)
                 .text_color(colors.text),
         })
@@ -3118,28 +3094,26 @@ fn assistant_message(
 }
 
 fn error_banner(message: &str, cx: &App) -> AnyElement {
-    let danger = cx.theme().colors.danger;
     div()
         .flex()
         .items_start()
-        .gap(px(8.))
-        .px(px(12.))
-        .py(px(10.))
-        .rounded(px(8.))
-        .bg(danger.opacity(0.1))
-        .border_1()
-        .border_color(danger.opacity(0.4))
+        .gap(GAP)
+        .py(px(3.))
         .child(
-            Icon::new(IconName::Danger)
-                .icon_size(IconSize::Small)
-                .color(Color::Danger),
-        )
-        .child(
-            div().flex_1().min_w_0().child(
-                Text::new(message.to_owned())
-                    .size(TextSize::Small)
+            div().flex_none().pt(px(3.)).child(
+                Icon::new(IconName::Danger)
+                    .icon_size(IconSize::Small)
                     .color(Color::Danger),
             ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(TEXT)
+                .line_height(px(20.))
+                .text_color(soft(cx))
+                .child(message.to_owned()),
         )
         .into_any_element()
 }

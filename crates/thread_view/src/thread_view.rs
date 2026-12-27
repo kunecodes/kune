@@ -1,6 +1,7 @@
 use std::{
     borrow::Cow,
     cell::Cell,
+    cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     mem,
@@ -21,8 +22,8 @@ use gpui::{
     EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
     InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement,
     PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TimedTransformation, Transformation, Window, div, list,
-    prelude::FluentBuilder, px, size,
+    Subscription, Task, TimedTransformation, Transformation, Window, div, linear_color_stop,
+    linear_gradient, list, prelude::FluentBuilder, px, relative, size,
 };
 use link_preview::LinkPreview;
 use markdown::Markdown;
@@ -44,8 +45,8 @@ use theme::{ActiveTheme, Theme};
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, FileIcon, Glide, Icon, IconName, IconSize, InputSize,
     Lightbox, LightboxImage, MONOSPACE, Paste, Presence, RowContent, Rows, SHELF_MOTION, Scrollbar,
-    Shelf, ShelfCard, ShelfLine, Spinner, Text, TextInput, TextInputEvent, TextSelection, TextSize,
-    Tooltip, TooltipExt, ease_out_cubic, keep_press,
+    Shelf, ShelfCard, ShelfLine, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip,
+    TooltipExt, ease_out_cubic, keep_press, relative_time,
 };
 
 use crate::{
@@ -53,7 +54,7 @@ use crate::{
     Interrupt, StopSession, access, action,
     approval::Ask,
     arrival::{self, Arrivals},
-    attachments::{self, ImageRef, Pending, PendingState, Preview, Thumbnail, Thumbnails},
+    attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
     background::{self, Running},
     blocks::{self, Block, Fold, Folds},
     changes::Changes,
@@ -85,6 +86,7 @@ const COMPOSER_GLIDE: Duration = Duration::from_millis(320);
 const CLICKS: Duration = Duration::from_millis(2600);
 // A longer command on an approval scrolls.
 const SUBJECT: Pixels = px(152.);
+const RECENT_THREADS: usize = 3;
 // Kept between the composer's menu and the top of the view.
 const MENU_GAP: Pixels = px(8.);
 // How long a running turn sits with nothing live before its status says "Thinking": the gap
@@ -410,7 +412,7 @@ impl Outgoing {
                         name: attachment.name.clone().into(),
                         size: attachment.size,
                         preview: (thumbnails.get(&stored))
-                            .and_then(Thumbnail::preview)
+                            .and_then(Thumbnail::image)
                             .cloned(),
                         bytes: None,
                         state: PendingState::Ready(attachment.clone()),
@@ -1763,11 +1765,15 @@ impl ThreadView {
     fn update_turn_status(&mut self, now: Instant, cx: &mut Context<Self>) {
         let running = self.active_turn(cx).map(|(turn, started_at)| {
             let items = self.items(cx);
-            let live = (items.iter().rev())
+            let mut live = (items.iter().rev())
                 .take_while(|item| item.turn_id == Some(turn))
-                .any(|item| item.status == ItemStatus::InProgress);
+                .filter(|item| item.status == ItemStatus::InProgress)
+                .peekable();
+            let is_live = live.peek().is_some();
+            let root = self.root(cx);
+            let doing = live.find_map(|item| tools::doing(item, root.as_deref()));
             let tail = (items.len(), items.last().map(|item| (item.id, item.status)));
-            (started_at, tail, self.waiting(cx), live)
+            (started_at, tail, self.waiting(cx), is_live, doing)
         });
         // The host has the message, its turn hasn't started yet.
         let starting = (self.echo.as_ref())
@@ -1795,11 +1801,11 @@ impl ThreadView {
                 }
             }));
         }
-        let Some((since, tail, waiting, live)) = running else {
+        let Some((since, tail, waiting, live, doing)) = running else {
             self.turn_status = starting.map(|since| TurnStatus {
                 label: match self.session_open(cx) {
-                    true => "Working",
-                    false => "Starting",
+                    true => "Working".into(),
+                    false => "Starting".into(),
                 },
                 since,
                 waiting: false,
@@ -1814,7 +1820,11 @@ impl ThreadView {
         };
         let thinking = self.idle.is_some_and(|(_, since)| now - since >= IDLE);
         self.turn_status = Some(TurnStatus {
-            label: if thinking { "Thinking" } else { "Working" },
+            label: match doing {
+                Some(doing) => doing.into(),
+                None if thinking => "Thinking".into(),
+                None => "Working".into(),
+            },
             since,
             waiting,
         });
@@ -2950,17 +2960,8 @@ impl ThreadView {
             false => "Your message may not have been sent. Checking once reconnected…",
         };
         Some(
-            div()
-                .flex()
+            notice(Color::Warning, Text::new(text), cx)
                 .items_center()
-                .gap(px(8.))
-                .px(px(4.))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Text::new(text).size(TextSize::Small).color(Color::Warning)),
-                )
                 .child(
                     div()
                         .debug_selector(|| "unconfirmed-take-back".into())
@@ -3038,14 +3039,15 @@ impl ThreadView {
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
             let id = self.add_pending(name.clone(), 0, None);
             let read = cx.background_spawn(async move {
-                let meta = std::fs::metadata(&path).map_err(|err| err.to_string())?;
+                let meta = std::fs::metadata(&path).map_err(|err| (err.to_string(), 0))?;
                 if meta.is_dir() {
-                    return Err(format!("{name} is a folder"));
+                    return Err((format!("{name} is a folder"), 0));
                 }
-                if attachments::too_large(meta.len()) {
-                    return Err(attachments::too_large_error(&name).to_string());
+                let size = meta.len();
+                if attachments::too_large(size) {
+                    return Err((attachments::too_large_error(&name).to_string(), size));
                 }
-                std::fs::read(&path).map_err(|err| format!("couldn't read {name}: {err}"))
+                (std::fs::read(&path)).map_err(|err| (format!("couldn't read {name}: {err}"), size))
             });
             cx.spawn_in(window, async move |this, cx| {
                 let read = read.await;
@@ -3055,7 +3057,12 @@ impl ThreadView {
                             .and_then(|pending| attachments::preview(&pending.name, &bytes));
                         this.upload(id, Arc::new(bytes), preview, cx);
                     }
-                    Err(error) => this.attachment_failed(id, error.into(), cx),
+                    Err((error, size)) => {
+                        if let Some(pending) = this.attachments.iter_mut().find(|p| p.id == id) {
+                            pending.size = size;
+                        }
+                        this.attachment_failed(id, error.into(), cx);
+                    }
                 })
                 .ok();
             })
@@ -3073,13 +3080,13 @@ impl ThreadView {
             0 => format!("Pasted image.{}", format.extension()),
             n => format!("Pasted image {}.{}", n + 1, format.extension()),
         };
-        let preview = Preview::Image(Arc::new(Image::from_bytes(format, bytes.clone())));
+        let preview = Arc::new(Image::from_bytes(format, bytes.clone()));
         let id = self.add_pending(name, bytes.len() as u64, Some(preview.clone()));
         self.upload(id, Arc::new(bytes), Some(preview), cx);
         self.focus_composer(window, cx);
     }
 
-    fn add_pending(&mut self, name: String, size: u64, preview: Option<Preview>) -> usize {
+    fn add_pending(&mut self, name: String, size: u64, preview: Option<Arc<Image>>) -> usize {
         let id = self.next_attachment;
         self.next_attachment += 1;
         self.attachments.push(Pending {
@@ -3097,7 +3104,7 @@ impl ThreadView {
         &mut self,
         id: usize,
         bytes: Arc<Vec<u8>>,
-        preview: Option<Preview>,
+        preview: Option<Arc<Image>>,
         cx: &mut Context<Self>,
     ) {
         let Some(pending) = self.attachments.iter_mut().find(|p| p.id == id) else {
@@ -3168,24 +3175,8 @@ impl ThreadView {
             }
             _ => item_images(item),
         };
-        let files = match &item.kind {
-            ItemKind::UserMessage { content } => (content.iter())
-                .filter_map(|block| match block {
-                    ContentBlock::Attachment(attachment)
-                        if attachments::may_have_snippet(attachment) =>
-                    {
-                        Some(attachment.path.clone())
-                    }
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
         for (image, _) in images {
             self.load_thumbnail(image, cx);
-        }
-        for path in files {
-            self.load_file_snippet(path, cx);
         }
     }
 
@@ -3198,7 +3189,7 @@ impl ThreadView {
                 let loading = self.client.attachment_image(path.clone(), cx);
                 cx.spawn(async move |_, _| {
                     let image = loading.await?;
-                    Ok(image.map(|image| Thumbnail::Ready(Preview::Image(image))))
+                    Ok(image.map(Thumbnail::Ready))
                 })
             }
             ImageRef::Linked(_, url) => {
@@ -3210,19 +3201,6 @@ impl ThreadView {
             }
         };
         self.keep_thumbnail(image, loading, cx);
-    }
-
-    fn load_file_snippet(&mut self, path: HostPath, cx: &mut Context<Self>) {
-        let file = ImageRef::Stored(path.clone());
-        if self.thumbnails.contains_key(&file) {
-            return;
-        }
-        let loading = self.client.attachment(path, cx);
-        let loading = cx.spawn(async move |_, _| {
-            let snippet = attachments::snippet(&loading.await?);
-            Ok(snippet.map(|text| Thumbnail::Ready(Preview::Text(text))))
-        });
-        self.keep_thumbnail(file, loading, cx);
     }
 
     fn keep_thumbnail(
@@ -3386,7 +3364,7 @@ impl ThreadView {
         let pending: Vec<(usize, ViewerImage)> = (self.attachments.iter())
             .filter(|pending| pending.kind() == AttachmentKind::Image)
             .filter_map(|pending| {
-                let image = pending.preview.as_ref()?.image()?.clone();
+                let image = pending.preview.clone()?;
                 let name = pending.name.clone();
                 Some((pending.id, ViewerImage::Local { image, name }))
             })
@@ -3636,25 +3614,13 @@ impl ThreadView {
             let PendingState::Ready(attachment) = &pending.state else {
                 continue;
             };
-            if pending.preview.is_some() {
+            if pending.preview.is_some() || attachment.kind != AttachmentKind::Image {
                 continue;
             }
             let id = pending.id;
-            let path = attachment.path.clone();
-            let loading = if attachment.kind == AttachmentKind::Image {
-                let loading = self.client.attachment_image(path, cx);
-                cx.spawn(async move |_, _| Ok(loading.await?.map(Preview::Image)))
-            } else if attachments::may_have_snippet(attachment) {
-                let loading = self.client.attachment(path, cx);
-                cx.spawn(async move |_, _| {
-                    Ok(attachments::snippet(&loading.await?).map(Preview::Text))
-                })
-            } else {
-                continue;
-            };
+            let loading = (self.client).attachment_image(attachment.path.clone(), cx);
             cx.spawn(async move |this, cx| {
-                let loaded: Result<_, client::ClientError> = loading.await;
-                let preview = match loaded {
+                let preview = match loading.await {
                     Ok(preview) => preview,
                     Err(err) => {
                         tracing::warn!("couldn't load a draft's attachment: {err}");
@@ -4042,7 +4008,7 @@ impl ThreadView {
                 .into_any_element()
         }));
         let action = approval.action.as_ref();
-        let facts = action.and_then(|action| action::facts(&action.details, window));
+        let facts = action.and_then(|action| action::facts(&action.details, window, cx));
         let warning = action.and_then(|action| action.warning.as_deref());
         let last = match warning {
             Some(warning) => Some(action::warning(warning).into_any_element()),
@@ -4050,20 +4016,18 @@ impl ThreadView {
             None => notes.pop(),
         };
         let subject = ask.subject.map(|subject| {
-            div()
+            action::panel(cx)
                 .id("approval-subject")
                 .debug_selector(|| "approval-subject".into())
-                .pt(px(2.))
                 .max_h(SUBJECT)
                 .overflow_y_scroll()
                 .font_family(MONOSPACE)
                 .text_size(TextSize::Small.px())
                 .line_height(px(19.))
-                .text_color(Color::Soft.hsla(cx))
+                .text_color(cx.theme().colors.text)
                 .child(subject)
         });
         let card = ShelfCard::new(ask.icon, ask.question)
-            .icon_color(Color::Warning)
             .when(count > 1, |card| card.note(format!("1 of {count}")))
             .children(subject)
             .children(notes)
@@ -4718,12 +4682,28 @@ impl ThreadView {
 
     fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.loading(cx) {
-            return centered(Spinner::new().size(IconSize::Large).color(Color::Muted));
+            return skeleton(cx);
         }
         if self.subagent_call().is_some() && self.shown_subagent(cx).is_none() {
             return centered(Text::new("This subagent is gone").color(Color::Muted));
         }
         let away_from_end = self.list.is_scrolled_to_end() == Some(false);
+        let top = self.list.logical_scroll_top();
+        let bg = cx.theme().colors.bg;
+        // So what scrolls under the header fades instead of being cut.
+        let fade = (top.item_ix > 0 || top.offset_in_item > px(0.)).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(28.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(bg, 0.),
+                    linear_color_stop(bg.opacity(0.), 1.),
+                ))
+        });
         let rows = list(self.list.clone(), cx.processor(Self::render_row)).size_full();
         div()
             .relative()
@@ -4734,8 +4714,11 @@ impl ThreadView {
                     .area("timeline-selection", cx, |_| rows)
                     .size_full(),
             )
+            .children(fade)
             .child(Scrollbar::vertical(&self.list))
             .when(away_from_end, |this| {
+                let colors = &cx.theme().colors;
+                let (raised, text) = (colors.raised, colors.text);
                 this.child(
                     div()
                         .absolute()
@@ -4743,16 +4726,34 @@ impl ThreadView {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .child(keep_press(
-                            Button::new("jump-to-bottom")
-                                .icon(IconName::ChevronDown)
-                                .size(ButtonSize::Small)
+                        .child(
+                            keep_press(div().id("jump-to-bottom"))
+                                .debug_selector(|| "jump-to-bottom".into())
+                                .group("jump-to-bottom")
+                                .size(px(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(colors.surface)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(raised))
                                 .with_tooltip(Tooltip::new("Jump to bottom"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.list.set_follow_mode(FollowMode::Tail);
                                     cx.notify();
-                                })),
-                        )),
+                                }))
+                                .child(
+                                    Icon::new(IconName::ChevronDown)
+                                        .icon_size(IconSize::Small)
+                                        .color(Color::Muted)
+                                        .group_hover("jump-to-bottom", move |style| {
+                                            style.text_color(text)
+                                        }),
+                                ),
+                        ),
                 )
             })
             .into_any_element()
@@ -4802,14 +4803,67 @@ impl ThreadView {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .justify_end()
-                    .items_center()
-                    .pt(px(64.))
-                    .px(SIDE_PADDING)
+                    .pt(px(12.))
                     .pb(px(16.))
-                    .children(updates),
+                    .children(self.recent_threads(cx).map(|recent| column(recent, cx)))
+                    .child(div().flex_1().min_h(px(24.)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .px(SIDE_PADDING)
+                            .children(updates),
+                    ),
             )
             .into_any_element()
+    }
+
+    // The project's last few, for going back to one instead.
+    fn recent_threads(&self, cx: &Context<Self>) -> Option<Div> {
+        let Mode::Draft(draft) = &self.mode else {
+            return None;
+        };
+        let project_id = draft.project_id.filter(|_| draft.from.is_none())?;
+        let now = Timestamp::now();
+        let mut threads: Vec<&Thread> = (self.host_store.read(cx).all_threads().iter())
+            .filter(|thread| thread.project_id == project_id && thread.parent.is_none())
+            .filter(|thread| !thread.archived && !thread.is_hidden(now))
+            .collect();
+        threads.sort_by_key(|thread| Reverse(thread.updated_at));
+        let text = cx.theme().colors.text;
+        let rows = threads.into_iter().take(RECENT_THREADS).map(|thread| {
+            let id = SharedString::from(format!("recent-{}", thread.id));
+            let to = self.client.thread_ref(thread.id);
+            div()
+                .id(ElementId::Name(id.clone()))
+                .debug_selector(move || id.to_string())
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(TextSize::Medium.px())
+                .text_color(Color::Soft.hsla(cx))
+                .cursor_pointer()
+                .hover(move |style| style.text_color(text))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ThreadViewEvent::OpenThread(to))))
+                .child(crate::status::thread_icon(Some(&thread.harness)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(thread.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(TextSize::Small.px())
+                        .text_color(Color::Faint.hsla(cx))
+                        .child(relative_time(thread.updated_at.0, now.0)),
+                )
+        });
+        Some(div().px(px(16.)).flex().flex_col().children(rows))
     }
 
     fn start_heading(&self, cx: &App) -> String {
@@ -4856,27 +4910,7 @@ impl ThreadView {
                 (Color::Danger, format!("Disconnected from {host}: {error}"))
             }
         };
-        let hsla = color.hsla(cx);
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(8.))
-                .bg(hsla.opacity(0.1))
-                .border_1()
-                .border_color(hsla.opacity(0.4))
-                .child(div().flex_none().size(px(7.)).rounded_full().bg(hsla))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Text::new(label).size(TextSize::Small).truncate(true)),
-                )
-                .into_any_element(),
-        )
+        Some(notice(color, Text::new(label).truncate(true), cx).into_any_element())
     }
 
     // Everything on it comes and goes on its own: see `Rows`.
@@ -4988,11 +5022,11 @@ impl ThreadView {
                     .child(composer)
                     .child(self.composer_footer(cx)),
             )
-            .children(self.error.clone().map(|error| {
-                div()
-                    .px(px(4.))
-                    .child(Text::new(error).size(TextSize::Small).color(Color::Danger))
-            }))
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| notice(Color::Danger, Text::new(error), cx)),
+            )
             .children(self.unconfirmed_notice(cx))
     }
 
@@ -5125,6 +5159,7 @@ impl ThreadView {
 
         let composer = self.composer.clone();
         div()
+            .relative()
             .flex()
             .flex_col()
             .p(composer::PADDING)
@@ -5151,6 +5186,7 @@ impl ThreadView {
                     .child(deck.flex_none())
                     .child(self.shape.measure_deck()),
             )
+            .child(drop_hint(frame.radius, cx))
             .into_any_element()
     }
 }
@@ -5229,55 +5265,85 @@ impl Render for ThreadView {
                 .child(timeline)
                 .child(column(composer, cx).flex_none().pb(px(16.)))
         };
-        root.child(drop_overlay(cx))
-            .children(self.viewer(cx))
-            .child(self.paste_dialog(cx))
+        root.children(self.viewer(cx)).child(self.paste_dialog(cx))
     }
 }
 
 const DROP_GROUP: &str = "thread-view-drop";
 
-// Shows while files are dragged over the view; it takes no input, so the drop lands on the
-// view itself.
-fn drop_overlay(cx: &App) -> impl IntoElement {
+// Over the composer while files are dragged over the view. It takes no input, so the drop lands
+// on the view itself.
+fn drop_hint(radius: Pixels, cx: &App) -> impl IntoElement {
     let colors = &cx.theme().colors;
     div()
         .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .p(px(12.))
+        .top(px(-1.))
+        .left(px(-1.))
+        .right(px(-1.))
+        .bottom(px(-1.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .rounded(radius)
+        .border_1()
+        .border_color(colors.accent.opacity(0.6))
+        .bg(colors.raised)
         .opacity(0.)
+        // GPUI only looks at `group_drag_over` on what has a hitbox, which this alone doesn't give.
+        .group("drop-hint")
         .group_drag_over::<ExternalPaths>(DROP_GROUP, |style| style.opacity(1.))
         .child(
+            Icon::new(IconName::Paperclip)
+                .icon_size(IconSize::Small)
+                .color(Color::Muted),
+        )
+        .child(Text::new("Drop to attach"))
+}
+
+// A line by the composer about something that's wrong.
+fn notice(color: Color, text: Text, cx: &App) -> Div {
+    let line = px(20.);
+    div()
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .px(px(4.))
+        .line_height(line)
+        .child(
             div()
-                .size_full()
-                .rounded(px(16.))
-                .border_2()
-                .border_color(colors.accent.opacity(0.5))
-                .bg(colors.bg.opacity(0.85))
+                .flex_none()
+                .h(line)
                 .flex()
                 .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded_full()
-                        .bg(colors.raised)
-                        .border_1()
-                        .border_color(colors.border)
-                        .child(
-                            Icon::new(IconName::Paperclip)
-                                .icon_size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(Text::new("Drop to attach").size(TextSize::Small)),
-                ),
+                .child(div().size(px(7.)).rounded_full().bg(color.hsla(cx))),
         )
+        .child(div().flex_1().min_w_0().child(text.color(Color::Soft)))
+}
+
+// A message and an answer to come, while a thread loads.
+fn skeleton(cx: &App) -> AnyElement {
+    let raised = cx.theme().colors.raised;
+    let bar = |width: f32| {
+        div()
+            .w(relative(width))
+            .h(px(12.))
+            .rounded(px(6.))
+            .bg(raised)
+    };
+    let lines = div()
+        .debug_selector(|| "timeline-loading".into())
+        .pt(px(20.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(bar(0.44).h(px(36.)).rounded(px(18.)).ml_auto().mb(px(10.)))
+        .children([0.92, 0.84, 0.56].map(bar));
+    div()
+        .flex_1()
+        .min_h_0()
+        .child(column(lines, cx))
+        .into_any_element()
 }
 
 // A mentioned file's text, label and icon.

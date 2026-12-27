@@ -17,7 +17,7 @@ use ui::{
 use crate::{
     ThreadView,
     blocks::Fold,
-    timeline::{MAX_LINES, NOTE, Timeline, counts},
+    timeline::{MAX_LINES, Timeline, counts},
     tools::Change,
 };
 
@@ -220,8 +220,7 @@ pub(crate) fn render(
     cx: &Context<ThreadView>,
 ) -> AnyElement {
     let colors = &cx.theme().colors;
-    let idle = colors.muted.opacity(0.85);
-    let hovered = colors.text.opacity(0.8);
+    let hovered = colors.text;
     let fold = Fold::Changes(turn);
     let id = SharedString::from(format!("changes-{turn}"));
     let label = match changes.files {
@@ -230,7 +229,7 @@ pub(crate) fn render(
     };
     let chevron = Icon::new(IconName::ChevronRight)
         .icon_size(IconSize::XSmall)
-        .text_color(idle)
+        .text_color(colors.muted)
         .group_hover(id.clone(), move |style| style.text_color(hovered))
         .transform(Transformation::rotate(radians(
             FRAC_PI_2 * timeline.openness(fold),
@@ -241,31 +240,34 @@ pub(crate) fn render(
             move || id.to_string()
         })
         .group(id)
-        .h(px(24.))
+        .h(px(34.))
+        .px(px(12.))
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(px(8.))
         .cursor_pointer()
-        .text_size(NOTE)
-        .text_color(idle)
+        .text_size(TextSize::Medium.px())
+        .text_color(Color::Soft.hsla(cx))
         .hover(move |style| style.text_color(hovered))
         .on_click(cx.listener(move |this, _, _, cx| this.toggle_changes(turn, cx)))
         .child(label)
         .child(counts(lines(changes.added, changes.removed), cx))
-        .child(chevron);
+        .child(div().ml_auto().child(chevron));
     let body = timeline.body(fold, || {
-        let list = div()
-            .ml(px(5.))
-            .pl(px(8.))
-            .border_l_1()
+        div()
+            .p(px(4.))
+            .border_t_1()
             .border_color(colors.border)
-            .child(files(turn, changes, timeline, cx));
-        // Not a margin, which the height a reveal measures leaves out.
-        div().pt(px(4.)).pb(px(4.)).child(list).into_any_element()
+            .child(files(turn, changes, timeline, cx))
+            .into_any_element()
     });
     div()
-        .pt(px(4.))
-        .child(div().flex().child(head))
+        .my(px(4.))
+        .rounded(px(10.))
+        .border_1()
+        .border_color(colors.border)
+        .overflow_hidden()
+        .child(head)
         .children(body)
         .into_any_element()
 }
@@ -442,8 +444,9 @@ fn file_body(
         });
     }
     div()
-        .pt(px(4.))
-        .pb(px(8.))
+        // Not a margin, which the height a reveal measures leaves out.
+        .pt(px(2.))
+        .pb(px(4.))
         .child(view.render(cx))
         .into_any_element()
 }

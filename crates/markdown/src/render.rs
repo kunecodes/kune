@@ -221,7 +221,7 @@ impl Renderer<'_> {
             Block::List { start, items } => self.list(*start, items, depth),
             Block::Quote(blocks) => div()
                 .border_l_2()
-                .border_color(self.colors.border)
+                .border_color(self.colors.muted.opacity(0.45))
                 .pl(px(12.))
                 .text_color(self.colors.muted)
                 .child(self.blocks(blocks, depth, BLOCK_GAP))
@@ -385,7 +385,7 @@ impl Renderer<'_> {
             color: style.link.then_some(link),
             font_weight: style.bold.then_some(FontWeight::SEMIBOLD),
             font_style: style.italic.then_some(FontStyle::Italic),
-            background_color: style.code.then_some(self.colors.raised),
+            background_color: (style.code && !style.link).then_some(self.colors.raised),
             underline: style.link.then_some(UnderlineStyle {
                 thickness: px(1.),
                 color: Some(link.opacity(0.4)),
@@ -434,32 +434,32 @@ impl Renderer<'_> {
             .collect();
         // Added for a diagram too, so selecting across one copies its source and the offsets stay.
         let code = self.selection.text(text, highlights, "\n");
-        let header = div()
+        let group = SharedString::from(format!("{}-code-{number}", self.id));
+        let corner = div()
+            .absolute()
+            .top(px(6.))
+            .right(px(6.))
+            .h(px(24.))
+            .pl(px(8.))
             .flex()
             .items_center()
-            .justify_between()
-            .h(px(28.))
-            .pl(px(12.))
-            .pr(px(4.))
-            .border_b_1()
-            .border_color(self.colors.border)
-            .child(
-                Text::new(lang.unwrap_or_default())
-                    .size(TextSize::XSmall)
-                    .color(Color::Muted),
-            )
+            .gap(px(6.))
+            .rounded(px(6.))
+            .bg(self.colors.surface)
+            .opacity(0.)
+            .group_hover(group.clone(), |style| style.opacity(1.))
+            .children(lang.map(|lang| Text::new(lang).size(TextSize::XSmall).color(Color::Muted)))
             .child(copy);
         let frame = div()
+            .group(group)
+            .relative()
             .flex()
             .flex_col()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(self.colors.border)
+            .rounded(px(10.))
             .bg(self.colors.surface)
-            .overflow_hidden()
-            .child(header);
+            .overflow_hidden();
         if let Some(diagram) = diagram {
-            return frame.child(diagram).into_any_element();
+            return frame.child(diagram).child(corner).into_any_element();
         }
         let scroll = self.markdown.code_scroll(number);
         let body = div()
@@ -468,8 +468,8 @@ impl Renderer<'_> {
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&scroll)
-            .px(px(12.))
-            .py(px(10.))
+            .px(px(14.))
+            .py(px(12.))
             .child(
                 div()
                     .flex_none()
@@ -482,6 +482,7 @@ impl Renderer<'_> {
         frame
             .child(body)
             .child(Scrollbar::horizontal(&scroll).size(ScrollbarSize::Small))
+            .child(corner)
             .into_any_element()
     }
 
@@ -568,10 +569,6 @@ impl Renderer<'_> {
         div()
             .flex()
             .flex_col()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(self.colors.border)
-            .overflow_hidden()
             .children(children)
             .into_any_element()
     }
@@ -587,18 +584,15 @@ impl Renderer<'_> {
         let border = self.colors.border;
         let cells: Vec<_> = (0..columns)
             .map(|ix| {
-                let cell = div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .when(ix > 0, |this| this.border_l_1().border_color(border));
+                let last = ix + 1 == columns;
+                let cell =
+                    (div().flex_1().min_w_0().py(px(7.))).when(!last, |this| this.pr(px(14.)));
                 let cell = match alignments.get(ix) {
                     Some(Alignment::Center) => cell.text_center(),
                     Some(Alignment::Right) => cell.text_right(),
                     _ => cell,
                 };
-                let separator = if ix + 1 == columns { "\n" } else { "\t" };
+                let separator = if last { "\n" } else { "\t" };
                 cell.children(cells.get(ix).map(|content| self.inline(content, separator)))
             })
             .collect();
@@ -606,8 +600,9 @@ impl Renderer<'_> {
             .flex()
             .when(!first, |this| this.border_t_1().border_color(border))
             .when(header, |this| {
-                this.bg(self.colors.surface)
-                    .font_weight(FontWeight::SEMIBOLD)
+                this.text_color(self.colors.muted)
+                    .text_size(self.style.text_size - px(1.))
+                    .font_weight(FontWeight::MEDIUM)
             })
             .children(cells)
     }

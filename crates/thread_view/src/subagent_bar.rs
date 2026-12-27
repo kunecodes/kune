@@ -22,37 +22,28 @@ pub(crate) fn subagent_bar(
     elapsed: bool,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
-    let colors = &cx.theme().colors;
     let waiting = status.is_some_and(|status| status.waiting);
     let status = match status {
-        Some(status) => Some(timeline::turn_status(status, elapsed, cx)),
+        Some(status) => Some(timeline::turn_status(status, elapsed, false, cx)),
         None => shown.map(|subagent| outcome(&subagent, elapsed, cx)),
     };
+    // The back button's text lines up with the timeline's.
+    let edge = if waiting { px(0.) } else { px(-8.) };
     div()
-        .flex()
-        .flex_col()
-        .p(composer::PADDING)
-        .rounded(composer::RADIUS_ROW)
-        .bg(colors.surface)
-        .border_1()
-        .border_color(colors.border)
         .debug_selector(|| "subagent-bar".into())
+        .h(px(34.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        // Equal sides keep the status in the middle, whatever is beside it.
+        .child(div().ml(edge).flex_1().flex().child(back(waiting, cx)))
+        .child(div().min_w_0().overflow_hidden().children(status))
         .child(
             div()
-                .h(composer::ROW)
+                .flex_1()
                 .flex()
-                .items_center()
-                .gap(px(12.))
-                // Equal sides keep the status in the middle, whatever is beside it.
-                .child(div().flex_1().flex().child(back(waiting, cx)))
-                .child(div().min_w_0().overflow_hidden().children(status))
-                .child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .justify_end()
-                        .children(shown.and_then(|subagent| switcher(subagent.call, all, cx))),
-                ),
+                .justify_end()
+                .children(shown.and_then(|subagent| switcher(subagent.call, all, cx))),
         )
         .into_any_element()
 }

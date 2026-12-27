@@ -582,6 +582,65 @@ async fn a_drafts_first_message_creates_the_thread(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn a_new_thread_lists_the_projects_newest_threads(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("Sure"), cx).await;
+    let project_id = setup.project.id;
+    let mut threads = Vec::new();
+    for _ in 0..4 {
+        let thread = cx
+            .update(|cx| {
+                Client::local(cx).create_thread(
+                    project_id,
+                    FakeHarness::id(),
+                    None,
+                    None,
+                    Default::default(),
+                    cx,
+                )
+            })
+            .await
+            .unwrap();
+        threads.push(thread.id);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(
+            Client::local(cx),
+            project_id,
+            FakeHarness::id(),
+            false,
+            window,
+            cx,
+        )
+    });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    let row = |ix: usize| -> &'static str { format!("recent-{}", threads[ix]).leak() };
+    let newest = wait_for_bounds(row(3), cx);
+    let oldest_shown = wait_for_bounds(row(1), cx);
+    assert!(newest.top() < oldest_shown.top());
+    assert!(cx.debug_bounds(row(0)).is_none(), "only the newest");
+
+    cx.simulate_click(newest.center(), Default::default());
+    cx.run_until_parked();
+    let host = cx.update(|_, cx| Client::local(cx).host_id());
+    assert_eq!(
+        *events.borrow(),
+        [ThreadViewEvent::OpenThread(client::ThreadRef {
+            host,
+            thread: threads[3],
+        })]
+    );
+    setup.host.shutdown().await;
+}
+
 #[gpui::test]
 async fn writing_starts_the_agent_the_message_then_goes_to(cx: &mut TestAppContext) {
     let harness = FakeHarness::with_reply("Sure");
@@ -993,9 +1052,8 @@ async fn a_pasted_key_becomes_a_mention(cx: &mut TestAppContext) {
 
     paste(cx, &text);
     // The test window has no next frame, which is when the name takes the focus.
-    let dialog = cx.debug_bounds("secret-paste").unwrap();
-    let name = dialog.origin + gpui::point(px(20.), px(10.));
-    cx.simulate_click(name, Default::default());
+    let name = cx.debug_bounds("secret-paste-name-0").unwrap();
+    cx.simulate_click(name.center(), Default::default());
     cx.simulate_keystrokes("secondary-a");
     cx.simulate_input("Billing key");
     cx.simulate_keystrokes("enter");

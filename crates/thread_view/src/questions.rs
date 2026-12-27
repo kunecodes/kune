@@ -9,7 +9,7 @@ use protocol::{Approval, ApprovalId, Question};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Checkbox, CheckboxSize, Color, IconName, InputSize,
-    ShelfCard, Text, TextInput, TextInputEvent,
+    ShelfCard, Text, TextInput, TextInputEvent, TextSize,
 };
 
 use crate::ThreadView;
@@ -134,13 +134,15 @@ impl QuestionForm {
                     .flex_1()
                     .min_w_0()
                     .flex()
-                    .flex_wrap()
-                    .gap_x(px(8.))
-                    .child(Text::new(option.label.clone()).color(Color::Soft))
-                    .children(
-                        (option.description.clone())
-                            .map(|description| Text::new(description).color(Color::Muted)),
-                    );
+                    .flex_col()
+                    .child(Text::new(option.label.clone()))
+                    .children((option.description.clone()).map(|description| {
+                        div().line_height(px(16.)).child(
+                            Text::new(description)
+                                .size(TextSize::Small)
+                                .color(Color::Muted),
+                        )
+                    }));
                 option_row(ix, picked, multi_select, busy, cx)
                     .when(!busy, |row| {
                         row.cursor_pointer()
@@ -169,7 +171,14 @@ impl QuestionForm {
                             .items_center()
                             .child(div().w_full().child(other)),
                     );
-                div().pt(px(4.)).mx(px(-8.)).children(options).child(row)
+                div()
+                    .pt(px(7.))
+                    .pb(px(3.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .children(options)
+                    .child(row)
             }
         };
         let answered = self.answered(cx);
@@ -240,9 +249,15 @@ fn option_row(ix: usize, picked: bool, multi_select: bool, busy: bool, cx: &App)
         .flex()
         .items_start()
         .gap(px(8.))
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(7.))
+        .px(px(10.))
+        .py(px(6.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(match picked {
+            true => colors.accent.opacity(0.55),
+            false => colors.border,
+        })
+        .when(picked, |row| row.bg(colors.surface))
         .when(!busy, |row| row.hover(move |style| style.bg(hover)))
         .child(div().pt(px(3.)).child(mark))
 }

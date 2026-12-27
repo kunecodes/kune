@@ -1,14 +1,29 @@
 use gpui::{
-    Div, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled, TextRun,
-    Window, div, px,
+    App, Div, InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, Styled,
+    TextRun, Window, div, px,
 };
 use protocol::ActionDetail;
+use theme::ActiveTheme;
 use ui::{Color, Icon, IconName, IconSize, Text, TextSize};
 
 const SIZE: TextSize = TextSize::Medium;
 
+// Sets what an approval is about apart from the question.
+pub(crate) fn panel(cx: &App) -> Div {
+    let colors = &cx.theme().colors;
+    div()
+        .mt(px(6.))
+        .mb(px(3.))
+        .px(px(10.))
+        .py(px(7.))
+        .rounded(px(7.))
+        .border_1()
+        .border_color(colors.border)
+        .bg(colors.surface)
+}
+
 // What an agent's own approval request lists below its reason.
-pub(crate) fn facts(details: &[ActionDetail], window: &Window) -> Option<Div> {
+pub(crate) fn facts(details: &[ActionDetail], window: &Window, cx: &App) -> Option<Div> {
     let labels = (details.iter())
         .map(|detail| text_width(detail.label.clone().into(), SIZE, window))
         .fold(px(0.), Pixels::max)
@@ -32,9 +47,8 @@ pub(crate) fn facts(details: &[ActionDetail], window: &Window) -> Option<Div> {
             .child(div().flex_1().min_w_0().child(value))
     });
     (!details.is_empty()).then(|| {
-        div()
+        panel(cx)
             .debug_selector(|| "approval-details".into())
-            .pt(px(4.))
             .flex()
             .flex_col()
             .children(rows)

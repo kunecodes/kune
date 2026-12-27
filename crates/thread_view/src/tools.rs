@@ -9,7 +9,7 @@ use protocol::{
 };
 use serde_json::Value;
 
-use crate::{attachments::ImageRef, mcp, output};
+use crate::{attachments::ImageRef, blocks::is_plumbing, mcp, output};
 
 // Characters of a subagent's preview; wider than a row shows.
 const PREVIEW: usize = 300;
@@ -819,6 +819,20 @@ pub(crate) fn own_wording(call: &ToolCall) -> Option<Wording> {
         .or_else(|| web_search(call))
 }
 
+/// What a running item does, in a few words, for the row under its turn.
+pub(crate) fn doing(item: &Item, root: Option<&str>) -> Option<String> {
+    match &item.kind {
+        ItemKind::Reasoning { .. } => Some("Thinking".to_owned()),
+        ItemKind::ToolCall(call) if !is_plumbing(call) => Some(match program(call) {
+            Some(program) if call.tool == ToolKind::Shell && purpose(call).is_none() => {
+                format!("Running {program}")
+            }
+            _ => step(call, item.status, root),
+        }),
+        _ => None,
+    }
+}
+
 // A call as its row words it, like "Reading main.rs".
 fn step(call: &ToolCall, status: ItemStatus, root: Option<&str>) -> String {
     if let Some(purpose) = purpose(call) {
@@ -1354,6 +1368,41 @@ mod tests {
             input,
             output: None,
         }
+    }
+
+    #[test]
+    fn the_status_says_what_a_running_item_does() {
+        let session = protocol::SessionId::generate();
+        let says = |kind| {
+            let item = Item::new(session, None, ItemStatus::InProgress, kind);
+            doing(&item, Some("/repo"))
+        };
+        let shell = |input| ItemKind::ToolCall(call(ToolKind::Shell, "Bash", input));
+        assert_eq!(
+            says(ItemKind::Reasoning { text: "Hm".into() }).as_deref(),
+            Some("Thinking")
+        );
+        assert_eq!(
+            says(shell(json!({ "command": "cargo test -p links --all" }))).as_deref(),
+            Some("Running cargo test")
+        );
+        assert_eq!(
+            says(shell(
+                json!({ "command": "cargo test", "description": "Run the tests" })
+            ))
+            .as_deref(),
+            Some("Run the tests")
+        );
+        assert_eq!(
+            says(ItemKind::ToolCall(call(
+                ToolKind::Read,
+                "Read",
+                json!({ "file_path": "/repo/src/main.rs" }),
+            )))
+            .as_deref(),
+            Some("Reading main.rs")
+        );
+        assert_eq!(says(ItemKind::AssistantMessage { text: "Hi".into() }), None);
     }
 
     #[test]

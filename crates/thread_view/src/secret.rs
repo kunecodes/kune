@@ -47,6 +47,8 @@ impl SecretForm {
             TextInput::new(window, cx)
                 .size(InputSize::Medium)
                 .masked(true)
+                .bordered(false)
+                .filled(false)
                 .placeholder(placeholder)
         });
         let name = cx.new(|cx| {
@@ -162,17 +164,36 @@ impl SecretForm {
                 .size(ButtonSize::Small)
                 .variant(variant)
         };
+        let typing = self.input.focus_handle(cx).is_focused(window);
+        let field = div()
+            .debug_selector(|| "secret-field".into())
+            .h(px(34.))
+            .pr(px(5.))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(if typing { colors.muted } else { colors.border })
+            .bg(colors.raised)
+            .child(div().flex_1().min_w_0().child(self.input.clone()))
+            .child(
+                button("secret-decline", "Decline", ButtonVariant::Ghost)
+                    .disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.answer(thread_id, id, ApprovalDecision::Deny, Vec::new(), cx)
+                    })),
+            )
+            .child(
+                button("secret-use", "Use", ButtonVariant::Accent)
+                    .disabled(busy || !ready)
+                    .on_click(cx.listener(|this, _, _, cx| this.submit_secret(cx))),
+            );
         ShelfCard::new(SECRET_ICON, approval.title)
             .when(count > 1, |card| card.note(format!("1 of {count}")))
             .children(from.map(|from| muted(format!("From {from}")).truncate(true)))
             .children(approval.detail.map(muted))
-            .child(
-                div()
-                    .debug_selector(|| "secret-field".into())
-                    .pt(px(6.))
-                    .pb(px(3.))
-                    .child(self.input.clone()),
-            )
+            .child(div().pt(px(6.)).pb(px(3.)).child(field))
             .children(replaces.map(muted))
             .last(
                 div()
@@ -181,18 +202,6 @@ impl SecretForm {
                     .gap(px(5.))
                     .child(keep)
                     .children(name),
-            )
-            .action(
-                button("secret-decline", "Decline", ButtonVariant::Ghost)
-                    .disabled(busy)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.answer(thread_id, id, ApprovalDecision::Deny, Vec::new(), cx)
-                    })),
-            )
-            .action(
-                button("secret-use", "Use", ButtonVariant::Accent)
-                    .disabled(busy || !ready)
-                    .on_click(cx.listener(|this, _, _, cx| this.submit_secret(cx))),
             )
     }
 }

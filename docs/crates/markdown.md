@@ -11,7 +11,7 @@ Agent messages as they stream: `pulldown-cmark` into a small block tree, re-pars
 - `src/parse.rs`: `parse` and the types (`Block`, `Inline`, `Span`, `Link`, `ImageLink`). `Builder` takes the events, `InlineBuilder` flattens nested styles into disjoint spans and finds bare URLs (`find_url`). `is_file` decides which images are blocks; `windows_path` gets back the backslashes CommonMark reads as escapes. `images` lists them for loading. `is_diagram` decides which code blocks are diagrams.
 - `src/highlight.rs`: `Token`, `SELECTORS` (syntax scopes to tokens), `find_syntax` (language aliases), `CodeHighlighter` (incremental), `highlight_code` (one-shot), `LineHighlighter` (line by line from a `LineState`, for [`file_view`](file_view.md)), `warm_up`.
 - `src/links.rs`: `titled` puts an icon by each link with a preview and a page's title in place of a bare address, moving spans and links along.
-- `src/render.rs`: `Renderer` draws each block. `render_markdown_in` draws into a selection around more than this message, which is what the timeline uses; `render_markdown` has its own selection and no `Embeds` (images, diagrams, previews: what the caller draws or looks up; `open`: what a link that isn't the web's does; `files`: a `CodeFiles`, which makes inline code a link where its `find` gives a path). `row_content` gives what an undrawn message copies. `token_style` colors tokens.
+- `src/render.rs`: `Renderer` draws each block. `render_markdown_in` draws into a selection around more than this message, which is what the timeline uses; `render_markdown` has its own selection and no `Embeds` (images, diagrams, previews: what the caller draws or looks up; `open`: what a link that isn't the web's does; `files`: a `CodeFiles`, which makes inline code a link where its `find` gives a path). `row_content` gives what an undrawn message copies. `token_style` colors tokens. [`file_view`](file_view.md)'s previews are drawn by it too, so a change to how a block looks shows in both.
 
 ## How it works
 
@@ -22,7 +22,7 @@ Agent messages as they stream: `pulldown-cmark` into a small block tree, re-pars
 - **Drawing:** `Renderer::inline` runs `titled`, then draws through `TextSelection::text_copying` ([`ui`](ui.md)), so a title copies as its address.
 - **Files:** `parse_document` reads a file at once, so a link's address (`[a]: b.md`) can be anywhere in it; `Markdown` would lose one in another piece. Front matter becomes a YAML code block, and comments are left out (`Builder::for_document`).
 - **Images:** the caller's `DrawImage` draws each by its number; until it does, the alt text shows.
-- **Diagrams:** the caller's `DrawDiagram` draws a mermaid block in the code block's frame; until it does, or if it can't, the code shows.
+- **Diagrams:** the caller's `DrawDiagram` draws a mermaid block in the code block's box; until it does, or if it can't, the code shows.
 
 ## Changing things
 

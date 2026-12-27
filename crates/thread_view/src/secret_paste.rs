@@ -6,7 +6,11 @@ use gpui::{
     ParentElement, SharedString, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
 use protocol::{ProjectId, Secret, secret_name};
-use ui::{Button, ButtonVariant, Color, Modal, Paste, Text, TextInput, TextInputEvent, TextSize};
+use theme::ActiveTheme;
+use ui::{
+    Button, ButtonVariant, Color, InputSize, MONOSPACE, Modal, Paste, Text, TextInput,
+    TextInputEvent, TextSize,
+};
 
 use crate::{
     ThreadView,
@@ -112,6 +116,7 @@ impl SecretPaste {
         let names: Vec<_> = (self.rows.iter())
             .map(|row| secret_name(row.name.read(cx).value()))
             .collect();
+        let border = cx.theme().colors.border;
         let rows = self.rows.iter().enumerate().map(|(ix, row)| {
             let name = names[ix].as_ref();
             let note = match name {
@@ -121,36 +126,54 @@ impl SecretPaste {
                 }
                 Some(name) => replaces_note(saved, name),
             };
+            let mut found = div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    Text::new(row.preview.clone())
+                        .size(TextSize::Small)
+                        .monospace(true)
+                        .color(Color::Muted)
+                        .truncate(true),
+                )
+                .children(note.map(|note| {
+                    Text::new(note)
+                        .size(TextSize::XSmall)
+                        .color(Color::Muted)
+                        .truncate(true)
+                }));
+            found.style().flex_grow = Some(1.3);
             div()
+                .min_h(px(40.))
+                .px(px(12.))
+                .py(px(4.))
                 .flex()
-                .flex_col()
-                .gap(px(4.))
-                .child(row.name.clone())
+                .items_center()
+                .gap(px(12.))
+                .when(ix > 0, |this| this.border_t_1().border_color(border))
+                .child(found)
                 .child(
                     div()
-                        .flex()
-                        .gap(px(8.))
-                        .child(
-                            Text::new(row.preview.clone())
-                                .size(TextSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .children(note.map(|note| {
-                            div().flex_1().min_w_0().flex().justify_end().child(
-                                Text::new(note)
-                                    .size(TextSize::Small)
-                                    .color(Color::Muted)
-                                    .truncate(true),
-                            )
-                        })),
+                        .debug_selector(move || format!("secret-paste-name-{ix}"))
+                        .flex_1()
+                        .min_w_0()
+                        .font_family(MONOSPACE)
+                        .child(row.name.clone()),
                 )
         });
+        let rows = div()
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(border)
+            .children(rows);
         div()
             .debug_selector(|| "secret-paste".into())
             .flex()
             .flex_col()
             .gap(px(12.))
-            .children(rows)
+            .child(rows)
             .children(
                 (self.error.clone())
                     .map(|error| Text::new(error).size(TextSize::Small).color(Color::Danger)),
@@ -168,6 +191,10 @@ impl Row {
     fn new(found: Found, window: &mut Window, cx: &mut Context<ThreadView>) -> Self {
         let name = cx.new(|cx| {
             TextInput::new(window, cx)
+                .size(InputSize::Small)
+                .bordered(false)
+                .filled(false)
+                .padding_x(px(0.))
                 .placeholder("Name")
                 .text(found.name)
         });

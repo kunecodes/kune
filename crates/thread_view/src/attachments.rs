@@ -4,61 +4,33 @@ use client::LinkedImage;
 use gpui::{
     AnyElement, App, Context, Div, ElementId, Image, ImageFormat, InteractiveElement, IntoElement,
     ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, div, img, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, white,
+    StyledImage, div, img, prelude::FluentBuilder, px, white,
 };
 use html_page::{PICTURE_WIDTH, Page, PagePicture};
 use markdown::ImageLink;
 use protocol::{Attachment, AttachmentKind, HostPath, Item, ItemId, MAX_ATTACHMENT};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, FileIcon, Icon, IconName, IconSize, MONOSPACE,
-    Spinner, Text, TextSize, Tooltip, TooltipExt, keep_press,
+    Button, ButtonSize, ButtonVariant, Color, FileIcon, Icon, IconName, IconSize, Spinner, Text,
+    TextSize, Tooltip, TooltipExt, keep_press,
 };
 
 use crate::{
-    ThreadView, ThreadViewEvent, secret_scan,
+    ThreadView, ThreadViewEvent,
     tools::{ShownImage, shown_page},
 };
 
-const CARD_WIDTH: Pixels = px(124.);
-const CARD_HEIGHT: Pixels = px(88.);
-const FOOTER: Pixels = px(26.);
-// Two rows of cards and half of a third, which says there's more to scroll to.
-const STRIP_MAX: Pixels = px(228.);
-const SNIPPET_TEXT: Pixels = px(6.5);
-const SNIPPET_LINE: Pixels = px(9.);
-// What fits on a card.
-const SNIPPET_LINES: usize = 6;
-const SNIPPET_COLUMNS: usize = 48;
-// How much of a file is looked at for its first lines.
-const SNIPPET_BYTES: usize = 4096;
-// A sent file comes from the host whole, so a big one isn't fetched for its first lines.
-const SNIPPET_FETCH_MAX: u64 = 256 * 1024;
+const CHIP: Pixels = px(30.);
+const CHIP_NAME: Pixels = px(180.);
+const TILE: Pixels = px(56.);
+// Three rows of chips and half of a fourth, which says there's more to scroll to.
+const STRIP_MAX: Pixels = px(123.);
 // An image the agent shows: at most this tall, and never a sliver.
 const SHOWN_HEIGHT: Pixels = px(360.);
 const SHOWN_MIN: Pixels = px(24.);
-const RADIUS: Pixels = px(10.);
-// Of a picture inside a 1px border: `overflow_hidden` clips to a rectangle, so it rounds itself.
-const PICTURE_RADIUS: Pixels = px(9.);
+const RADIUS: Pixels = px(12.);
 const GAP: Pixels = px(6.);
-const CARD_GAP: Pixels = px(8.);
-
-// What a card shows of a file.
-#[derive(Clone)]
-pub(crate) enum Preview {
-    Image(Arc<Image>),
-    // Its first lines.
-    Text(SharedString),
-}
-
-impl Preview {
-    pub fn image(&self) -> Option<&Arc<Image>> {
-        match self {
-            Preview::Image(image) => Some(image),
-            Preview::Text(_) => None,
-        }
-    }
-}
+const PAGE_GAP: Pixels = px(12.);
 
 // An attachment in the composer: read, then uploaded to the host, before it can be sent.
 #[derive(Clone)]
@@ -66,7 +38,7 @@ pub(crate) struct Pending {
     pub id: usize,
     pub name: SharedString,
     pub size: u64,
-    pub preview: Option<Preview>,
+    pub preview: Option<Arc<Image>>,
     // Once read, to upload again if its draft moves to another host.
     pub bytes: Option<Arc<Vec<u8>>>,
     pub state: PendingState,
@@ -83,13 +55,13 @@ impl Pending {
     pub fn kind(&self) -> AttachmentKind {
         match &self.state {
             PendingState::Ready(attachment) => attachment.kind,
-            _ if matches!(self.preview, Some(Preview::Image(_))) => AttachmentKind::Image,
+            _ if self.preview.is_some() => AttachmentKind::Image,
             _ => AttachmentKind::File,
         }
     }
 }
 
-// An image on the host, or an attached file with text to show.
+// An image on the host.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ImageRef {
     // In the attachments, where it never changes.
@@ -101,23 +73,16 @@ pub(crate) enum ImageRef {
 
 pub(crate) enum Thumbnail {
     Loading,
-    Ready(Preview),
+    Ready(Arc<Image>),
     // With its own size in pixels, which only the file itself says.
     Linked(LinkedImage),
     Failed,
 }
 
 impl Thumbnail {
-    pub fn preview(&self) -> Option<&Preview> {
-        match self {
-            Thumbnail::Ready(preview) => Some(preview),
-            _ => None,
-        }
-    }
-
     pub fn image(&self) -> Option<&Arc<Image>> {
         match self {
-            Thumbnail::Ready(preview) => preview.image(),
+            Thumbnail::Ready(image) => Some(image),
             Thumbnail::Linked(linked) => Some(&linked.image),
             Thumbnail::Loading | Thumbnail::Failed => None,
         }
@@ -171,8 +136,8 @@ pub(crate) fn format_size(bytes: u64) -> String {
     }
 }
 
-// A preview for a file the user picked: an image models take, by its name, or its first lines.
-pub(crate) fn preview(name: &str, bytes: &[u8]) -> Option<Preview> {
+// The picture of a file the user picked, if it's one models take, by its name.
+pub(crate) fn preview(name: &str, bytes: &[u8]) -> Option<Arc<Image>> {
     let ext = Path::new(name)
         .extension()
         .and_then(|ext| ext.to_str())
@@ -182,48 +147,9 @@ pub(crate) fn preview(name: &str, bytes: &[u8]) -> Option<Preview> {
         Some("jpg" | "jpeg") => ImageFormat::Jpeg,
         Some("gif") => ImageFormat::Gif,
         Some("webp") => ImageFormat::Webp,
-        _ => return snippet(bytes).map(Preview::Text),
+        _ => return None,
     };
-    let image = Image::from_bytes(format, bytes.to_vec());
-    Some(Preview::Image(Arc::new(image)))
-}
-
-// A file's first lines. `None` if it isn't text, or has a secret, which shouldn't be on screen.
-pub(crate) fn snippet(bytes: &[u8]) -> Option<SharedString> {
-    let head = &bytes[..bytes.len().min(SNIPPET_BYTES)];
-    if head.contains(&0) || head.starts_with(b"%PDF") {
-        return None;
-    }
-    let text = match str::from_utf8(head) {
-        Ok(text) => text,
-        // The cut went through a character.
-        Err(err) if err.error_len().is_none() && head.len() < bytes.len() => {
-            str::from_utf8(&head[..err.valid_up_to()]).ok()?
-        }
-        Err(_) => return None,
-    };
-    let text = text.trim_start_matches('\u{feff}');
-    if !secret_scan::scan(text).is_empty() {
-        return None;
-    }
-    let lines: Vec<String> = (text.lines())
-        .skip_while(|line| line.trim().is_empty())
-        .take(SNIPPET_LINES)
-        .map(|line| {
-            (line.replace('\t', "    ").chars())
-                .filter(|c| !c.is_control())
-                .take(SNIPPET_COLUMNS)
-                .collect()
-        })
-        .collect();
-    (!lines.is_empty()).then(|| lines.join("\n").into())
-}
-
-// Whether to fetch a file from the host to show its first lines.
-pub(crate) fn may_have_snippet(attachment: &Attachment) -> bool {
-    attachment.kind == AttachmentKind::File
-        && attachment.size <= SNIPPET_FETCH_MAX
-        && attachment.media_type != "application/pdf"
+    Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
 }
 
 // The composer's attachments, above the field.
@@ -236,7 +162,7 @@ pub(crate) fn composer_strip(pending: &[Pending], cx: &Context<ThreadView>) -> A
             div()
                 .flex()
                 .flex_wrap()
-                .gap(CARD_GAP)
+                .gap(GAP)
                 .children(pending.iter().map(|pending| composer_card(pending, cx))),
         )
         .into_any_element()
@@ -250,28 +176,24 @@ fn composer_card(pending: &Pending, cx: &Context<ThreadView>) -> AnyElement {
         _ => None,
     };
     let colors = &cx.theme().colors;
-    let is_image = pending.kind() == AttachmentKind::Image;
-    let preview = (pending.preview.as_ref())
-        .filter(|preview| failed.is_none() && (is_image || preview.image().is_none()));
+    let picture = (pending.preview.as_ref())
+        .filter(|_| failed.is_none() && pending.kind() == AttachmentKind::Image);
     let state = match &pending.state {
-        PendingState::Uploading => CardState::Busy,
-        PendingState::Ready(_) => CardState::Ready,
-        PendingState::Failed(_) => CardState::Failed,
+        PendingState::Uploading => ChipState::Busy,
+        PendingState::Ready(_) => ChipState::Ready,
+        PendingState::Failed(_) => ChipState::Failed,
     };
-    let viewable = preview.is_some_and(|preview| preview.image().is_some());
+    let viewable = picture.is_some();
     let remove = div()
         .id(ElementId::Name(format!("{group}-remove").into()))
-        .absolute()
-        .top(px(4.))
-        .right(px(4.))
+        .flex_none()
         .size(px(18.))
         .rounded_full()
         .flex()
         .items_center()
         .justify_center()
-        .bg(colors.bg.opacity(0.75))
-        .opacity(0.)
-        .group_hover(group.clone(), |style| style.opacity(1.))
+        .opacity(0.6)
+        .hover(|style| style.opacity(1.))
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
@@ -283,9 +205,15 @@ fn composer_card(pending: &Pending, cx: &Context<ThreadView>) -> AnyElement {
                 .icon_size(IconSize::XSmall)
                 .text_color(colors.text),
         );
-    file_card(&pending.name, preview, state, cx)
-        .id(ElementId::Name(group.clone()))
-        .group(group)
+    let told = match &pending.state {
+        PendingState::Failed(_) if too_large(pending.size) => Some("Too large"),
+        PendingState::Failed(_) => Some("Failed"),
+        _ => None,
+    };
+    file_chip(&pending.name, picture, state, cx)
+        .id(ElementId::Name(group))
+        .pr(px(5.))
+        .children(told.map(|told| div().flex_none().text_color(colors.danger).child(told)))
         .child(remove)
         .when(viewable, |this| {
             this.cursor_pointer()
@@ -307,8 +235,9 @@ pub(crate) fn message_attachments(
     div()
         .flex()
         .flex_wrap()
+        .items_end()
         .justify_end()
-        .gap(CARD_GAP)
+        .gap(GAP)
         .children(attachments.iter().map(|attachment| {
             let stored = ImageRef::Stored(attachment.path.clone());
             let thumbnail = thumbnails.get(&stored);
@@ -323,12 +252,7 @@ pub(crate) fn message_attachments(
                     };
                     image_tile(state, cx)
                 }
-                _ => {
-                    // Not the image of a file that's only named like one.
-                    let preview = (thumbnail.and_then(Thumbnail::preview))
-                        .filter(|preview| preview.image().is_none());
-                    file_card(&attachment.name, preview, CardState::Ready, cx).into_any_element()
-                }
+                _ => file_chip(&attachment.name, None, ChipState::Ready, cx).into_any_element(),
             };
             div()
                 .id(ElementId::Name(
@@ -417,7 +341,7 @@ pub(crate) fn shown_image(
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded(PICTURE_RADIUS)
+                .rounded(RADIUS)
                 .object_fit(ObjectFit::Contain)
                 // An SVG is mostly drawn for a white page, and has no background of its own.
                 .when(image.format() == ImageFormat::Svg, |this| this.bg(white()))
@@ -439,8 +363,6 @@ pub(crate) fn shown_image(
         .aspect_ratio(ratio)
         .rounded(RADIUS)
         .overflow_hidden()
-        .border_1()
-        .border_color(colors.border)
         .bg(colors.raised)
         .children(content)
         .when(!viewing, |this| this.with_tooltip(Tooltip::new(shown.name)))
@@ -456,9 +378,11 @@ pub(crate) fn shown_image(
         .py(px(4.))
         .child(tile)
         .children(shown.caption.map(|caption| {
-            div()
-                .max_w_full()
-                .child(Text::new(caption).size(TextSize::Small).color(Color::Muted))
+            div().max_w_full().child(
+                Text::new(caption)
+                    .size(TextSize::Medium)
+                    .color(Color::Muted),
+            )
         }))
         .into_any_element()
 }
@@ -469,7 +393,7 @@ pub(crate) fn page_cards(items: &[Item], cx: &Context<ThreadView>) -> AnyElement
         .py(px(4.))
         .flex()
         .flex_wrap()
-        .gap(CARD_GAP)
+        .gap(PAGE_GAP)
         .children((items.iter()).filter_map(|item| Some(page_card(item.id, shown_page(item)?, cx))))
         .into_any_element()
 }
@@ -500,28 +424,35 @@ fn page_card(id: ItemId, page: Page, cx: &Context<ThreadView>) -> AnyElement {
             .group_hover(group.clone(), |style| style.opacity(1.))
             .child(keep_press(button))
     });
-    let footer = div()
+    let title = div()
         .h(px(28.))
-        .px(px(9.))
+        .w(PICTURE_WIDTH)
+        .px(px(2.))
         .flex()
         .items_center()
         .gap(GAP)
-        .rounded_b(PICTURE_RADIUS)
-        .border_t_1()
-        .border_color(colors.border)
-        .bg(colors.raised)
         .child(
-            Icon::new(IconName::Globe)
-                .icon_size(IconSize::XSmall)
-                .text_color(if open { colors.text } else { colors.muted }),
-        )
-        .child(
-            div().flex_1().min_w_0().child(
+            div().min_w_0().child(
                 Text::new(page.title.clone())
                     .size(TextSize::Small)
                     .truncate(true),
             ),
-        );
+        )
+        .when(open, |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .child(Text::new("Open").size(TextSize::Small).color(Color::Faint)),
+            )
+        });
+    // Over the picture, which would cover a border of its own.
+    let frame = div()
+        .absolute()
+        .inset_0()
+        .rounded(RADIUS)
+        .border_1()
+        .border_color(if open { lit } else { colors.border })
+        .group_hover(group.clone(), move |style| style.border_color(lit));
     keep_press(div().id(ElementId::Name(group.clone())))
         .debug_selector({
             let id = group.clone();
@@ -532,13 +463,14 @@ fn page_card(id: ItemId, page: Page, cx: &Context<ThreadView>) -> AnyElement {
         .flex_none()
         .flex()
         .flex_col()
-        .rounded(RADIUS)
-        .border_1()
-        .border_color(if open { lit } else { colors.border })
         .cursor_pointer()
-        .hover(move |style| style.border_color(lit))
-        .child(PagePicture::new(page.clone(), PICTURE_RADIUS))
-        .child(footer.w(PICTURE_WIDTH))
+        .child(
+            div()
+                .relative()
+                .child(PagePicture::new(page.clone(), RADIUS))
+                .child(frame),
+        )
+        .child(title)
         .children(in_browser)
         .on_click(cx.listener(move |_, _, _, cx| match html_page::EMBEDS {
             true => cx.emit(ThreadViewEvent::OpenPage(page.clone())),
@@ -553,18 +485,12 @@ enum ImageState {
     Failed,
 }
 
-// A sent image: as big as a card, all picture.
 fn image_tile(state: ImageState, cx: &App) -> AnyElement {
-    let colors = &cx.theme().colors;
     let tile = div()
         .relative()
-        .w(CARD_WIDTH)
-        .h(CARD_HEIGHT)
-        .rounded(RADIUS)
-        .overflow_hidden()
-        .border_1()
-        .border_color(colors.border)
-        .bg(colors.raised)
+        .size(TILE)
+        .rounded(px(10.))
+        .bg(cx.theme().colors.raised)
         .flex()
         .items_center()
         .justify_center();
@@ -575,7 +501,7 @@ fn image_tile(state: ImageState, cx: &App) -> AnyElement {
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded(PICTURE_RADIUS)
+                .rounded(px(10.))
                 .object_fit(ObjectFit::Cover),
         ),
         ImageState::Loading => tile,
@@ -589,158 +515,56 @@ fn image_tile(state: ImageState, cx: &App) -> AnyElement {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum CardState {
+enum ChipState {
     Ready,
     Busy,
     Failed,
 }
 
-// What's in the file, or its icon, over its name.
-fn file_card(name: &str, preview: Option<&Preview>, state: CardState, cx: &App) -> Div {
+fn file_chip(name: &str, picture: Option<&Arc<Image>>, state: ChipState, cx: &App) -> Div {
     let colors = &cx.theme().colors;
-    let failed = state == CardState::Failed;
-    let busy = state == CardState::Busy;
-    let content = match preview {
-        Some(Preview::Image(image)) => Some(
-            img(image.clone())
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .rounded_t(PICTURE_RADIUS)
-                .object_fit(ObjectFit::Cover)
-                .into_any_element(),
-        ),
-        Some(Preview::Text(text)) => Some(snippet_text(text.clone(), cx).into_any_element()),
-        None if failed => Some(
-            Icon::new(IconName::DangerCircle)
-                .icon_size(IconSize::Large)
-                .color(Color::Danger)
-                .into_any_element(),
-        ),
-        None if busy => None,
-        None => Some(FileIcon::new(name).icon_size(px(22.)).into_any_element()),
+    let failed = state == ChipState::Failed;
+    let mark = match (state, picture) {
+        (ChipState::Busy, _) => Spinner::new().size(IconSize::Small).into_any_element(),
+        (ChipState::Failed, _) => Icon::new(IconName::DangerCircle)
+            .icon_size(IconSize::Small)
+            .color(Color::Danger)
+            .into_any_element(),
+        (_, Some(image)) => img(image.clone())
+            .size(CHIP)
+            .rounded_l(px(8.))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        (_, None) => FileIcon::new(name).icon_size(px(14.)).into_any_element(),
     };
-    // The icon is already above the name when there's nothing else to show.
-    let has_icon = matches!(preview, Some(Preview::Text(_)));
-    let footer = div()
+    let edge = match picture.is_some() && state == ChipState::Ready {
+        true => px(0.),
+        false => px(8.),
+    };
+    div()
         .flex_none()
-        .h(FOOTER)
-        .px(px(7.))
+        .h(CHIP)
+        .max_w_full()
+        .pl(edge)
+        .pr(px(10.))
         .flex()
         .items_center()
-        .gap(px(5.))
-        .rounded_b(PICTURE_RADIUS)
-        .border_t_1()
-        .border_color(colors.border)
-        .bg(colors.raised)
-        .when(has_icon, |this| {
-            this.child(FileIcon::new(name).icon_size(px(13.)))
+        .gap(px(7.))
+        .rounded(px(8.))
+        .bg(match failed {
+            true => colors.danger.opacity(0.1),
+            false => colors.raised,
         })
+        .text_size(TextSize::Small.px())
+        .child(div().flex_none().child(mark))
         .child(
             div()
-                .flex_1()
                 .min_w_0()
+                .max_w(CHIP_NAME)
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis_middle()
-                .text_size(TextSize::XSmall.px())
                 .text_color(colors.text)
                 .child(SharedString::from(name.to_owned())),
-        );
-    div()
-        .relative()
-        .flex_none()
-        .w(CARD_WIDTH)
-        .h(CARD_HEIGHT)
-        .flex()
-        .flex_col()
-        .rounded(RADIUS)
-        .border_1()
-        .border_color(if failed {
-            colors.danger.opacity(0.5)
-        } else {
-            colors.border
-        })
-        .bg(colors.bg)
-        .child(
-            div()
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .overflow_hidden()
-                .flex()
-                .items_center()
-                .justify_center()
-                .children(content)
-                .when(busy, |this| {
-                    this.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .size_full()
-                            .rounded_t(PICTURE_RADIUS)
-                            .bg(colors.bg.opacity(0.5))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Spinner::new().size(IconSize::Small)),
-                    )
-                }),
         )
-        .child(footer)
-}
-
-fn snippet_text(text: SharedString, cx: &App) -> Div {
-    let colors = &cx.theme().colors;
-    div()
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .child(
-            div()
-                .mx(px(8.))
-                .mt(px(7.))
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .font_family(MONOSPACE)
-                .text_size(SNIPPET_TEXT)
-                .line_height(SNIPPET_LINE)
-                .text_color(colors.muted)
-                .child(text),
-        )
-        .child(
-            div()
-                .absolute()
-                .bottom_0()
-                .left_0()
-                .w_full()
-                .h(px(30.))
-                .bg(linear_gradient(
-                    180.,
-                    linear_color_stop(colors.bg.opacity(0.), 0.),
-                    linear_color_stop(colors.bg, 1.),
-                )),
-        )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_snippet_is_text_without_secrets() {
-        assert_eq!(
-            snippet(b"\nfn a() {\r\n\tb();\n}").as_deref(),
-            Some("fn a() {\n    b();\n}")
-        );
-        assert!(snippet(b"\x00\x01").is_none());
-        // Cut in the middle of a character.
-        let long = format!("a{}", "\u{e9}".repeat(SNIPPET_BYTES));
-        assert!(snippet(long.as_bytes()).is_some());
-        let key = ["sk_", "live_", "51Hx9fKq2mNp8RtVw3Yz"].concat();
-        assert!(snippet(format!("KEY={key}").as_bytes()).is_none());
-    }
 }

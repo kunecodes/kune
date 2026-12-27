@@ -27,7 +27,7 @@ const KEPT: usize = 40;
 const KEPT_FILES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
 /// The top of a page as it first looks, in the app's current theme. It's made the first time
-/// it's drawn. The corners it rounds are the top ones.
+/// it's drawn.
 #[derive(IntoElement)]
 pub struct PagePicture {
     page: Page,
@@ -77,7 +77,7 @@ impl RenderOnce for PagePicture {
             .flex()
             .items_center()
             .justify_center()
-            .rounded_t(self.radius)
+            .rounded(self.radius)
             .bg(colors.surface);
         let key = (self.page.key.clone(), dark);
         let picture = (cx.try_global::<Pictures>()).map(|pictures| pictures.all.get(&key));
@@ -85,7 +85,7 @@ impl RenderOnce for PagePicture {
             Some(Some(Picture::Made(image))) => frame.child(
                 img(image.clone())
                     .size_full()
-                    .rounded_t(self.radius)
+                    .rounded(self.radius)
                     .object_fit(gpui::ObjectFit::Cover),
             ),
             Some(Some(Picture::Making)) => frame,
