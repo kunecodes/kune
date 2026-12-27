@@ -14,7 +14,8 @@ use protocol::{
     relay::{DenyReason, PairingCode},
 };
 use remote::{
-    Admission, Connection, Gatekeeper, Link, LinkConfig, LinkState, LinkStatus, Peer, TokenSource,
+    Admission, Connection, Gatekeeper, Link, LinkConfig, LinkState, LinkStatus, Peer, TokenError,
+    TokenSource,
 };
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
@@ -49,10 +50,10 @@ impl Device {
     }
 }
 
-pub struct Tokens(pub Mutex<Option<String>>);
+pub struct Tokens(pub Mutex<Result<String, TokenError>>);
 
 impl TokenSource for Tokens {
-    fn token(&self) -> BoxFuture<'static, Option<String>> {
+    fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
         let token = self.0.lock().unwrap().clone();
         async move { token }.boxed()
     }
@@ -147,7 +148,7 @@ pub fn start_with(
     token: String,
     gatekeeper: Option<Arc<dyn Gatekeeper>>,
 ) -> Started {
-    let tokens = Arc::new(Tokens(Mutex::new(Some(token))));
+    let tokens = Arc::new(Tokens(Mutex::new(Ok(token))));
     let link = Link::start(LinkConfig {
         url: url.into(),
         account,

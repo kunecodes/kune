@@ -48,8 +48,16 @@ pub struct Connection {
 }
 
 pub trait TokenSource: Send + Sync + 'static {
-    // A current access token; `None` when signed out.
-    fn token(&self) -> BoxFuture<'static, Option<String>>;
+    // A current access token.
+    fn token(&self) -> BoxFuture<'static, Result<String, TokenError>>;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TokenError {
+    // Until `reconnect_now`.
+    SignedOut,
+    // Signed in, but the server can't be reached or won't answer now.
+    Unavailable,
 }
 
 pub struct LinkConfig {
@@ -188,17 +196,19 @@ impl Link {
     // A channel to `peer`'s host. `host_key` is the key we trust for it (pinned, or the
     // directory's the first time); a directory saying otherwise fails with `IdentityChanged`.
     // With `pairing`, an unknown controller asks to pair and gets the code to show; without,
-    // it fails with `PairingRequired`. Works on any executor.
+    // it fails with `PairingRequired`. Works on any executor. Dropping it closes the channel,
+    // which also withdraws a pairing request.
     pub fn dial(
         &self,
         peer: DeviceId,
         host_key: PublicKey,
         pairing: Option<oneshot::Sender<PairingCode>>,
     ) -> impl Future<Output = Result<Connection, DialError>> + Send + use<> {
-        let (tx, rx) = oneshot::channel();
+        let (mut tx, rx) = oneshot::channel();
         let shared = self.shared.clone();
         self.runtime.spawn(async move {
-            let _ = tx.send(dial(shared, peer, host_key, pairing).await);
+            let result = dial(shared, peer, host_key, pairing, tx.closed()).await;
+            let _ = tx.send(result);
         });
         async move { rx.await.unwrap_or(Err(DialError::RelayUnavailable)) }
     }
@@ -231,6 +241,7 @@ async fn dial(
     peer: DeviceId,
     host_key: PublicKey,
     pairing: Option<oneshot::Sender<PairingCode>>,
+    cancelled: impl Future<Output = ()>,
 ) -> Result<Connection, DialError> {
     let mut state = shared.state.subscribe();
     let ready = timeout(
@@ -257,7 +268,7 @@ async fn dial(
         frames,
         out: shared.out.clone(),
     };
-    channel::dial(wire, shared.local.clone(), host_key, pairing).await
+    channel::dial(wire, shared.local.clone(), host_key, pairing, cancelled).await
 }
 
 enum Outcome {
@@ -279,8 +290,9 @@ async fn run(
     loop {
         shared.set_status(LinkStatus::Connecting { attempt });
         let outcome = match tokens.token().await {
-            None => Outcome::Stop(LinkStatus::SignedOut),
-            Some(token) => match socket::connect(&url, &token).await {
+            Err(TokenError::SignedOut) => Outcome::Stop(LinkStatus::SignedOut),
+            Err(TokenError::Unavailable) => Outcome::Retry(backoff(attempt)),
+            Ok(token) => match socket::connect(&url, &token).await {
                 Err(ConnectError::Unauthorized) => {
                     auth_failures += 1;
                     if auth_failures >= 2 {

@@ -392,7 +392,7 @@ impl Account {
                         Ok(access)
                     }
                     Err(error) => {
-                        if error.is_rejected() || matches!(error, AccountError::SignedOut) {
+                        if error.ends_session() {
                             let path = this.profile_path.clone();
                             this.reset(cx);
                             cx.background_spawn(async move { forget(&path) }).detach();

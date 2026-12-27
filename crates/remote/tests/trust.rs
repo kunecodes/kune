@@ -5,7 +5,7 @@ use std::{sync::Arc, time::Duration};
 use common::{Device, fake_relay::FakeRelay, online, ready, recv, start, start_with, wait_for};
 use protocol::{
     ClientMessage, Command, ErrorCode, HarnessId, HostMessage, RequestId, Timestamp,
-    relay::{DenyReason, PairingCode},
+    relay::{self, DenyReason, PairingCode},
 };
 use remote::{Connection, DialError, PairingRequest, Peer, Trust, TrustGate, TrustedController};
 use tokio::sync::{mpsc, oneshot};
@@ -207,6 +207,37 @@ async fn an_unanswered_request_expires() {
     // Answering too late does nothing.
     kept.approve();
     assert!(setup.trust.state().controllers.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancelling_or_leaving_withdraws_the_request() {
+    let mut setup = setup(|gate| gate).await;
+    for leaving in [false, true] {
+        let (code_tx, code_rx) = oneshot::channel();
+        let dial = setup
+            .controller
+            .link
+            .dial(setup.pc.id, setup.pc.key, Some(code_tx));
+        let dialing = tokio::spawn(dial);
+        let mut request = tokio::time::timeout(common::WAIT, setup.requests.recv())
+            .await
+            .expect("no pairing request")
+            .unwrap();
+        code_rx.await.unwrap();
+        if leaving {
+            setup
+                .relay
+                .close(setup.account, setup.laptop.id, relay::close::SUPERSEDED);
+        } else {
+            dialing.abort();
+        }
+        tokio::time::timeout(Duration::from_secs(5), request.expired())
+            .await
+            .expect("the request should be withdrawn");
+        request.approve();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(setup.trust.state().controllers.is_empty());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

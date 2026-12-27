@@ -25,6 +25,7 @@ use crate::{
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 // The controller waits this long for the user on the host to approve.
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(150);
+const ABORT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) struct Frame {
     pub kind: FrameKind,
@@ -155,14 +156,15 @@ fn pairing_nonce() -> Result<PairingNonce, ChannelError> {
 }
 
 // The controller's side: handshake, gate, and if asked, pairing. On success the channel
-// carries `ClientMessage`s out and `HostMessage`s in.
+// carries `ClientMessage`s out and `HostMessage`s in. `cancelled` ends it early.
 pub(crate) async fn dial(
     mut wire: Wire,
     local: Arc<Local>,
     host_key: PublicKey,
     pairing: Option<oneshot::Sender<PairingCode>>,
+    cancelled: impl Future<Output = ()>,
 ) -> Result<crate::Connection, DialError> {
-    let result = async {
+    let connecting = async {
         let prologue = prologue(local.account, local.device_id, wire.peer, wire.channel);
         let mut handshake = builder(&local, &prologue)?
             .remote_public_key(host_key.as_bytes())?
@@ -226,13 +228,19 @@ pub(crate) async fn dial(
             _ => return Err(ChannelError::Unexpected("expected a gate reply")),
         }
         Ok(noise)
-    }
-    .await;
+    };
+    let result: Result<Noise, ChannelError> = tokio::select! {
+        biased;
+        () = cancelled => Err(ChannelError::Closed),
+        result = connecting => result,
+    };
 
     let noise = match result {
         Ok(noise) => noise,
         Err(error) => {
-            wire.abort();
+            // Waits for room: without it, the host keeps asking its user to approve.
+            let abort = wire.send(FrameKind::Abort, Vec::new());
+            let _ = timeout(ABORT_TIMEOUT, abort).await;
             return Err(error.into());
         }
     };
@@ -348,7 +356,17 @@ pub(crate) async fn accept(
                     ));
                 }
                 let code = PairingCode::new(&hash, &controller_nonce, &nonce);
-                match gatekeeper.pair(&peer, code).await {
+                // The controller waits too, so all that can come is the channel closing: it
+                // cancelled or went away. That goes first, and drops the user's answer.
+                let answer = tokio::select! {
+                    biased;
+                    frame = wire.recv() => {
+                        frame?;
+                        return Err(ChannelError::Unexpected("expected to wait for the user"));
+                    }
+                    answer = gatekeeper.pair(&peer, code) => answer,
+                };
+                match answer {
                     Ok(()) => noise.send(&wire, &GateReply::Paired).await?,
                     Err(reason) => {
                         noise.send(&wire, &GateReply::Denied { reason }).await?;
@@ -525,6 +543,7 @@ mod tests {
             Arc::new(controller),
             host_key,
             Some(code_tx),
+            std::future::pending(),
         )
         .await
         .err()

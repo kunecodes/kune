@@ -7,7 +7,7 @@ use common::{
     Device, Gate, Relay, fake_relay::FakeRelay, online, ready, recv, scenarios, start, wait_for,
 };
 use protocol::relay::close;
-use remote::{Admission, LinkStatus};
+use remote::{Admission, LinkStatus, TokenError};
 use uuid::Uuid;
 
 struct Fake {
@@ -146,7 +146,7 @@ async fn a_session_that_ended_signs_the_link_out() {
     wait_for(&host.link, |state| state.status == LinkStatus::SignedOut).await;
 
     let (_, fresh) = fake.add_device("a", &pc).await;
-    *host.tokens.0.lock().unwrap() = Some(fresh);
+    *host.tokens.0.lock().unwrap() = Ok(fresh);
     host.link.reconnect_now();
     ready(&host.link).await;
 }
@@ -157,9 +157,28 @@ async fn signed_out_without_a_token() {
     let pc = Device::new();
     let (account, token) = fake.add_device("a", &pc).await;
     let host = start(&fake.url(), account, &pc, token, None);
-    *host.tokens.0.lock().unwrap() = None;
+    *host.tokens.0.lock().unwrap() = Err(TokenError::SignedOut);
     host.link.reconnect_now();
     wait_for(&host.link, |state| state.status == LinkStatus::SignedOut).await;
+}
+
+// The account's server doesn't answer, or says it's busy.
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_token_for_now_the_link_keeps_trying() {
+    let fake = Fake::start().await;
+    let pc = Device::new();
+    let (account, token) = fake.add_device("a", &pc).await;
+    let host = start(&fake.url(), account, &pc, token.clone(), None);
+    ready(&host.link).await;
+    *host.tokens.0.lock().unwrap() = Err(TokenError::Unavailable);
+    fake.relay.close(account, pc.id, 1011);
+    wait_for(
+        &host.link,
+        |state| matches!(state.status, LinkStatus::Connecting { attempt } if attempt >= 2),
+    )
+    .await;
+    *host.tokens.0.lock().unwrap() = Ok(token);
+    ready(&host.link).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

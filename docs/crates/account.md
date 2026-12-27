@@ -11,7 +11,7 @@ The optional Kune account on this device: browser sign-in to the [server](../ser
 | `src/callback.rs` | `Callback`: the loopback listener the browser comes back to, and its page `callback.html` |
 | `src/pkce.rs` | `Pkce` |
 | `src/store.rs` | The refresh token (keychain, or a file on macOS), and `Profile` in `account.json` |
-| `src/error.rs` | `AccountError`; `is_rejected` means the server said no, not that it was unreachable |
+| `src/error.rs` | `AccountError`; `ends_session`: the server said the session is over; `is_temporary`: trying again may work |
 
 `Account` is read through `state`, `profile`, `avatar` and `deleting`. `devices` uses `access_token`, `update_device` and `remove_device`; the rail's account menu dispatches the actions; settings' Account page calls `sign_in`, `sign_out` and `delete`.
 
@@ -24,10 +24,10 @@ The optional Kune account on this device: browser sign-in to the [server](../ser
 ## Gotchas
 
 - The refresh token is in the OS keychain, on macOS in `paths::refresh_token_file()` ([why](identity.md#gotchas)); `load_or_move` takes over one an older version left in the keychain. The access token is only in memory. `account.json` is the "signed in" marker: without it launch doesn't look for a token. A profile from another server is ignored.
-- Refresh tokens rotate, and reusing one ends the session, so always go through `access_token()`, which shares one refresh.
-- A rejected refresh signs out; a network error keeps the session, so it works offline.
+- Refresh tokens rotate, and reusing one ends the session, except shortly after, when the reply got lost. So always go through `access_token()`, which shares one refresh.
+- Only `invalid_grant` from a refresh signs out. Every other failure keeps the session: being offline, too many requests, a Wi-Fi sign-in page answering instead.
 - A generation counter drops refreshes and sign-ins started before a sign-in or sign-out.
 - `SignIn` and `SignOut` are deliberately not keymap commands.
 - Server: `KUNE_SERVER_URL`, else `localhost:8787` in debug and `https://api.kune.codes` in release.
 
-`cargo test -p account` covers the callback, PKCE and store. The `Account` entity itself has no tests.
+`cargo test -p account` covers the callback, PKCE, store and which errors sign out. The `Account` entity itself has no tests.

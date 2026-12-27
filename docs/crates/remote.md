@@ -8,7 +8,7 @@ Split with [`devices`](devices.md): this crate owns the socket, the channels, th
 
 | File | Holds |
 | --- | --- |
-| `src/link.rs` | `Link`, the handle; `LinkConfig`, `LinkState`, `LinkStatus`, `TokenSource`, `Connection`. `run` reconnects, `session` is one socket's loop, `handle_control` takes the relay's messages, `route` the devices' frames |
+| `src/link.rs` | `Link`, the handle; `LinkConfig`, `LinkState`, `LinkStatus`, `TokenSource` and its `TokenError`, `Connection`. `run` reconnects, `session` is one socket's loop, `handle_control` takes the relay's messages, `route` the devices' frames |
 | `src/socket.rs` | `connect`: the WebSocket upgrade |
 | `src/mux.rs` | `Mux`: the open channels, where a frame goes, the caps on incoming ones |
 | `src/channel.rs` | One channel: `dial` (controller), `accept` (host), `Noise`, and `pump`, which carries messages once it's open |
@@ -36,9 +36,11 @@ Split with [`devices`](devices.md): this crate owns the socket, the channels, th
 3. Both derive the `PairingCode` from the handshake and the two nonces. The controller's goes out through the `pairing` sender. `TrustGate::pair` puts a `PairingRequest` on the receiver that `TrustGate::new` returned, for the host's UI, which shows its code.
 4. The user compares the codes and approves. `PairingRequest::approve` stores the controller with `Trust::trust`, the host answers `Paired`, and the channel opens. The controller's side pins the host itself (`devices` calls `Trust::pin`).
 
+Dropping the future `Link::dial` returned aborts the channel. While `accept` waits for the user it watches the channel too, so a controller that cancels or goes offline withdraws its request, and an answer that comes later does nothing.
+
 **When connections end**
 
-- `SignedOut`, `Removed` and `Incompatible` wait for `reconnect_now`; the rest reconnects with jittered backoff. A first rejected token is retried at once with a fresh one; only a second in a row means `SignedOut`.
+- `SignedOut`, `Removed` and `Incompatible` wait for `reconnect_now`; the rest reconnects with jittered backoff. A first rejected token is retried at once with a fresh one; only a second in a row means `SignedOut`. No token for now (`TokenError::Unavailable`) is retried like a lost connection; `TokenError::SignedOut` stops.
 - `close::SUPERSEDED` (another socket took over) waits a minute, so two instances of one device don't fight.
 - Every `Presence` closes the channels with that device: its socket changed.
 - `Link::close_incoming` and `close_outgoing` cut off a device that was just revoked or forgotten.

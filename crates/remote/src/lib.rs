@@ -8,5 +8,5 @@ mod trust;
 
 pub use error::DialError;
 pub use gate::{Admission, Gatekeeper, PairingRequest, Peer, TrustGate};
-pub use link::{Connection, Link, LinkConfig, LinkState, LinkStatus, TokenSource};
+pub use link::{Connection, Link, LinkConfig, LinkState, LinkStatus, TokenError, TokenSource};
 pub use trust::{KnownHost, Trust, TrustError, TrustState, TrustedController};

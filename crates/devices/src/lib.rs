@@ -23,7 +23,7 @@ use protocol::{
 };
 use remote::{
     Connection, DialError, KnownHost, Link, LinkConfig, LinkState, LinkStatus, PairingRequest,
-    Trust, TrustError, TrustGate, TrustState,
+    TokenError, Trust, TrustError, TrustGate, TrustState,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -445,7 +445,11 @@ impl Devices {
             while let Some(reply) = tokens_rx.next().await {
                 let token =
                     cx.update(|cx| Account::global(cx).update(cx, |a, cx| a.access_token(cx)));
-                let _ = reply.send(token.await.ok());
+                let token = token.await.map_err(|error| match error.is_temporary() {
+                    true => TokenError::Unavailable,
+                    false => TokenError::SignedOut,
+                });
+                let _ = reply.send(token);
             }
         });
         let mut state = link.state();
@@ -601,17 +605,17 @@ fn log_failure(
 }
 
 // The link asks for a token from its own thread; the account lives on GPUI's.
-struct AccountTokens(fmpsc::UnboundedSender<oneshot::Sender<Option<String>>>);
+struct AccountTokens(fmpsc::UnboundedSender<oneshot::Sender<Result<String, TokenError>>>);
 
 impl remote::TokenSource for AccountTokens {
-    fn token(&self) -> BoxFuture<'static, Option<String>> {
+    fn token(&self) -> BoxFuture<'static, Result<String, TokenError>> {
         let (reply, answer) = oneshot::channel();
         let sent = self.0.unbounded_send(reply).is_ok();
         async move {
             if !sent {
-                return None;
+                return Err(TokenError::SignedOut);
             }
-            answer.await.ok().flatten()
+            answer.await.unwrap_or(Err(TokenError::SignedOut))
         }
         .boxed()
     }

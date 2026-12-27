@@ -4,8 +4,13 @@ use thiserror::Error;
 pub enum AccountError {
     #[error("Couldn't reach {server}: {reason}")]
     Network { server: String, reason: String },
-    #[error("{0}")]
-    Rejected(String),
+    // The server answered no. `code` is its `error`, when it's the server that answered and not
+    // something in between.
+    #[error("{message}")]
+    Rejected {
+        code: Option<String>,
+        message: String,
+    },
     #[error("Unexpected answer from the server: {0}")]
     Protocol(String),
     #[error("Couldn't use the system keychain: {0}")]
@@ -23,7 +28,22 @@ pub enum AccountError {
 }
 
 impl AccountError {
-    pub fn is_rejected(&self) -> bool {
-        matches!(self, Self::Rejected(_))
+    // A refresh that failed with this means the session is over. Any other refusal, such as too
+    // many requests, says nothing about it.
+    pub fn ends_session(&self) -> bool {
+        match self {
+            Self::Rejected { code, .. } => code.as_deref() == Some("invalid_grant"),
+            Self::SignedOut => true,
+            _ => false,
+        }
+    }
+
+    // Trying again later may work, without the user doing anything.
+    pub fn is_temporary(&self) -> bool {
+        match self {
+            Self::Network { .. } | Self::Protocol(_) => true,
+            Self::Rejected { .. } => !self.ends_session(),
+            _ => false,
+        }
     }
 }

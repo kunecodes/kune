@@ -203,12 +203,22 @@ impl Api {
             .map_err(|error| network(error.to_string()))?;
         match status {
             200..=299 => Ok(text),
-            400..=499 => Err(match serde_json::from_str::<ErrorBody>(&text) {
-                Ok(body) => AccountError::Rejected(body.error_description.unwrap_or(body.error)),
-                Err(_) => AccountError::Rejected(format!("HTTP {status}")),
-            }),
+            400..=499 => Err(rejected(status, &text)),
             _ => Err(network(format!("HTTP {status}"))),
         }
+    }
+}
+
+fn rejected(status: u16, text: &str) -> AccountError {
+    match serde_json::from_str::<ErrorBody>(text) {
+        Ok(body) => AccountError::Rejected {
+            message: body.error_description.unwrap_or_else(|| body.error.clone()),
+            code: Some(body.error),
+        },
+        Err(_) => AccountError::Rejected {
+            code: None,
+            message: format!("HTTP {status}"),
+        },
     }
 }
 
@@ -227,4 +237,34 @@ fn encode_component(value: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_ended_session_signs_out() {
+        let ended = rejected(
+            401,
+            r#"{"error":"invalid_grant","error_description":"The session has ended."}"#,
+        );
+        assert_eq!(ended.to_string(), "The session has ended.");
+        assert!(ended.ends_session() && !ended.is_temporary());
+        assert!(AccountError::SignedOut.ends_session());
+
+        for other in [
+            rejected(429, r#"{"error":"rate_limited"}"#),
+            rejected(400, r#"{"error":"invalid_request"}"#),
+            rejected(401, "<html>Sign in to this Wi-Fi</html>"),
+            rejected(429, ""),
+            AccountError::Protocol("not JSON".into()),
+            AccountError::Network {
+                server: "server".into(),
+                reason: "HTTP 503".into(),
+            },
+        ] {
+            assert!(!other.ends_session() && other.is_temporary(), "{other:?}");
+        }
+    }
 }
