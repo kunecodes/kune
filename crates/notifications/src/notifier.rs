@@ -78,7 +78,7 @@ impl Notifier {
         if let Some(devices) = Devices::try_global(cx) {
             subscriptions.push(cx.observe(&devices, |this, devices, cx| {
                 let requests = (devices.read(cx).requests())
-                    .map(|(device, _)| (device.id, device.name.clone()))
+                    .map(|request| (request.device.id, request.device.name.clone()))
                     .collect();
                 this.sync_pairing(requests, cx);
             }));

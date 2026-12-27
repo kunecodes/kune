@@ -1,9 +1,11 @@
+mod requests;
 mod transport;
 
 use std::{
     collections::HashMap,
     pin::pin,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 use account::Account;
@@ -27,6 +29,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 use x25519_dalek::StaticSecret;
 
+use requests::Requests;
+pub use requests::{IncomingRequest, RequestId};
 pub use transport::RelayTransport;
 
 pub(crate) type LinkSlot = Arc<Mutex<Option<Arc<Link>>>>;
@@ -71,8 +75,7 @@ pub struct Devices {
     slot: LinkSlot,
     link: Option<Running>,
     closed: bool,
-    requests: Vec<Request>,
-    next_request: u64,
+    requests: Requests,
     pairing: HashMap<DeviceId, Pairing>,
     pairing_tasks: HashMap<DeviceId, Vec<Task<()>>>,
     added: HashMap<DeviceId, PublicKey>,
@@ -80,15 +83,6 @@ pub struct Devices {
     hint_sent: Option<bool>,
     _subscriptions: Vec<Subscription>,
     _trust_task: Task<()>,
-}
-
-// A `PairingRequest` waits in its own task, so it's dropped (and leaves this list) when the
-// device stops waiting.
-struct Request {
-    id: u64,
-    device: DirectoryDevice,
-    code: PairingCode,
-    answer: oneshot::Sender<bool>,
 }
 
 struct Running {
@@ -157,8 +151,7 @@ impl Devices {
             slot: LinkSlot::default(),
             link: None,
             closed: false,
-            requests: Vec::new(),
-            next_request: 0,
+            requests: Requests::default(),
             pairing: HashMap::new(),
             pairing_tasks: HashMap::new(),
             added: HashMap::new(),
@@ -204,10 +197,8 @@ impl Devices {
     }
 
     // Devices waiting for the user to approve them, oldest first.
-    pub fn requests(&self) -> impl Iterator<Item = (&DirectoryDevice, PairingCode)> {
-        self.requests
-            .iter()
-            .map(|request| (&request.device, request.code))
+    pub fn requests(&self) -> impl Iterator<Item = IncomingRequest<'_>> {
+        self.requests.iter()
     }
 
     pub fn pairing(&self, device: DeviceId) -> Option<Pairing> {
@@ -253,12 +244,20 @@ impl Devices {
         );
     }
 
-    pub fn approve(&mut self, device: DeviceId, cx: &mut Context<Self>) {
-        self.answer(device, true, cx);
+    // Shows the code of a request that followed another, so it can be approved.
+    pub fn open_request(&mut self, request: RequestId, cx: &mut Context<Self>) {
+        self.requests.open(request);
+        cx.notify();
     }
 
-    pub fn deny(&mut self, device: DeviceId, cx: &mut Context<Self>) {
-        self.answer(device, false, cx);
+    pub fn approve(&mut self, request: RequestId, cx: &mut Context<Self>) {
+        self.requests.answer(request, true, Instant::now());
+        cx.notify();
+    }
+
+    pub fn deny(&mut self, request: RequestId, cx: &mut Context<Self>) {
+        self.requests.answer(request, false, Instant::now());
+        cx.notify();
     }
 
     // Stops a device controlling this one; it must pair again.
@@ -336,25 +335,10 @@ impl Devices {
         log_failure(removal, "couldn't remove a device", cx);
     }
 
-    fn answer(&mut self, device: DeviceId, approve: bool, cx: &mut Context<Self>) {
-        if let Some(index) = self.requests.iter().position(|r| r.device.id == device) {
-            let _ = self.requests.remove(index).answer.send(approve);
-            cx.notify();
-        }
-    }
-
-    // One request per device: a newer one replaces it, and the older expires.
     fn add_request(&mut self, mut request: PairingRequest, cx: &mut Context<Self>) {
-        self.next_request += 1;
-        let id = self.next_request;
-        let (answer, answered) = oneshot::channel();
-        self.requests.retain(|r| r.device.id != request.device.id);
-        self.requests.push(Request {
-            id,
-            device: request.device.clone(),
-            code: request.code,
-            answer,
-        });
+        let (id, answered) =
+            self.requests
+                .add(request.device.clone(), request.code, Instant::now());
         cx.spawn(async move |this, cx| {
             let answer = {
                 let expired = pin!(request.expired());
@@ -369,11 +353,8 @@ impl Devices {
                 None => drop(request),
             }
             this.update(cx, |this, cx| {
-                let before = this.requests.len();
-                this.requests.retain(|r| r.id != id);
-                if this.requests.len() != before {
-                    cx.notify();
-                }
+                this.requests.remove(id, Instant::now());
+                cx.notify();
             })
             .ok();
         })
@@ -513,7 +494,7 @@ impl Devices {
     fn stop_link(&mut self, cx: &mut Context<Self>) {
         *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.link = None;
-        self.requests.clear();
+        self.requests.clear(Instant::now());
         self.pairing.clear();
         self.pairing_tasks.clear();
         cx.notify();
