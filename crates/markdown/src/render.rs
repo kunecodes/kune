@@ -23,8 +23,6 @@ use crate::{
 const LINE_HEIGHT: f32 = 1.55;
 const BLOCK_GAP: Pixels = px(10.);
 const ITEM_GAP: Pixels = px(4.);
-// An icon this close to the background in lightness gets a tile in the text's color under it.
-const FAINT: f32 = 0.25;
 const MAX_TOOLTIP: usize = 120;
 const BULLETS: [&str; 3] = ["•", "◦", "▪"];
 
@@ -331,15 +329,15 @@ impl Renderer<'_> {
     fn paint_icon(&self, icon: Option<LinkIcon>) -> PaintIcon {
         let (muted, text, background) = (self.colors.muted, self.colors.text, self.colors.bg);
         Box::new(move |bounds, window, cx| {
-            let Some(LinkIcon { image, lightness }) = icon else {
+            let Some(icon) = icon else {
                 let globe = IconName::Globe.path().into();
                 let unit = TransformationMatrix::unit();
                 window.paint_svg(bounds, globe, None, unit, muted, cx).ok();
                 return;
             };
             let radius = bounds.size.width * 0.2;
-            let faint = lightness.is_some_and(|l| (l - background.l).abs() < FAINT);
-            let inner = match faint {
+            // A faint one gets a tile in the text's color under it.
+            let inner = match icon.is_faint(background) {
                 true => {
                     window.paint_quad(fill(bounds, text).corner_radii(radius));
                     bounds.dilate(-bounds.size.width * 0.1)
@@ -347,7 +345,7 @@ impl Renderer<'_> {
                 false => bounds,
             };
             window
-                .paint_image(inner, inner, Corners::all(radius), image, 0, false)
+                .paint_image(inner, inner, Corners::all(radius), icon.image, 0, false)
                 .ok();
         })
     }

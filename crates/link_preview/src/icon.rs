@@ -1,11 +1,13 @@
 use std::{io::Cursor, sync::Arc};
 
-use gpui::RenderImage;
+use gpui::{Hsla, RenderImage};
 use image::{Frame, ImageFormat, ImageReader, Limits, RgbaImage, imageops};
 
 // Drawn at the text's size, so sharp at 2x.
 const SIZE: u32 = 32;
 const MAX_SIZE: u32 = 1024;
+// How close in lightness to the background is too close.
+const FAINT: f32 = 0.25;
 const MAX_ALLOC: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +29,11 @@ impl LinkIcon {
             image: Arc::new(RenderImage::new(vec![Frame::new(pixels)])),
             lightness,
         }
+    }
+
+    // Whether it would vanish on `background`, and needs a tile under it.
+    pub fn is_faint(&self, background: Hsla) -> bool {
+        (self.lightness).is_some_and(|lightness| (lightness - background.l).abs() < FAINT)
     }
 }
 

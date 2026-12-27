@@ -3296,22 +3296,7 @@ impl ThreadView {
         if !cx.settings().link_previews || self.selection.has_selection() {
             return;
         }
-        let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
-            return;
-        };
-        let item = self.items(cx).get(*item_ix);
-        let Some(Item {
-            id,
-            kind: ItemKind::AssistantMessage { .. },
-            ..
-        }) = item
-        else {
-            return;
-        };
-        let Some(markdown) = self.markdown.get(id) else {
-            return;
-        };
-        for url in markdown.web_links() {
+        for url in self.previewed_links(ix, cx) {
             if self.link_previews.contains_key(&url) {
                 continue;
             }
@@ -3334,6 +3319,32 @@ impl ThreadView {
             })
             .detach();
         }
+    }
+
+    // The links in a row's message, and the sites its web searches show the icons of.
+    fn previewed_links(&self, ix: usize, cx: &App) -> Vec<SharedString> {
+        let items = self.items(cx);
+        let items = match self.blocks.get(ix) {
+            Some(Block::Item(ix)) => items.get(*ix..*ix + 1),
+            Some(Block::Run { items: run, .. }) => (items.get(run.clone()))
+                .filter(|items| items.first().is_some_and(|i| self.shows(Fold::Run(i.id)))),
+            _ => None,
+        };
+        (items.unwrap_or_default().iter())
+            .flat_map(|item| match &item.kind {
+                ItemKind::AssistantMessage { .. } => {
+                    (self.markdown.get(&item.id)).map_or_else(Vec::new, Markdown::web_links)
+                }
+                ItemKind::ToolCall(call) => match tools::web_answer(call) {
+                    Some(found) if self.shows(Fold::Tool(item.id)) => {
+                        (found.pages.into_iter().map(|page| page.home.into())).collect()
+                    }
+                    Some(found) => timeline::shown_sites(&found.pages),
+                    None => Vec::new(),
+                },
+                _ => Vec::new(),
+            })
+            .collect()
     }
 
     pub fn viewed_image(&self) -> Option<usize> {

@@ -1,13 +1,13 @@
 # link_preview
 
-The title and icon of pages agents link to, fetched on its own threads and cached on disk. [`thread_view`](thread_view.md) loads them (`ThreadView::load_link_previews`) and [`markdown`](markdown.md) draws them (`links.rs`).
+The title and icon of pages agents link to, fetched on its own threads and cached on disk. [`thread_view`](thread_view.md) loads them (`ThreadView::load_link_previews`) and [`markdown`](markdown.md) draws them (`links.rs`); tool rows show the icons of the sites a web search found.
 
 ## Map
 
 - `src/lib.rs`: `init` (the global and the worker threads), `load` (a shared task per URL), `loaded` (the result if it's there already), `LinkPreview`. `find` is what a worker does: cache, fetch, or the old copy.
 - `src/fetch.rs`: `target` decides what may be requested at all, `PublicResolver` where a connection may go. `Fetcher::page` gets a page's title and icon, `Fetcher::icon` an icon, remembered by its URL.
 - `src/html.rs`: `parse`, a small scanner for a page's title and icon links, best first.
-- `src/icon.rs`: `decode` (shrunk, squared, with limits) and `LinkIcon`, whose `lightness` tells `markdown` when a mark would vanish on the background.
+- `src/icon.rs`: `decode` (shrunk, squared, with limits) and `LinkIcon`, whose `is_faint` says when a mark would vanish on the background.
 - `src/cache.rs`: `Cache`, a file per link in `paths::link_previews_dir`, named by the URL's hash so the URL isn't in it.
 
 ## How it works

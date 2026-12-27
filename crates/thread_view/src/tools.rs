@@ -9,7 +9,7 @@ use protocol::{
 };
 use serde_json::Value;
 
-use crate::attachments::ImageRef;
+use crate::{attachments::ImageRef, mcp, output};
 
 // Characters of a subagent's preview; wider than a row shows.
 const PREVIEW: usize = 300;
@@ -624,19 +624,84 @@ pub(crate) fn path_of(call: &ToolCall) -> Option<String> {
 /// A command as its row shows it: its first line, without a leading `cd … &&`.
 pub(crate) fn command(call: &ToolCall) -> String {
     let full = str_field(call, "command").unwrap_or(&call.title);
-    let first = full.lines().next().unwrap_or_default().trim();
-    let first = match first
-        .strip_prefix("cd ")
-        .and_then(|rest| rest.split_once("&&"))
-    {
-        Some((_, rest)) if !rest.trim().is_empty() => rest.trim(),
-        _ => first,
-    };
+    let first = without_cd(full.lines().next().unwrap_or_default());
     let more = full.trim().lines().count().saturating_sub(1);
     match more {
         0 => first.to_owned(),
         _ => format!("{first} +{more} lines"),
     }
+}
+
+fn without_cd(line: &str) -> &str {
+    let line = line.trim();
+    match (line.strip_prefix("cd ")).and_then(|rest| rest.split_once("&&")) {
+        Some((_, rest)) if !rest.trim().is_empty() => rest.trim(),
+        _ => line,
+    }
+}
+
+/// The whole command, for its card.
+pub(crate) fn whole_command(call: &ToolCall) -> &str {
+    str_field(call, "command").unwrap_or(&call.title).trim()
+}
+
+/// What a command is for, in the agent's words. Claude Code sends that with most.
+pub(crate) fn purpose(call: &ToolCall) -> Option<String> {
+    (str_field(call, "description").filter(|_| call.tool == ToolKind::Shell))
+        .map(one_line)
+        .filter(|purpose| !purpose.is_empty())
+}
+
+// Programs that say what they do in their next word.
+const WITH_SUBCOMMANDS: [&str; 17] = [
+    "bun",
+    "cargo",
+    "deno",
+    "docker",
+    "dotnet",
+    "gh",
+    "git",
+    "go",
+    "kubectl",
+    "npm",
+    "npx",
+    "pip",
+    "pnpm",
+    "rustup",
+    "terraform",
+    "uv",
+    "yarn",
+];
+
+/// A command in a word or two: "cargo test", "rg".
+pub(crate) fn program(call: &ToolCall) -> Option<String> {
+    let line = (whole_command(call).lines().map(without_cd))
+        .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+    let is_setting = |word: &str| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    let mut words = line
+        .split_whitespace()
+        .skip_while(|word| *word == "&" || is_setting(word));
+    let first = words.next()?.trim_matches(['"', '\'', '(', ';']);
+    let name = first.rsplit(['/', '\\']).next()?;
+    let mut program = name.strip_suffix(".exe").unwrap_or(name).to_owned();
+    if WITH_SUBCOMMANDS.contains(&program.as_str()) {
+        let is_plain = |word: &&str| {
+            let word_like = |c: char| c.is_ascii_alphanumeric() || "-_:".contains(c);
+            !word.starts_with('-') && word.chars().all(word_like)
+        };
+        let mut plain = words.take_while(is_plain);
+        let subcommand = plain.next();
+        let script = plain.next().filter(|_| subcommand == Some("run"));
+        for word in subcommand.into_iter().chain(script) {
+            program.push(' ');
+            program.push_str(word);
+        }
+    }
+    (!program.is_empty()).then_some(program)
 }
 
 /// What a row names: the command, pattern, URL or tool.
@@ -705,10 +770,7 @@ pub(crate) fn detail(call: &ToolCall) -> Option<String> {
     if call.tool != ToolKind::Other {
         return None;
     }
-    let telling = (TELLING.into_iter())
-        .filter_map(|field| str_field(call, field))
-        .map(one_line)
-        .find(|text| !text.is_empty());
+    let telling = telling(call);
     if telling.is_some() || !is_mcp(&call.name) {
         return telling;
     }
@@ -720,6 +782,13 @@ pub(crate) fn detail(call: &ToolCall) -> Option<String> {
         })
         .collect();
     (!fields.is_empty()).then(|| one_line(&fields.join(", ")))
+}
+
+pub(crate) fn telling(call: &ToolCall) -> Option<String> {
+    (TELLING.into_iter())
+        .filter_map(|field| str_field(call, field))
+        .map(one_line)
+        .find(|text| !text.is_empty())
 }
 
 // The last thing a subagent said; while it works, what it does now.
@@ -752,6 +821,17 @@ pub(crate) fn own_wording(call: &ToolCall) -> Option<Wording> {
 
 // A call as its row words it, like "Reading main.rs".
 fn step(call: &ToolCall, status: ItemStatus, root: Option<&str>) -> String {
+    if let Some(purpose) = purpose(call) {
+        return plain(&purpose);
+    }
+    if let Some(mcp) = mcp::mcp_call(call).filter(|_| own_wording(call).is_none()) {
+        let verb = match status {
+            ItemStatus::InProgress => mcp.live,
+            _ => mcp.done,
+        };
+        let detail = mcp.detail.unwrap_or_default();
+        return plain(&format!("{verb} {} {detail}", mcp.target));
+    }
     let (live, done, target) = match own_wording(call) {
         Some(wording) => (wording.live, wording.done, wording.target),
         None => {
@@ -781,7 +861,7 @@ fn plain(text: &str) -> String {
     one_line(&start.replace("**", "").replace('`', ""))
 }
 
-fn one_line(text: &str) -> String {
+pub(crate) fn one_line(text: &str) -> String {
     let start: String = text.chars().take(PREVIEW).collect();
     (start.split_whitespace().collect::<Vec<_>>()).join(" ")
 }
@@ -942,11 +1022,16 @@ pub(crate) fn change(call: &ToolCall) -> Change {
 /// Whether a call's row opens onto its `diff`; a failed one says why instead.
 pub(crate) fn has_diff(item: &Item, call: &ToolCall) -> bool {
     item.status != ItemStatus::Failed
-        && (edits(call).into_iter()).any(|(old, new)| diff::differs(old, new))
+        && (output::has_read_lines(call)
+            || (edits(call).into_iter()).any(|(old, new)| diff::differs(old, new)))
 }
 
+/// What an edit or write changed, or the lines a read gave the agent.
 pub(crate) fn diff(call: &ToolCall) -> Diff {
     let path = path_of(call).unwrap_or_default();
+    if let Some((first, lines)) = output::read_lines(call) {
+        return Diff::excerpt(&path, &lines, first);
+    }
     match call.tool {
         ToolKind::Write => Diff::created(&path, str_field(call, "content").unwrap_or_default()),
         _ => Diff::snippets(&path, edits(call)),
@@ -979,6 +1064,8 @@ pub(crate) struct WebPage {
     pub title: String,
     pub url: String,
     pub site: String,
+    // The site's own page. Its icon is loaded from here, so a site isn't told what was found.
+    pub home: String,
 }
 
 /// What a web search found; `None` until it has answered readably.
@@ -1034,6 +1121,7 @@ fn web_page(page: &Value) -> Option<WebPage> {
         },
         url: url.to_owned(),
         site: site.to_owned(),
+        home: format!("https://{host}/"),
     })
 }
 
@@ -1373,6 +1461,34 @@ mod tests {
         assert_eq!(about("mcp__github__get_me", json!({})), None);
         assert_eq!(about("mcp__github__get_me", Value::Null), None);
         assert_eq!(about("TaskStop", json!({ "task_id": "b1" })), None);
+    }
+
+    #[test]
+    fn commands_in_a_word_or_two() {
+        let shell = |command: &str| call(ToolKind::Shell, "Bash", json!({ "command": command }));
+        for (command, expected) in [
+            ("cd /w && cargo test -p a", "cargo test"),
+            (
+                "# Look\nRUST_LOG=debug ./target/debug/kune.exe --help",
+                "kune",
+            ),
+            ("bun run build", "bun run build"),
+            ("git -C /w status", "git"),
+            ("rg pattern src", "rg"),
+            ("cargo --version", "cargo"),
+        ] {
+            assert_eq!(
+                program(&shell(command)).as_deref(),
+                Some(expected),
+                "{command}"
+            );
+        }
+        assert_eq!(program(&shell("")), None);
+        let mut test = shell("cargo test");
+        assert_eq!(purpose(&test), None);
+        test.input["description"] = json!("Run the\ntests");
+        assert_eq!(purpose(&test).as_deref(), Some("Run the tests"));
+        assert_eq!(step(&test, ItemStatus::InProgress, None), "Run the tests");
     }
 
     #[test]

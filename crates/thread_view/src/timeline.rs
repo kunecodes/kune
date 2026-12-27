@@ -8,10 +8,11 @@ use std::{
 use client::{FilePlace, split_mention};
 use diff::DiffView;
 use gpui::{
-    AnimationExt, AnyElement, App, Context, ElementId, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, SharedString, SpringAnimation, SpringConfig, StatefulInteractiveElement,
-    Styled, Transformation, canvas, div, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder, px, radians, relative, transparent_black,
+    AnimationExt, AnyElement, App, Context, ElementId, HighlightStyle, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, SharedString, SpringAnimation, SpringConfig,
+    StatefulInteractiveElement, Styled, StyledText, Transformation, canvas, div, img,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder, px, radians, relative,
+    transparent_black,
 };
 use link_preview::LinkPreview;
 use markdown::{Embeds, ImageLink, Markdown, MarkdownStyle, OpenLink, render_markdown_in};
@@ -23,9 +24,9 @@ use protocol::{
 use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, CopyButton, Icon, IconName, IconSize, LabeledDivider,
-    MONOSPACE, MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection, TextSize, Tooltip,
-    TooltipExt, harness_icon, keep_press, relative_time,
+    Button, ButtonSize, ButtonVariant, Color, CopyButton, FileIcon, Icon, IconName, IconSize,
+    LabeledDivider, MONOSPACE, MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection,
+    TextSize, Tooltip, TooltipExt, harness_icon, keep_press, relative_time,
 };
 
 use crate::{
@@ -36,8 +37,9 @@ use crate::{
     code_files::CodeFiles,
     context,
     diagrams::{self, Diagrams},
-    goal,
+    goal, mcp,
     motion::{self, Heights, Measured, Motion},
+    output::{self, FoundFile, Piece},
     row_action::row_action,
     secret::SECRET_ICON,
     status,
@@ -55,7 +57,20 @@ const TEXT: Pixels = px(13.);
 pub(crate) const NOTE: Pixels = px(12.);
 // Output past this folds into a "N more lines" line.
 pub(crate) const MAX_LINES: usize = 24;
-const PEEK_LINES: usize = 3;
+// Of a command still running.
+const LIVE_LINES: usize = 6;
+// "Show more" of a command's output stops here: each line is drawn, seen or not.
+const WHOLE_LINES: usize = 400;
+const FOUND_LINES: usize = 200;
+// A pattern longer than this may be cut short in its row.
+const LONG_PATTERN: usize = 60;
+// How far a call's card reaches past its row on each side.
+const CARD_EDGE: Pixels = px(10.);
+// `DiffView`'s, whose last bar follows the corners.
+const CARD_RADIUS: Pixels = px(9.);
+pub(crate) const SITES_SHOWN: usize = 3;
+const PROGRAMS_SHOWN: usize = 3;
+const LINE: Pixels = px(18.);
 // A card taller than this (about ten lines) shows that much until "Show more".
 const CARD_HEIGHT: Pixels = px(200.);
 // Calls quicker than this don't say how long they took.
@@ -609,6 +624,9 @@ enum Target {
     Text(SharedString),
     // A tool's name and what the call was about.
     Call(SharedString, SharedString),
+    // What a command is for, and the command.
+    Purpose(SharedString, SharedString),
+    Pattern(SharedString),
     Soft(SharedString),
     Path(String),
     Files(Vec<(String, Change)>),
@@ -619,13 +637,18 @@ enum Note {
     Danger(SharedString),
     Warning(SharedString),
     Counts(Change),
+    // Sites' own pages, for their icons.
+    Sites(Vec<SharedString>),
 }
 
 struct Row {
     id: SharedString,
     icon: IconName,
+    // Empty when the target says it.
     verb: SharedString,
     live: bool,
+    // Its body and itself are one card while it's open.
+    card: bool,
     target: Option<Target>,
     notes: Vec<Note>,
     // How open it is, and what a click does, for a row that opens.
@@ -641,6 +664,7 @@ impl Row {
             icon,
             verb: verb.into(),
             live: false,
+            card: false,
             target: None,
             notes: Vec::new(),
             toggle: None,
@@ -691,19 +715,19 @@ impl Row {
             .child(icon)
             .children(caret);
 
-        let verb = if self.live {
-            Shimmer::new(format!("{}-verb", self.id), self.verb).into_any_element()
-        } else {
-            div()
+        let verb = (!self.verb.is_empty()).then(|| match self.live {
+            true => Shimmer::new(format!("{}-verb", self.id), self.verb).into_any_element(),
+            false => div()
                 .flex_none()
                 .text_color(colors.muted)
                 .child(self.verb)
-                .into_any_element()
-        };
+                .into_any_element(),
+        });
 
+        let live = self.live.then(|| self.id.clone());
         let target = self
             .target
-            .map(|target| render_target(target, &group, timeline, cx));
+            .map(|target| render_target(target, live, &group, timeline, cx));
         let notes = div()
             .ml_auto()
             .pl(px(10.))
@@ -713,7 +737,7 @@ impl Row {
             .gap(GAP)
             .text_size(NOTE)
             .text_color(faint(cx))
-            .children(self.notes.into_iter().map(|note| render_note(note, cx)));
+            .children((self.notes.into_iter()).map(|note| render_note(note, timeline, cx)));
 
         let open_file = self.file.map(|place| {
             let selector = self.id.replacen("tool", "open", 1);
@@ -729,7 +753,10 @@ impl Row {
             div().debug_selector(move || selector).child(button)
         });
         let copy = self.copy.map(|(label, text)| {
-            let bg = colors.bg;
+            let bg = match self.card && open {
+                true => colors.surface,
+                false => colors.bg,
+            };
             div()
                 .absolute()
                 .top_0()
@@ -775,7 +802,7 @@ impl Row {
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
             })
             .child(glyph)
-            .child(verb)
+            .children(verb)
             .children(target)
             .child(notes)
             .children(copy)
@@ -808,6 +835,8 @@ pub(crate) fn faint(cx: &App) -> gpui::Hsla {
 
 fn render_target(
     target: Target,
+    // The row's ID while its call runs.
+    live: Option<SharedString>,
     group: &SharedString,
     timeline: &Timeline,
     cx: &App,
@@ -836,6 +865,43 @@ fn render_target(
                     .child(detail),
             )
             .into_any_element(),
+        Target::Purpose(purpose, command) => {
+            let purpose = match live {
+                Some(id) => div()
+                    .min_w_0()
+                    .flex()
+                    .child(Shimmer::new(format!("{id}-purpose"), purpose).truncate(true)),
+                None => bright(div()).truncate().child(purpose),
+            };
+            // Gives way long before the purpose does.
+            let mut command = div()
+                .min_w_0()
+                .truncate()
+                .font_family(MONOSPACE)
+                .text_size(NOTE)
+                .text_color(colors.muted)
+                .child(command);
+            command.style().flex_shrink = Some(1000.);
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(purpose)
+                .child(command)
+                .into_any_element()
+        }
+        Target::Pattern(pattern) => bright(div())
+            .truncate()
+            .px(px(5.))
+            .rounded(px(5.))
+            .bg(colors.raised)
+            .font_family(MONOSPACE)
+            .text_size(NOTE)
+            .line_height(LINE)
+            .child(pattern)
+            .into_any_element(),
         Target::Soft(label) => div()
             .min_w_0()
             .truncate()
@@ -844,10 +910,18 @@ fn render_target(
             .into_any_element(),
         Target::Path(path) => {
             let (dir, name) = tools::split_path(&path, timeline.root);
-            bright(div())
+            let dir = dir.trim_end_matches('/').to_owned();
+            let mut folder = div().min_w_0().truncate().text_color(faint(cx)).child(dir);
+            folder.style().flex_shrink = Some(1000.);
+            div()
+                .min_w_0()
+                .overflow_hidden()
                 .flex()
-                .child(div().min_w_0().truncate().text_color(faint(cx)).child(dir))
-                .child(div().flex_none().child(name))
+                .items_center()
+                .gap(px(7.))
+                .child(FileIcon::new(&name).icon_size(GLYPH))
+                .child(bright(div()).truncate().child(name))
+                .child(folder)
                 .into_any_element()
         }
         Target::Files(files) => {
@@ -865,8 +939,11 @@ fn render_target(
                         .flex()
                         .items_center()
                         .gap(px(6.))
+                        .child(FileIcon::new(&name).icon_size(GLYPH))
                         .child(bright(div()).child(name))
-                        .child(counts(change, cx))
+                        .when(change != Change::default(), |this| {
+                            this.child(counts(change, cx))
+                        })
                 }))
                 .when(hidden > 0, |this| {
                     this.child(
@@ -882,7 +959,7 @@ fn render_target(
     }
 }
 
-fn render_note(note: Note, cx: &App) -> AnyElement {
+fn render_note(note: Note, timeline: &Timeline, cx: &App) -> AnyElement {
     let colors = &cx.theme().colors;
     match note {
         Note::Faint(text) => div().child(text).into_any_element(),
@@ -895,7 +972,37 @@ fn render_note(note: Note, cx: &App) -> AnyElement {
             .child(text)
             .into_any_element(),
         Note::Counts(change) => counts(change, cx).into_any_element(),
+        Note::Sites(homes) => div()
+            .flex()
+            .gap(px(3.))
+            .children(
+                homes
+                    .iter()
+                    .filter_map(|home| site_icon(home, timeline, cx)),
+            )
+            .into_any_element(),
     }
+}
+
+// `None` until it's loaded, and for a site without one.
+fn site_icon(home: &str, timeline: &Timeline, cx: &App) -> Option<AnyElement> {
+    let icon = timeline.link_previews?.get(home)?.icon.clone()?;
+    let colors = &cx.theme().colors;
+    let faint = icon.is_faint(colors.bg);
+    let tile = div()
+        .flex_none()
+        .size(GLYPH)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .when(faint, |this| this.bg(colors.text))
+        .child(
+            img(icon.image)
+                .size(if faint { px(12.) } else { GLYPH })
+                .rounded(px(3.)),
+        );
+    Some(tile.into_any_element())
 }
 
 pub(crate) fn counts(change: Change, cx: &App) -> gpui::Div {
@@ -938,30 +1045,46 @@ fn tool_call(
     let openness = timeline.openness(fold);
     let live = item.status == ItemStatus::InProgress;
     let opens = has_body(item, call);
-    let peek = (live && openness <= 0. && call.tool == ToolKind::Shell)
-        .then(|| call.output.as_deref().and_then(|output| peek(output, cx)))
+    let running = (live && openness <= 0. && call.tool == ToolKind::Shell)
+        .then(|| (call.output.as_deref()).and_then(|output| live_output(output, cx)))
         .flatten();
     let row = Row {
         toggle: opens.then_some((openness, fold)),
+        card: true,
         ..tool_row(item, call, timeline)
     };
     let body = opens
         .then(|| {
-            timeline.body(fold, || {
-                let body = match timeline.diffs.get(&item.id) {
-                    Some(open) => diff_body(item.id, open, timeline, cx),
-                    None => tool_body(item, call, markdown, timeline, cx)
-                        .unwrap_or_else(|| div().into_any_element()),
-                };
-                div().pl(INDENT).child(body).into_any_element()
+            timeline.body(fold, || match timeline.diffs.get(&item.id) {
+                Some(open) => diff_body(item.id, open, timeline, cx),
+                None => tool_body(item, call, markdown, timeline, cx)
+                    .unwrap_or_else(|| div().into_any_element()),
             })
         })
         .flatten();
+    let colors = &cx.theme().colors;
+    let is_card = opens && openness > 0.;
+    // The border takes its pixel from the edges, so opening moves nothing sideways.
+    let border = if is_card { px(1.) } else { px(0.) };
     div()
+        .mx(-CARD_EDGE)
         .flex()
         .flex_col()
-        .child(row.render(timeline, cx))
-        .children(peek)
+        .when(is_card, |card| {
+            card.mt(px(4.) * openness - border)
+                .mb(px(8.) * openness - border)
+                .rounded(CARD_RADIUS)
+                .border_1()
+                .border_color(colors.border.opacity(openness))
+                .bg(colors.surface.opacity(openness))
+        })
+        .child(
+            div()
+                .px(CARD_EDGE - border)
+                .when(is_card, |row| row.py(px(3.) * openness))
+                .child(row.render(timeline, cx)),
+        )
+        .children(running)
         .children(body)
         .into_any_element()
 }
@@ -1078,21 +1201,42 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
         None => call_icon(call),
     };
     let wording = tools::own_wording(call);
-    let (live_verb, done_verb) = match &wording {
-        Some(wording) => (wording.live, wording.done),
-        None => tools::verbs(call.tool),
+    let mcp = mcp::mcp_call(call).filter(|_| wording.is_none());
+    let purpose = tools::purpose(call);
+    let verb: SharedString = match (&wording, &mcp, &purpose) {
+        (Some(wording), ..) => (if live { wording.live } else { wording.done }).into(),
+        (_, Some(mcp), _) => (if live { &mcp.live } else { &mcp.done }).clone().into(),
+        (.., Some(_)) => SharedString::default(),
+        _ => {
+            let (live_verb, done_verb) = tools::verbs(call.tool);
+            (if live { live_verb } else { done_verb }).into()
+        }
     };
-    let mut row = Row::new(
-        format!("tool-{}", item.id),
-        icon,
-        if live { live_verb } else { done_verb },
-    );
+    let mut row = Row::new(format!("tool-{}", item.id), icon, verb);
     row.live = live;
+    if let Some(mcp) = mcp.as_ref().filter(|_| !mcp::is_github(call)) {
+        row.notes.push(Note::Faint(mcp.server.clone().into()));
+    }
     let path = tools::path_of(call);
     row.target = match (wording, call.tool) {
         (Some(wording), _) => {
             (!wording.target.is_empty()).then(|| Target::Text(wording.target.into()))
         }
+        (None, _) if mcp.is_some() => mcp.and_then(|mcp| {
+            let target = SharedString::from(mcp.target);
+            match mcp.detail {
+                Some(detail) => Some(Target::Call(target, detail.into())),
+                None => (!target.is_empty()).then_some(Target::Text(target)),
+            }
+        }),
+        (None, ToolKind::Shell) => {
+            let command = tools::command(call).into();
+            Some(match purpose {
+                Some(purpose) => Target::Purpose(purpose.into(), command),
+                None => Target::Text(command),
+            })
+        }
+        (None, ToolKind::Search) => Some(Target::Pattern(tools::title(call).into())),
         (None, ToolKind::Read | ToolKind::Edit | ToolKind::Write) => Some(match &path {
             Some(path) => Target::Path(path.clone()),
             None => Target::Text(tools::title(call).into()),
@@ -1122,13 +1266,21 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
             row.notes.push(Note::Counts(tools::change(call)))
         }
         ToolKind::Search | ToolKind::Other if !failed => {
+            if let Some(found) = tools::web_answer(call) {
+                row.notes.push(Note::Sites(shown_sites(&found.pages)));
+            }
             let hits = tools::search_hits(call).filter(|_| !live);
             let note = hits.or_else(|| tools::steps_note(call));
             row.notes.extend(note.map(|note| Note::Faint(note.into())))
         }
         _ => {}
     }
-    let slow = item_duration(item).filter(|ms| timeline.elapsed && *ms >= SLOW_MS);
+    let open = timeline.openness(Fold::Tool(item.id)) > 0.;
+    let told_from = match call.tool == ToolKind::Shell && (live || open) {
+        true => 1000,
+        false => SLOW_MS,
+    };
+    let slow = item_duration(item).filter(|ms| timeline.elapsed && *ms >= told_from);
     if let Some(ms) = slow {
         row.notes.push(Note::Faint(tools::duration(ms).into()));
     }
@@ -1162,6 +1314,17 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     row
 }
 
+/// The first few sites a web search found, by their own pages.
+pub(crate) fn shown_sites(pages: &[tools::WebPage]) -> Vec<SharedString> {
+    let mut homes: Vec<SharedString> = Vec::new();
+    for page in pages {
+        if homes.len() < SITES_SHOWN && !homes.iter().any(|home| *home == page.home) {
+            homes.push(page.home.clone().into());
+        }
+    }
+    homes
+}
+
 fn item_duration(item: &Item) -> Option<i64> {
     let end = match item.status {
         ItemStatus::InProgress => Timestamp::now(),
@@ -1176,6 +1339,7 @@ fn call_icon(call: &ToolCall) -> IconName {
         (ToolKind::Other, "TaskStop") => IconName::StopCircle,
         _ if tools::is_generation(call) => IconName::Image,
         _ if tools::web_search(call).is_some() => IconName::ToolFetch,
+        _ if mcp::is_github(call) => IconName::Github,
         (ToolKind::Other, name) if tools::is_mcp(name) => IconName::Plug,
         (kind, _) => tool_icon(kind),
     }
@@ -1209,7 +1373,7 @@ fn has_body(item: &Item, call: &ToolCall) -> bool {
 }
 
 /// What a row opens onto: a command's output, a call's input and output, or why it failed.
-/// Reads open nothing (the file is the user's); edits and writes open onto `diff_body`.
+/// Reads, edits and writes open onto `diff_body`.
 fn tool_body(
     item: &Item,
     call: &ToolCall,
@@ -1244,8 +1408,14 @@ fn tool_body(
         let error = output.filter(|_| failed);
         return Some(sent_body(item.id, sent, error, timeline, cx));
     }
+    if let Some(things) = mcp::listed_things(call).filter(|_| !failed) {
+        return Some(things_body(item.id, things, timeline, cx));
+    }
+    if let Some(files) = output::found_files(call).filter(|_| !failed) {
+        return Some(found_body(item.id, call, &files, timeline, cx));
+    }
     match call.tool {
-        ToolKind::Shell => Some(shell_body(item, call, cx)),
+        ToolKind::Shell => Some(shell_body(item, call, timeline, cx)),
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
             let output = output.filter(|_| failed)?;
             Some(output_box(None, Some(output), true, cx))
@@ -1261,6 +1431,8 @@ fn tool_body(
             if invocation.is_none() && output.is_none() {
                 return None;
             }
+            let spread = output.and_then(mcp::spread_json);
+            let output = spread.as_deref().or(output);
             Some(output_box(invocation.as_deref(), output, failed, cx))
         }
     }
@@ -1272,7 +1444,9 @@ fn diff_body(
     timeline: &Timeline,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
-    let mut view = DiffView::new(&open.diff, format!("diff-{id}")).selection(timeline.selection);
+    let mut view = DiffView::new(&open.diff, format!("diff-{id}"))
+        .selection(timeline.selection)
+        .frameless();
     if !timeline.whole_diffs.contains(&id) {
         let this = cx.entity().downgrade();
         view = view.max_lines(MAX_LINES).on_show_all(move |_, cx| {
@@ -1280,48 +1454,292 @@ fn diff_body(
                 .ok();
         });
     }
-    div()
-        .mt(px(2.))
-        .mb(px(8.))
-        .child(view.render(cx))
-        .into_any_element()
+    card_body(cx).child(view.render(cx)).into_any_element()
 }
 
-fn shell_body(item: &Item, call: &ToolCall, cx: &App) -> AnyElement {
+// The whole command, then its output without what says little (`output::digest`).
+fn shell_body(
+    item: &Item,
+    call: &ToolCall,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
     let colors = &cx.theme().colors;
     let failed = item.status == ItemStatus::Failed && !tools::is_denied(call.output.as_deref());
-    let command = format!("$ {}", tools::command(call));
-    let output = call.output.as_deref().filter(|o| !o.trim().is_empty());
-    let took = (item_duration(item))
-        .filter(|_| cx.settings().show_elapsed_time)
-        .map(|ms| format!("{:.1}s", ms as f64 / 1000.));
-    let footer = (failed || took.is_some()).then(|| {
-        div()
-            .h(px(28.))
+    let fold = Fold::More(item.id);
+    let whole = timeline.open.is_open(&fold);
+    let command: Vec<&str> = tools::whole_command(call).lines().collect();
+    let left_out = match whole {
+        true => 0,
+        false => command.len().saturating_sub(MAX_LINES),
+    };
+    let command = format!("$ {}", command[..command.len() - left_out].join("\n"));
+
+    let output = call.output.as_deref().unwrap_or_default();
+    let max = if whole { WHOLE_LINES } else { MAX_LINES };
+    let pieces = output::digest(output, failed, whole, max);
+    let can_grow = !whole
+        && (left_out > 0
+            || pieces
+                .iter()
+                .any(|piece| matches!(piece, Piece::Hidden { .. })));
+    let bar = |ix: usize, label: String| {
+        let id = SharedString::from(format!("more-{}-{ix}", item.id));
+        let (hover, text) = (colors.hover, colors.text);
+        keep_press(div().id(ElementId::Name(id.clone())))
+            .debug_selector(move || id.to_string())
+            .mx(px(-12.))
+            .my(px(4.))
+            .h(px(24.))
             .px(px(12.))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .border_t_1()
-            .border_color(colors.border)
-            .text_size(NOTE)
-            .text_color(colors.muted)
-            .when(failed, |this| {
-                this.child(
-                    div()
-                        .text_color(colors.danger)
-                        .child(tools::failure(call.output.as_deref())),
-                )
-            })
-            .children(took)
+            .bg(colors.raised)
+            .font_family(ui::SANS)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover).text_color(text))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
+            .child(label)
+            .into_any_element()
+    };
+    let shown = pieces
+        .into_iter()
+        .enumerate()
+        .map(|(ix, piece)| match piece {
+            Piece::Lines(block) => div()
+                .flex()
+                .flex_col()
+                .children(block.into_iter().map(|text| toned_line(text, cx)))
+                .into_any_element(),
+            Piece::Failure(block) => div()
+                .mx(px(-12.))
+                .my(px(2.))
+                .py(px(2.))
+                .pl(px(10.))
+                .pr(px(12.))
+                .flex()
+                .flex_col()
+                .border_l_2()
+                .border_color(colors.danger)
+                .bg(colors.danger.opacity(0.09))
+                .text_color(colors.text)
+                .children(block.into_iter().map(|text| line(text.to_owned())))
+                .into_any_element(),
+            Piece::Hidden { lines, passes } => {
+                let what = match passes {
+                    true => tools::plural(lines, "passing test", "passing tests"),
+                    false => tools::plural(lines, "more line", "more lines"),
+                };
+                match whole {
+                    true => line(what).into_any_element(),
+                    false => bar(ix, format!("Show {what}")),
+                }
+            }
+        });
+    let rest = (can_grow && left_out > 0).then(|| {
+        let what = tools::plural(left_out, "more line", "more lines");
+        bar(usize::MAX, format!("Show {what} of the command"))
     });
-    boxed(cx)
+    card_body(cx)
         .child(
             code(cx)
-                .child(line(command).text_color(colors.text))
-                .children(output.map(|output| lines(output, true, !failed, failed, cx))),
+                .child(div().text_color(colors.text).child(command))
+                .children(rest)
+                .children(shown)
+                .when(whole, |this| this.child(bar(0, "Show less".into()))),
         )
-        .children(footer)
+        .into_any_element()
+}
+
+// Passes and failures in their colors.
+fn toned_line(text: &str, cx: &App) -> gpui::Div {
+    let colors = &cx.theme().colors;
+    line(text.to_owned()).when_some(tools::tone(text), |this, tone| {
+        this.text_color(match tone {
+            tools::Tone::Pass => colors.success,
+            tools::Tone::Fail => colors.danger,
+        })
+    })
+}
+
+// What a search found, by file, with what it matched marked. A click opens the file there.
+fn found_body(
+    id: ItemId,
+    call: &ToolCall,
+    files: &[FoundFile],
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let pattern = tools::title(call);
+    let any_case = call.input["-i"] == true;
+    let mark = HighlightStyle {
+        color: Some(colors.text),
+        background_color: Some(colors.warning.opacity(0.24)),
+        ..HighlightStyle::default()
+    };
+    let mut row = 0;
+    let mut opening = |path: &str, line: Option<u32>| {
+        let name = SharedString::from(format!("found-{id}-{row}"));
+        row += 1;
+        let place = (timeline.root).and_then(|root| FilePlace::of_path(path, line, root));
+        let text = colors.text;
+        div()
+            .id(ElementId::Name(name.clone()))
+            .debug_selector(move || name.to_string())
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .when_some(place, |this, place| {
+                keep_press(this)
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(text))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_file(place.clone(), cx)))
+            })
+    };
+    let mut left = FOUND_LINES;
+    let mut hidden = 0;
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for (ix, file) in files.iter().enumerate() {
+        let taken = file.hits.len().max(1).min(left);
+        hidden += file.hits.len().max(1) - taken;
+        left -= taken;
+        if taken == 0 {
+            continue;
+        }
+        let (dir, name) = tools::split_path(file.path, timeline.root);
+        rows.push(
+            opening(file.path, file.hits.first().and_then(|hit| hit.line))
+                .when(ix > 0 && !file.hits.is_empty(), |this| this.mt(px(6.)))
+                .h(px(22.))
+                .gap(px(7.))
+                .text_size(TextSize::Medium.px())
+                .text_color(soft(cx))
+                .child(FileIcon::new(&name).icon_size(GLYPH))
+                .child(div().min_w_0().truncate().child(name))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(NOTE)
+                        .text_color(faint(cx))
+                        .child(dir.trim_end_matches('/').to_owned()),
+                )
+                .into_any_element(),
+        );
+        for hit in file.hits.iter().take(taken) {
+            let text = hit.text.trim();
+            let marks = output::matches(&pattern, text, any_case);
+            let text = StyledText::new(text.to_owned())
+                .with_highlights(marks.into_iter().map(|range| (range, mark)));
+            rows.push(
+                opening(file.path, hit.line)
+                    .h(px(20.))
+                    .gap(px(12.))
+                    .font_family(MONOSPACE)
+                    .text_size(NOTE)
+                    .text_color(colors.muted)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(34.))
+                            .flex()
+                            .justify_end()
+                            .text_color(faint(cx))
+                            .children(hit.line.map(|line| line.to_string())),
+                    )
+                    .child(div().min_w_0().truncate().child(text))
+                    .into_any_element(),
+            );
+        }
+    }
+    let path = output::searched_in(call);
+    let asked = (path.is_some() || pattern.chars().count() > LONG_PATTERN).then(|| {
+        let asked = match path {
+            Some(path) => format!("{pattern} in {path}"),
+            None => pattern.clone(),
+        };
+        div()
+            .pb(px(4.))
+            .font_family(MONOSPACE)
+            .text_size(NOTE)
+            .line_height(LINE)
+            .text_color(faint(cx))
+            .child(asked)
+    });
+    let more = (hidden > 0).then(|| {
+        div()
+            .text_size(NOTE)
+            .text_color(colors.muted)
+            .child(tools::plural(hidden, "more line", "more lines"))
+    });
+    let body = (div().flex().flex_col())
+        .children(asked)
+        .children(rows)
+        .children(more);
+    let (body, more) = cut_card(id, body, timeline, cx);
+    card_body(cx)
+        .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
+        .into_any_element()
+}
+
+// The things an MCP server listed, a row each. One with a page opens it.
+fn things_body(
+    id: ItemId,
+    things: Vec<mcp::ListedThing>,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let hidden = things.len().saturating_sub(FOUND_LINES);
+    let none = things.is_empty().then(|| {
+        Text::new("Nothing found")
+            .size(TextSize::Medium)
+            .color(Color::Muted)
+    });
+    let note = |text: String| {
+        div()
+            .flex_none()
+            .text_size(NOTE)
+            .text_color(colors.muted)
+            .child(text)
+    };
+    let text = colors.text;
+    let rows = (things.into_iter().take(FOUND_LINES).enumerate()).map(|(ix, thing)| {
+        let name = SharedString::from(format!("listed-{id}-{ix}"));
+        div()
+            .id(ElementId::Name(name.clone()))
+            .debug_selector(move || name.to_string())
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .whitespace_nowrap()
+            .text_color(soft(cx))
+            .when_some(thing.url, |this, url| {
+                keep_press(this)
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(text))
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+            })
+            .children(thing.number.map(note))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(TextSize::Medium.px())
+                    .child(thing.title),
+            )
+            .children(thing.state.map(note))
+    });
+    let body = (div().flex().flex_col())
+        .children(none)
+        .children(rows)
+        .children((hidden > 0).then(|| note(format!("{hidden} more"))));
+    let (body, more) = cut_card(id, body, timeline, cx);
+    card_body(cx)
+        .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
         .into_any_element()
 }
 
@@ -1332,15 +1750,12 @@ fn output_box(
     cx: &App,
 ) -> AnyElement {
     let colors = &cx.theme().colors;
-    boxed(cx)
+    card_body(cx)
         .child(
             code(cx)
                 .gap(px(6.))
-                .children(
-                    invocation
-                        .map(|text| lines(text, false, false, false, cx).text_color(colors.text)),
-                )
-                .children(output.map(|text| lines(text, false, false, failed, cx))),
+                .children(invocation.map(|text| lines(text, false, cx).text_color(colors.text)))
+                .children(output.map(|text| lines(text, failed, cx))),
         )
         .into_any_element()
 }
@@ -1385,7 +1800,7 @@ fn question_body(asked: Vec<tools::Asked>, error: Option<&str>, cx: &App) -> Any
             .children((asked.options.into_iter()).map(|(label, picked)| choice(label, picked)))
             .children(asked.own.map(|own| choice(format!("“{own}”"), true)))
     });
-    boxed(cx)
+    card_body(cx)
         .child(
             div()
                 .px(px(12.))
@@ -1395,7 +1810,7 @@ fn question_body(asked: Vec<tools::Asked>, error: Option<&str>, cx: &App) -> Any
                 .gap(px(12.))
                 .children(questions),
         )
-        .children(error.map(|error| code(cx).child(lines(error, false, false, true, cx))))
+        .children(error.map(|error| code(cx).child(lines(error, true, cx))))
         .into_any_element()
 }
 
@@ -1431,7 +1846,7 @@ fn facts_body(facts: Vec<tools::Fact>, cx: &App) -> AnyElement {
             )
             .child(div().flex_1().min_w_0().child(value))
     });
-    boxed(cx)
+    card_body(cx)
         .child(
             div()
                 .px(px(12.))
@@ -1499,7 +1914,7 @@ fn threads_body(threads: Vec<tools::ListedThread>, cx: &App) -> AnyElement {
         ),
         _ => body.children(rows),
     };
-    boxed(cx).child(body).into_any_element()
+    card_body(cx).child(body).into_any_element()
 }
 
 // The other thread as a short transcript: messages up to three lines each, a quiet line per tool
@@ -1600,7 +2015,7 @@ fn read_thread_body(read: tools::ReadThread, cx: &App) -> AnyElement {
         ),
         _ => body.children(earlier).children(rows),
     };
-    boxed(cx).child(body).into_any_element()
+    card_body(cx).child(body).into_any_element()
 }
 
 // The other thread's answer as it came back, its mark beside it; while it still works (or waits
@@ -1658,7 +2073,7 @@ fn waited_body(
                 .children(more)
         }
     };
-    boxed(cx)
+    card_body(cx)
         .child(
             div()
                 .px(px(12.))
@@ -1713,7 +2128,7 @@ fn sent_body(
             )
     });
     let (body, more) = cut_card(id, text(&sent.text, colors.text), timeline, cx);
-    boxed(cx)
+    card_body(cx)
         .child(
             div()
                 .px(px(12.))
@@ -1783,7 +2198,7 @@ fn agents_body(
         _ => div().flex().flex_col().gap(px(6.)).children(groups),
     };
     let (body, more) = cut_card(id, body, timeline, cx);
-    boxed(cx)
+    card_body(cx)
         .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
         .into_any_element()
 }
@@ -1802,7 +2217,7 @@ fn stopped_body(stopped: tools::Stopped, cx: &App) -> AnyElement {
             .text_color(cx.theme().colors.muted)
             .child(agent)
     });
-    boxed(cx)
+    card_body(cx)
         .child(
             div()
                 .px(px(12.))
@@ -1854,6 +2269,14 @@ fn web_body(
             .color(Color::Muted)
     });
     let pages = found.pages.into_iter().enumerate().map(|(ix, page)| {
+        let icon = timeline.link_previews.map(|_| {
+            site_icon(&page.home, timeline, cx).unwrap_or_else(|| {
+                Icon::new(IconName::Globe)
+                    .icon_size(IconSize::Small)
+                    .color(Color::Muted)
+                    .into_any_element()
+            })
+        });
         let name = SharedString::from(format!("web-{id}-{ix}"));
         let url = page.url;
         keep_press(
@@ -1864,10 +2287,11 @@ fn web_body(
                 .h(px(24.))
                 .flex()
                 .items_center()
-                .gap(px(12.))
+                .gap(px(9.))
                 .whitespace_nowrap()
                 .cursor_pointer()
                 .on_click(move |_, _, cx| cx.open_url(&url))
+                .children(icon)
                 .child(
                     div()
                         .flex_1()
@@ -1922,20 +2346,16 @@ fn web_body(
                 .child(summary)
         }));
     let (body, more) = cut_card(id, body, timeline, cx);
-    boxed(cx)
+    card_body(cx)
         .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
         .into_any_element()
 }
 
-fn boxed(cx: &App) -> gpui::Div {
-    let colors = &cx.theme().colors;
+// What's under a row in its card.
+fn card_body(cx: &App) -> gpui::Div {
     div()
-        .mt(px(2.))
-        .mb(px(8.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(colors.border)
-        .bg(colors.surface)
+        .border_t_1()
+        .border_color(cx.theme().colors.border)
         .overflow_hidden()
 }
 
@@ -1960,69 +2380,66 @@ fn line(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
-/// Verbatim lines, at most `MAX_LINES`: the last ones for a command (its errors come at the
-/// end), else the first. `toned` colours passes and failures; `failed` shows it all in red.
-fn lines(text: &str, tail: bool, toned: bool, failed: bool, cx: &App) -> gpui::Div {
+/// Verbatim lines, at most `MAX_LINES`; all in red if `failed`.
+fn lines(text: &str, failed: bool, cx: &App) -> gpui::Div {
     let colors = &cx.theme().colors;
     let all: Vec<&str> = text.trim_end().lines().collect();
     let hidden = all.len().saturating_sub(MAX_LINES);
-    let shown = if tail {
-        &all[hidden..]
-    } else {
-        &all[..all.len() - hidden]
-    };
-    let more = (hidden > 0).then(|| {
-        let what = if tail { "earlier" } else { "more" };
-        let noun = if hidden == 1 { "line" } else { "lines" };
-        line(format!("{hidden} {what} {noun}")).text_color(colors.muted)
-    });
-    let (before, after) = if tail { (more, None) } else { (None, more) };
+    let more = (hidden > 0)
+        .then(|| line(tools::plural(hidden, "more line", "more lines")).text_color(colors.muted));
     div()
         .flex()
         .flex_col()
         .when(failed, |this| this.text_color(colors.danger))
-        .children(before)
-        .children(shown.iter().map(|text| {
-            let tone = toned.then(|| tools::tone(text)).flatten();
-            line(text.to_string()).when_some(tone, |this, tone| {
-                this.text_color(match tone {
-                    tools::Tone::Pass => colors.success,
-                    tools::Tone::Fail => colors.danger,
-                })
-            })
-        }))
-        .children(after)
+        .children((all.iter().take(MAX_LINES)).map(|text| line(text.to_string())))
+        .children(more)
 }
 
-/// The last lines of a command still running, under its row.
-fn peek(output: &str, cx: &App) -> Option<AnyElement> {
+/// The last lines of a command still running, under its row: the newest bright, the oldest
+/// fading out once there's more above.
+fn live_output(output: &str, cx: &App) -> Option<AnyElement> {
     let colors = &cx.theme().colors;
-    let all: Vec<&str> = output.trim_end().lines().collect();
-    if all.is_empty() {
-        return None;
-    }
-    let shown = &all[all.len().saturating_sub(PEEK_LINES)..];
+    let all: Vec<&str> = (output.lines())
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let (last, _) = all.split_last()?;
+    let from = all.len().saturating_sub(LIVE_LINES);
+    let fade = (from > 0).then(|| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(LINE * 3.)
+            .rounded_t(CARD_RADIUS - px(1.))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(colors.surface, 0.),
+                linear_color_stop(colors.surface.opacity(0.), 1.),
+            ))
+    });
     Some(
         div()
-            .ml(INDENT)
-            .mb(px(4.))
-            .pl(px(10.))
-            .border_l_1()
+            .ml(CARD_EDGE + INDENT)
+            .mr(CARD_EDGE)
+            .mt(px(2.))
+            .mb(px(8.))
+            .relative()
+            .rounded(CARD_RADIUS)
+            .border_1()
             .border_color(colors.border)
-            .h(px(17. * PEEK_LINES as f32))
+            .bg(colors.surface)
             .overflow_hidden()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .font_family(MONOSPACE)
-            .text_size(px(11.5))
-            .line_height(px(17.))
-            .text_color(faint(cx))
-            .children(
-                shown
-                    .iter()
-                    .map(|text| line(text.to_string()).min_h(px(17.))),
+            .child(
+                code(cx)
+                    .children(
+                        all[from..all.len() - 1]
+                            .iter()
+                            .map(|text| line(text.to_string())),
+                    )
+                    .child(line(last.to_string()).text_color(colors.text)),
             )
+            .children(fade)
             .into_any_element(),
     )
 }
@@ -2049,8 +2466,21 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
                     .filter(|(_, call)| kinds.contains(&call.tool))
                     .count()
             };
+            let mut files: Vec<(String, Change)> = Vec::new();
+            for (_, call) in calls.iter().filter(|(_, call)| call.tool == ToolKind::Read) {
+                let path = tools::path_of(call).unwrap_or_else(|| tools::title(call));
+                if !files.iter().any(|(known, _)| is_same_path(known, &path)) {
+                    files.push((path, Change::default()));
+                }
+            }
+            // Named on the row, so not counted beside it.
+            let reads = if files.is_empty() {
+                count(&[ToolKind::Read])
+            } else {
+                0
+            };
             let summary = [
-                (count(&[ToolKind::Read]), "file", "files"),
+                (reads, "file", "files"),
                 (count(&[ToolKind::Search]), "search", "searches"),
                 (count(&[ToolKind::Fetch]), "page", "pages"),
             ]
@@ -2065,7 +2495,14 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
                 if live { "Exploring" } else { "Explored" },
             );
             row.live = live;
-            row.target = Some(Target::Soft(summary.into()));
+            if files.is_empty() {
+                row.target = Some(Target::Soft(summary.into()));
+            } else {
+                row.target = Some(Target::Files(files));
+                if !summary.is_empty() {
+                    row.notes.push(Note::Faint(summary.into()));
+                }
+            }
             row
         }
         RunKind::Edits => {
@@ -2084,11 +2521,7 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
                 } else {
                     tools::change(call)
                 };
-                let key = path.replace('\\', "/").to_lowercase();
-                match files
-                    .iter_mut()
-                    .find(|(p, _)| p.replace('\\', "/").to_lowercase() == key)
-                {
+                match (files.iter_mut()).find(|(known, _)| is_same_path(known, &path)) {
                     Some((_, total)) => *total += change,
                     None => files.push((path, change)),
                 }
@@ -2109,9 +2542,22 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
                 .count()
                 - denied;
             let mut row = Row::new(format!("run-{}", first.id), IconName::ToolShell, "Ran");
-            row.target = Some(Target::Soft(
-                tools::plural(calls.len(), "command", "commands").into(),
-            ));
+            let mut programs: Vec<String> = Vec::new();
+            for program in calls.iter().filter_map(|(_, call)| tools::program(call)) {
+                if !programs.contains(&program) {
+                    programs.push(program);
+                }
+            }
+            let count = tools::plural(calls.len(), "command", "commands");
+            if programs.is_empty() {
+                row.target = Some(Target::Soft(count.into()));
+            } else {
+                if programs.len() > PROGRAMS_SHOWN || programs.len() < calls.len() {
+                    row.notes.push(Note::Faint(count.into()));
+                }
+                programs.truncate(PROGRAMS_SHOWN);
+                row.target = Some(Target::Text(programs.join(", ").into()));
+            }
             if failed > 0 {
                 row.notes
                     .push(Note::Danger(format!("{failed} failed").into()));
@@ -2125,8 +2571,10 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
     };
     row.toggle = Some((timeline.openness(fold), fold));
     let body = timeline.body(fold, || {
+        // As wide as the cards in it, which are cut off at its sides while it moves.
         div()
-            .ml(px(6.))
+            .ml(CARD_EDGE + px(6.))
+            .mr(CARD_EDGE)
             .pl(px(15.))
             .border_l_1()
             .border_color(cx.theme().colors.border)
@@ -2139,11 +2587,17 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
             .into_any_element()
     });
     div()
+        .mx(-CARD_EDGE)
         .flex()
         .flex_col()
-        .child(row.render(timeline, cx))
+        .child(div().px(CARD_EDGE).child(row.render(timeline, cx)))
         .children(body)
         .into_any_element()
+}
+
+fn is_same_path(a: &str, b: &str) -> bool {
+    a.replace('\\', "/")
+        .eq_ignore_ascii_case(&b.replace('\\', "/"))
 }
 
 fn worked(

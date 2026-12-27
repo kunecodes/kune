@@ -1122,6 +1122,92 @@ async fn edits_and_writes_open_onto_their_diffs(cx: &mut TestAppContext) {
     setup.host.shutdown().await;
 }
 
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn reads_searches_and_commands_open_onto_their_cards(cx: &mut TestAppContext) {
+    let call = |name: &str, tool, input, output: String| ToolCall {
+        name: name.into(),
+        title: String::new(),
+        tool,
+        input,
+        output: Some(output),
+    };
+    let passes: String = (0..30).map(|n| format!("test a{n} ... ok\n")).collect();
+    let calls = vec![
+        call(
+            "Read",
+            ToolKind::Read,
+            serde_json::json!({ "file_path": "src/a.rs" }),
+            "    41\tfn a() {\n    42\t}\n".into(),
+        ),
+        call(
+            "Grep",
+            ToolKind::Search,
+            serde_json::json!({ "pattern": "b" }),
+            "src/a.rs:7:a(b)\nsrc/c.rs:9:b\n".into(),
+        ),
+        call(
+            "Bash",
+            ToolKind::Shell,
+            serde_json::json!({ "command": "cargo test", "description": "Run the tests" }),
+            format!("running 30 tests\n{passes}\ntest result: ok. 30 passed\n"),
+        ),
+    ];
+    let harness = FakeHarness::with_reply("Working").calling(calls).holding();
+    let (setup, view, store, thread_id, cx) = running_thread(harness, 5, cx).await;
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let _subscription = cx.update(|_, cx| {
+        let events = events.clone();
+        cx.subscribe(&view, move |_, event: &ThreadViewEvent, _| {
+            events.borrow_mut().push(event.clone())
+        })
+    });
+    let ids: Vec<_> = store.read_with(cx, |store, _| {
+        store.items().iter().map(|item| item.id).collect()
+    });
+    let click = |selector: String, cx: &mut VisualTestContext| {
+        let bounds = wait_for_bounds(selector.leak(), cx);
+        cx.simulate_click(bounds.center(), Default::default());
+        cx.run_until_parked();
+    };
+    let copy = |below: String, cx: &mut VisualTestContext| {
+        let row = wait_for_bounds(below.leak(), cx);
+        let code = gpui::point(row.center().x, row.bottom() + gpui::px(24.));
+        cx.simulate_click(code, Default::default());
+        cx.simulate_keystrokes(match cfg!(target_os = "macos") {
+            true => "cmd-a cmd-c",
+            false => "ctrl-a ctrl-c",
+        });
+        cx.read_from_clipboard().unwrap().text().unwrap()
+    };
+
+    click(format!("run-{}", ids[1]), cx);
+    click(format!("tool-{}", ids[1]), cx);
+    let copied = copy(format!("tool-{}", ids[1]), cx);
+    assert!(copied.contains("fn a() {\n}"), "{copied}");
+    click(format!("tool-{}", ids[1]), cx);
+
+    // A row for the file and one per line found.
+    click(format!("tool-{}", ids[2]), cx);
+    click(format!("found-{}-3", ids[2]), cx);
+    let place = ThreadViewEvent::OpenFile {
+        path: "src/c.rs".into(),
+        line: Some(9),
+    };
+    assert_eq!(events.take(), [place]);
+    click(format!("tool-{}", ids[2]), cx);
+
+    click(format!("tool-{}", ids[3]), cx);
+    let folded: &str = format!("more-{}-1", ids[3]).leak();
+    click(folded.to_owned(), cx);
+    wait_for_bounds(format!("more-{}-0", ids[3]).leak(), cx);
+    assert!(cx.debug_bounds(folded).is_none(), "the tests show");
+
+    interrupt(thread_id, cx).await;
+    setup.host.shutdown().await;
+}
+
 #[cfg(all(debug_assertions, windows))]
 #[gpui::test]
 async fn a_page_the_agent_made_opens_from_its_card(cx: &mut TestAppContext) {

@@ -31,6 +31,7 @@ pub struct DiffView<'a> {
     diff: &'a Diff,
     id: SharedString,
     header: Option<SharedString>,
+    frameless: bool,
     max_lines: Option<usize>,
     on_show_all: Option<OnShowAll>,
     on_add_line: Option<OnAddLine>,
@@ -43,6 +44,7 @@ impl<'a> DiffView<'a> {
             diff,
             id: id.into(),
             header: None,
+            frameless: false,
             max_lines: None,
             on_show_all: None,
             on_add_line: None,
@@ -53,6 +55,12 @@ impl<'a> DiffView<'a> {
     /// A bar with the file's path and counts, for a diff that nothing else names.
     pub fn header(mut self, path: impl Into<SharedString>) -> Self {
         self.header = Some(path.into());
+        self
+    }
+
+    /// Without its own border and background, for a diff that fills a card.
+    pub fn frameless(mut self) -> Self {
+        self.frameless = true;
         self
     }
 
@@ -96,6 +104,7 @@ impl<'a> DiffView<'a> {
                 })
                 .into_any_element(),
         };
+        let framed = !self.frameless;
         let more = (total > shown).then(|| {
             let id = self.element_id("show-all");
             show_all(id, total - shown, self.on_show_all, cx)
@@ -105,10 +114,12 @@ impl<'a> DiffView<'a> {
             .min_w_0()
             .flex()
             .flex_col()
-            .rounded(RADIUS)
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.surface)
+            .when(framed, |this| {
+                this.rounded(RADIUS)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.surface)
+            })
             .overflow_hidden()
             .children(header)
             .child(body)

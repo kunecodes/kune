@@ -12,8 +12,10 @@ What a workspace tab shows: a thread, a new thread's draft, or a subagent's read
 Timeline:
 
 - `blocks.rs`: `blocks` derives the rows (`Block`) from items, `splice` says which changed. `Fold` and `Folds` are what's open. `run_kind`, `finished_turn`, `stays_in_view` and `is_plumbing` decide what folds or hides.
-- `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_row` is a call's line, `tool_body` what it opens onto, `Row` any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`.
-- `tools.rs`: reads tool calls, without UI. Wording (`verbs`, and `own_wording` for calls that don't read by their kind: `kune_tool`, `codex_step`, `web_search`), `title`, `detail` (what an MCP call was about, from its input by `TELLING`), `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…) and for Claude Code's web searches (`web_answer`), `is_denied`, `failure`, `duration`.
+- `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_call` is a call: its line (`tool_row`) and what that opens onto (`tool_body`), one card while it's open. `live_output` is what's under a running command. `Row` is any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`.
+- `tools.rs`: reads tool calls, without UI. Wording (`verbs`, and `own_wording` for calls that don't read by their kind: `kune_tool`, `codex_step`, `web_search`), `title`, `purpose` (what a command is for, in the agent's words), `program` (a command in a word or two, for a run's row), `detail` (what an MCP call was about, from its input by `TELLING`), `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…) and for Claude Code's web searches (`web_answer`), `is_denied`, `failure`, `duration`.
+- `output.rs`: reads what calls gave back, without UI. `digest` cuts a command's output to what matters, `found_files` groups a search's by file and `matches` finds its pattern in a line, `read_lines` gets the code out of a read.
+- `mcp.rs`: an MCP call in plain words (`mcp_call`) and an answer that's a list (`listed_things`).
 - `motion.rs`: folds opening and closing (`Motion`, `Heights`, `reveal`). `arrival.rs`: new rows coming in, and the shelf's card changing what it shows (`Arrivals`, `rise`).
 - `changes.rs`: the line under a turn that changed files, the files it opens onto and their diffs (`Changes`, `render`). `file_diff`, a changed file's diff or why there's none, is also [`git_history`](git_history.md)'s.
 - `diagrams.rs`: mermaid diagrams in messages, drawn in the background by [`mermaid`](mermaid.md) (`load`, `diagram`).
@@ -190,6 +192,8 @@ While a title is generated, here or by `generate_title`, its thread is in the gl
 ## Changing things
 
 - **A Kune MCP tool's row:** its words in `tools::kune_tool`. Those that use apps have the agent's pointer as icon (`uses_apps`); `use_window` reads by the steps that were done (`use_verbs`, `steps_note`). To draw its answer, add a parser there and a body in `timeline::tool_body`. If it can open without any output or input, `has_body` must agree. The tool itself is in [`mcp`](mcp.md) (`tools.rs`) and `crates/host/src/mcp_backend.rs`.
+- **How an MCP tool reads:** by the rules in `mcp::mcp_call`, from a verb in its name (`VERBS`) and the words beside it. One that doesn't read well that way gets a line in `OWN`. A server with a mark of its own goes in `call_icon`, and then isn't named on the row (`is_github` in `tool_row`).
+- **What counts as a pass or a failure in a command's output:** `is_pass` and `starts_failure` in `output.rs`, and `tools::tone` for the colors.
 - **Another kind of tool call:** `ToolKind` in [`protocol`](protocol.md), set by the host's harness parsers. Here: `verbs`, `title`, `invocation` and `copy_text` in `tools.rs`, `tool_icon`, `tool_row` and `tool_body` in `timeline.rs`, `run_kind` in `blocks.rs`. An icon for one `ToolKind::Other` tool, by name, goes in `call_icon`.
 - **Another item kind:** `ItemKind` in `protocol`, then `render_block`, `is_line`, and `row_text` if it has text to copy.
 - **Another kind of row:** `Block`, `Block::items` and `blocks` in `blocks.rs`; `render_block` and `is_line` in `timeline.rs`; spacing in `render_row`. If hovering it should show a message's actions, `message_key`.
@@ -216,6 +220,9 @@ Timeline:
 - Folded work keeps in view what `stays_in_view` names: steered messages, shown images, subagents at work.
 - A row animates only if its item arrived live. Ones from a snapshot or a replay after reconnecting just show. Nothing moves with reduce motion.
 - One `TextSelection` covers the whole timeline. Controls over it need `keep_press`, or pressing them starts a selection.
+- A call's card reaches `CARD_EDGE` past its row on both sides, so opening it moves no text. Something moving is cut off at its own sides, so whatever holds calls (`run`) must be as wide as their cards.
+- A tool body draws no box of its own: it starts with `card_body`, and a diff in it is `frameless`.
+- A web search shows icons from its sites' own pages (`WebPage::home`), so a site isn't told which of its pages came up. A closed row asks only the few sites it shows (`shown_sites`).
 - Link previews that arrive while text is selected wait in `arrived_previews`, since titles change the offsets.
 - Tool calls have Claude Code's input shapes; the host converts Codex's.
 - `KUNE_TOOLS` must match the `mcp` crate's `NAME`, and `DENIALS` the texts the host and Claude Code answer a refusal with.

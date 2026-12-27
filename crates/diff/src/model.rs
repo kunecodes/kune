@@ -83,6 +83,36 @@ impl Diff {
         Self::new(hunks, vec![source], true)
     }
 
+    /// Unchanged lines of a file, numbered from `first` if that's known.
+    pub fn excerpt(path: &str, text: &str, first: Option<usize>) -> Self {
+        let mut lines = Vec::new();
+        let mut places = Vec::new();
+        let mut start = 0;
+        for (ix, whole) in text.split_inclusive('\n').enumerate() {
+            let line = whole.trim_end_matches(['\n', '\r']);
+            places.push((LineKind::Context, start..start + line.len()));
+            lines.push(Line {
+                kind: LineKind::Context,
+                number: first.map(|first| first + ix),
+                text: line.to_owned().into(),
+                tokens: Vec::new(),
+                changed: Vec::new(),
+            });
+            start += whole.len();
+        }
+        let source = Source {
+            language: language(path).to_owned(),
+            old: String::new(),
+            new: text.to_owned(),
+            lines: places,
+        };
+        let hunk = Hunk {
+            skipped: Some(0),
+            lines,
+        };
+        Self::new(vec![hunk], vec![source], false)
+    }
+
     fn new(hunks: Vec<Hunk>, sources: Vec<Source>, created: bool) -> Self {
         let count = |kind| {
             (hunks.iter().flat_map(|hunk| &hunk.lines))
@@ -447,6 +477,16 @@ mod tests {
                 format!("{number}{sign}{}", line.text)
             })
             .collect()
+    }
+
+    #[test]
+    fn an_excerpt_is_numbered_from_where_it_starts() {
+        let diff = Diff::excerpt("a.rs", "fn a() {\r\n}\n", Some(41));
+        assert_eq!(shown(&diff.hunks[0]), ["41 fn a() {", "42 }"]);
+        assert!(!diff.hunks[0].lines[0].tokens.is_empty());
+        assert_eq!((diff.added(), diff.removed()), (0, 0));
+        let unknown = Diff::excerpt("a.rs", "a", None);
+        assert_eq!(shown(&unknown.hunks[0]), [" a"]);
     }
 
     #[test]
