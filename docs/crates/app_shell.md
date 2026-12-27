@@ -43,7 +43,7 @@ After a restart each terminal gets a new shell, and each file opens again from i
 1. `sync` runs on every `Workspace` change. When `Workspace::active_files` gives another host or root, it starts `Client::watch_files` and calls `reset`.
 2. `load` lists a folder (`Client::list_directory`) into `open`, the map of open folders. `rebuild` flattens `open` into `rows`, which `uniform_list` draws with `row`.
 3. The watch's `FilesChanged` goes to `changed`, which re-reads the open folders it touches with `refresh`. A `rescan` re-reads all of them.
-4. New, rename and delete (`start_new`, `start_rename`, `open_delete_dialog`) call the client's `create_entry`, `rename_entry` and `trash_entry` through `run`, which re-reads the folder without waiting for the watcher.
+4. New, rename and delete (`start_new`, `start_rename`, `open_delete_dialog`) call the client's `create_entry`, `rename_entry` and `trash_entry` through `run`, which re-reads the folder without waiting for the watcher, and shows hidden files if what was made or renamed is now one (`has_dot_name`).
 5. `load_changes` asks for the files that differ from the last commit (`Client::list_changes`), after any file change and when the `GitWatch` says HEAD moved. `with_folders` adds the folders they're in, and `entry_color` gives the names their colors; an open folder has none, as its files show it.
 6. `search` asks the host (`Client::search_files`), and `result` draws the matches instead of rows. Results don't follow file changes.
 

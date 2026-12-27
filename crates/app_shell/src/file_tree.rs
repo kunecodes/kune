@@ -143,6 +143,10 @@ fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
+fn has_dot_name(path: &str) -> bool {
+    path.split('/').any(|name| name.starts_with('.'))
+}
+
 fn is_within(path: &str, dir: &str) -> bool {
     path == dir
         || dir.is_empty()
@@ -610,7 +614,7 @@ impl FileTree {
         let path = join(&draft.parent, &name);
         let directory = draft.kind == NewKind::Folder;
         let created = (files.client).create_entry(files.root, path, directory, cx);
-        self.run(draft.parent, created, cx);
+        self.run(draft.parent, Some(name), created, cx);
     }
 
     fn start_rename(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -676,7 +680,7 @@ impl FileTree {
             root: files.root,
             path: from.clone(),
         };
-        let renamed = (files.client).rename_entry(files.root, from, name, cx);
+        let renamed = (files.client).rename_entry(files.root, from, name.clone(), cx);
         let workbench = self.workbench.clone();
         let renamed = cx.spawn(async move |_, cx| {
             renamed.await?;
@@ -685,17 +689,31 @@ impl FileTree {
                 .ok();
             Ok(())
         });
-        self.run(parent, renamed, cx);
+        self.run(parent, Some(name), renamed, cx);
     }
 
     // Waits for a file operation on the host, then re-reads `dir` without waiting for the
-    // watcher.
-    fn run(&mut self, dir: String, op: Task<Result<(), ClientError>>, cx: &mut Context<Self>) {
+    // watcher. `made` is what's now in `dir`: hidden files show if it's one.
+    fn run(
+        &mut self,
+        dir: String,
+        made: Option<String>,
+        op: Task<Result<(), ClientError>>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
-            if let Err(error) = op.await {
+            let result = op.await;
+            if let Err(error) = &result {
                 tracing::warn!(dir, %error, "File operation failed");
             }
-            this.update(cx, |this, cx| this.refresh(dir, cx)).ok();
+            let hidden = result.is_ok() && made.is_some_and(|name| has_dot_name(&name));
+            this.update(cx, |this, cx| {
+                if hidden && !this.show_hidden {
+                    this.toggle_hidden(cx);
+                }
+                this.refresh(dir, cx);
+            })
+            .ok();
         })
         .detach();
     }
@@ -720,7 +738,7 @@ impl FileTree {
             return;
         };
         let trashed = (files.client).trash_entry(files.root, target.path, cx);
-        self.run(parent, trashed, cx);
+        self.run(parent, None, trashed, cx);
     }
 
     fn viewed(&self, window: &Window, cx: &App) -> Option<String> {
@@ -1216,7 +1234,10 @@ fn flatten(
             if rows.len() > start {
                 return;
             }
-            "Empty folder"
+            match items.is_empty() {
+                true => "Empty folder",
+                false => "Only hidden files",
+            }
         }
     };
     rows.push((depth, Row::Hint(hint)));
@@ -1479,6 +1500,39 @@ mod tests {
         assert!(!valid_name("../outside"));
         assert!(!valid_name("/etc/passwd"));
         assert!(!valid_name("./here"));
+    }
+
+    #[test]
+    fn a_folder_with_only_hidden_files_is_not_called_empty() {
+        let entry = DirEntry {
+            name: ".env".into(),
+            directory: false,
+            hidden: true,
+        };
+        let hint = |entries, show_hidden| {
+            let open = HashMap::from([(String::new(), directory("", Ok(entries)))]);
+            let mut rows = Vec::new();
+            flatten("", 0, show_hidden, &open, &mut rows);
+            match rows.pop() {
+                Some((_, Row::Hint(hint))) => Some(hint),
+                _ => None,
+            }
+        };
+        assert_eq!(hint(vec![], false), Some("Empty folder"));
+        assert_eq!(hint(vec![entry.clone()], false), Some("Only hidden files"));
+        assert_eq!(hint(vec![entry], true), None);
+    }
+
+    #[test]
+    fn dot_names_are_found_anywhere_in_a_new_path() {
+        for (path, expected) in [
+            (".env", true),
+            (".github/ci.yml", true),
+            ("a/.b/c", true),
+            ("a.b/c.rs", false),
+        ] {
+            assert_eq!(has_dot_name(path), expected, "{path}");
+        }
     }
 
     #[test]

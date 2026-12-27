@@ -43,23 +43,13 @@ pub fn find(root: &Path, query: &str, show_hidden: bool, cancelled: impl Fn() ->
                     && (show_hidden || !is_hidden(entry.file_name(), || entry.metadata().ok())))
         })
         .build();
-    for entry in walker {
-        if cancelled() {
-            break;
-        }
-        let Ok(entry) = entry else {
-            incomplete = true;
-            continue;
-        };
-        if !entry.file_type().is_some_and(|kind| kind.is_file()) {
-            continue;
-        }
-        let Ok(path) = entry.path().strip_prefix(root) else {
-            continue;
+    let mut add = |path: &Path, depth: usize, hidden: bool| {
+        let Ok(path) = path.strip_prefix(root) else {
+            return;
         };
         let key = path.to_string_lossy().replace('\\', "/").to_lowercase();
         if !words.iter().all(|word| key.contains(word)) {
-            continue;
+            return;
         }
         let name = key.rsplit('/').next().unwrap();
         let rank = if name == query {
@@ -71,11 +61,34 @@ pub fn find(root: &Path, query: &str, show_hidden: bool, cancelled: impl Fn() ->
         } else {
             3
         };
-        let hidden = show_hidden && is_hidden(entry.file_name(), || entry.metadata().ok());
-        best.push((rank, entry.depth(), key, path.to_owned(), hidden));
+        best.push((rank, depth, key, path.to_owned(), hidden));
         if best.len() > LIMIT {
             best.pop();
             truncated = true;
+        }
+    };
+    for entry in walker {
+        if cancelled() {
+            break;
+        }
+        let Ok(entry) = entry else {
+            incomplete = true;
+            continue;
+        };
+        let kind = entry.file_type();
+        if entry.depth() == 0 || kind.is_some_and(|kind| kind.is_dir()) {
+            if show_hidden {
+                for path in hidden_files(entry.path()) {
+                    add(&path, entry.depth() + 1, true);
+                }
+            }
+            continue;
+        }
+        // The hidden ones came with their folder.
+        if kind.is_some_and(|kind| kind.is_file())
+            && !(show_hidden && is_hidden(entry.file_name(), || entry.metadata().ok()))
+        {
+            add(entry.path(), entry.depth(), false);
         }
     }
     let (paths, hidden) = best
@@ -89,6 +102,17 @@ pub fn find(root: &Path, query: &str, show_hidden: bool, cancelled: impl Fn() ->
         truncated,
         incomplete,
     }
+}
+
+// Ignored ones too, like `.env`, which the walker leaves out. In a worktree `.git` is a file.
+fn hidden_files(dir: &Path) -> impl Iterator<Item = PathBuf> {
+    (std::fs::read_dir(dir).into_iter().flatten().flatten())
+        .filter(|item| {
+            item.file_name() != ".git"
+                && item.file_type().is_ok_and(|kind| kind.is_file())
+                && is_hidden(&item.file_name(), || item.metadata().ok())
+        })
+        .map(|item| item.path())
 }
 
 // For each of `ends`, the only file whose path is it or ends in it, a whole name at a time and
@@ -194,5 +218,30 @@ mod tests {
         );
         assert!(paths("absent").is_empty());
         assert!(find(root, "lib", true, || true).paths.is_empty());
+    }
+
+    #[test]
+    fn ignored_hidden_files_are_found_outside_ignored_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for dir in ["server", "node_modules", ".cache"] {
+            fs::create_dir(root.join(dir)).unwrap();
+            fs::write(root.join(dir).join(".env"), "").unwrap();
+        }
+        fs::write(
+            root.join(".gitignore"),
+            ".env\n*.log\nnode_modules\n.cache\n",
+        )
+        .unwrap();
+        fs::write(root.join(".git"), "gitdir: elsewhere").unwrap();
+        fs::write(root.join("a.log"), "").unwrap();
+        let found = find(root, ".env", true, || false);
+        assert_eq!(found.paths, [Path::new("server/.env")]);
+        assert_eq!(found.hidden, [true]);
+        assert_eq!(
+            find(root, "", true, || false).paths,
+            [Path::new(".gitignore"), Path::new("server/.env")]
+        );
+        assert!(find(root, "", false, || false).paths.is_empty());
     }
 }
