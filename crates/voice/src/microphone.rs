@@ -120,6 +120,8 @@ fn loudness(peak: f32) -> f32 {
 pub(crate) enum Control {
     Finish,
     Cancel,
+    Split,
+    Cut,
     // From the stream opened as this one, which can say so more than once.
     Lost(usize),
 }
@@ -159,17 +161,19 @@ pub(crate) fn open(
                 let control = loop {
                     match controls.recv() {
                         Ok(Control::Lost(opened)) if opened != feed.opened => {}
+                        Ok(Control::Split) => _ = jobs.send(Job::Split { session }),
+                        Ok(Control::Cut) => _ = jobs.send(Job::Cut { session }),
                         control => break control,
                     }
                 };
                 drop(open);
                 match control {
                     Ok(Control::Finish) => break Job::Finish { session },
-                    Ok(Control::Cancel) | Err(_) => break Job::Cancel { session },
                     Ok(Control::Lost(_)) => {
                         feed.opened += 1;
                         stream = reopen(chosen.as_ref(), &feed, &heard);
                     }
+                    _ => break Job::Cancel { session },
                 }
             };
             let _ = jobs.send(end);

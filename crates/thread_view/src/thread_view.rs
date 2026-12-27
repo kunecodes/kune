@@ -65,11 +65,11 @@ use crate::{
     composer_menu::{ComposerMenu, Entry, Picked},
     context,
     diagrams::{self, Diagrams},
-    dictation::{Dictation, Then},
+    dictation::{Dictation, Hold, Then},
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
     goal::{self, Pursuit},
     motion::{self, Heights, Measured, Motion},
-    placeholder::{LISTENING, Moment, NO_SOUND},
+    placeholder::{KEEP_HOLDING, LISTENING, Moment, NO_SOUND},
     questions::QuestionForm,
     row_action::row_action,
     secret::{SECRET_ICON, SecretForm, save_error},
@@ -515,6 +515,11 @@ pub struct ThreadView {
     pub(crate) dictation: Option<Dictation>,
     // Whether it was dictating when the mic button was last pressed.
     pub(crate) mic_was_on: bool,
+    pub(crate) mic_hold: Option<Hold>,
+    // How far the mic shows what it hears, and how far voice mode's color.
+    listens: Presence,
+    voiced: Presence,
+    filled: f32,
     // The mic button over the send button.
     takeover: Presence,
     place: ComposerPlace,
@@ -816,9 +821,7 @@ impl ThreadView {
                 &composer,
                 window,
                 |this, _, event, window, cx| match event {
-                    TextInputEvent::Submitted if this.dictation.is_some() => {
-                        this.finish_dictating(Then::Send, cx)
-                    }
+                    TextInputEvent::Submitted if this.dictation.is_some() => this.send_dictated(cx),
                     TextInputEvent::Submitted => this.send(cx),
                     TextInputEvent::WordTriggered { trigger, at } => {
                         this.open_menu(*trigger, *at, cx)
@@ -863,6 +866,15 @@ impl ThreadView {
             shape: Shape::default(),
             dictation: None,
             mic_was_on: false,
+            mic_hold: None,
+            listens: Presence::with_timing(composer::TAKEOVER, composer::TAKEOVER, |t| {
+                ease_out_quint()(t)
+            }),
+            filled: 0.,
+            // The hold has filled it already.
+            voiced: Presence::with_timing(Duration::ZERO, composer::TAKEOVER, |t| {
+                ease_out_quint()(t)
+            }),
             takeover: Presence::with_timing(composer::TAKEOVER, composer::TAKEOVER, |t| {
                 ease_out_quint()(t)
             }),
@@ -1912,14 +1924,14 @@ impl ThreadView {
         cx.notify();
     }
 
-    fn turn_running(&self, cx: &App) -> bool {
+    pub(crate) fn turn_running(&self, cx: &App) -> bool {
         self.store()
             .is_some_and(|store| store.read(cx).active_turn().is_some())
     }
 
     // A turn runs, or one was asked for and hasn't started yet; the host refuses an ordinary
     // message meanwhile.
-    fn agent_working(&self, cx: &App) -> bool {
+    pub(crate) fn agent_working(&self, cx: &App) -> bool {
         let Some(thread_id) = self.thread_id() else {
             return false;
         };
@@ -1940,7 +1952,12 @@ impl ThreadView {
         self.composer.read(cx).value().to_string()
     }
 
-    fn has_draft(&self, cx: &App) -> bool {
+    // A message was sent, and the thread doesn't have it yet.
+    pub(crate) fn on_its_way(&self) -> bool {
+        self.sending || self.echo.is_some()
+    }
+
+    pub(crate) fn has_draft(&self, cx: &App) -> bool {
         !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty()
     }
 
@@ -2046,6 +2063,7 @@ impl ThreadView {
         }
         let prompting = match self.suggestion(cx) {
             _ if self.hears_nothing() => (NO_SOUND.into(), None),
+            _ if self.held() > 0. => (KEEP_HOLDING.into(), None),
             _ if self.is_dictating() => (LISTENING.into(), None),
             Some(suggestion) => (
                 suggestion.text.clone().into(),
@@ -2092,6 +2110,10 @@ impl ThreadView {
     // While the agent works: queued for after its turn (commands always are), steered into the
     // turn, or put first in the queue and the turn stopped.
     pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
+        self.send_as(cx.settings().follow_up, cx);
+    }
+
+    pub(crate) fn send_as(&mut self, follow_up: FollowUp, cx: &mut Context<Self>) {
         if !self.can_send(cx) {
             return;
         }
@@ -2107,7 +2129,7 @@ impl ThreadView {
             return;
         }
         self.queue_held = false;
-        let follow_up = self.follows_up(cx).then(|| cx.settings().follow_up);
+        let follow_up = self.follows_up(cx).then_some(follow_up);
         let outgoing = self.take_outgoing(cx);
         let steer = match follow_up {
             None => false,
@@ -2383,6 +2405,38 @@ impl ThreadView {
             .ok();
         })
         .detach();
+    }
+
+    // Whether a message that interrupts goes at once. While a turn is still starting, or another
+    // such message waits for one to end, it would only go after the next turn.
+    pub(crate) fn can_interrupt(&self, cx: &App) -> bool {
+        let settled = self.turn_running(cx) || !self.agent_working(cx);
+        let waits = !self.queue_held && self.queue.iter().any(|queued| queued.first);
+        settled && !waits && !self.on_its_way()
+    }
+
+    // Every message the agent would go on with after a stop: steered ones it hasn't read, and
+    // those that interrupted it.
+    pub(crate) fn withdraw_unread(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id() else {
+            return;
+        };
+        self.queue.retain(|queued| !queued.first);
+        for steering in self.steering.iter().filter(|steering| steering.sent) {
+            let message_id = steering.message_id;
+            let withdrawn = self.client.withdraw_message(thread_id, message_id, cx);
+            cx.spawn(async move |this, cx| {
+                // It may have been read by now.
+                if withdrawn.await.is_ok() {
+                    this.update(cx, |this, cx| {
+                        (this.steering).retain(|steering| steering.message_id != message_id);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
     }
 
     // Into the running turn now, instead of after it.
@@ -3669,7 +3723,7 @@ impl ThreadView {
         }
     }
 
-    fn interrupt_turn(&mut self, take_back: bool, cx: &mut Context<Self>) {
+    pub(crate) fn interrupt_turn(&mut self, take_back: bool, cx: &mut Context<Self>) {
         let Some(thread_id) = self.thread_id() else {
             return;
         };
@@ -5109,10 +5163,12 @@ impl ThreadView {
         let frame = (self.shape).frame(self.composer.read(cx), has_attachments, window, cx);
         let focused = self.composer.focus_handle(cx).is_focused(window);
 
-        // While a turn runs it's Stop until there's something to send.
-        let mode = if self.turn_running(cx) && !self.has_draft(cx) {
+        // While a turn runs it's Stop until there's something to send, which voice mode does by itself.
+        let voice = self.is_in_voice_mode();
+        let mode = if self.turn_running(cx) && (voice || !self.has_draft(cx)) {
             SendMode::Stop {
-                keys: keymap::keys_for(&Interrupt, cx),
+                // Escape ends voice mode first.
+                keys: keymap::keys_for(&Interrupt, cx).filter(|_| !voice),
             }
         } else if self.lacks_project() {
             SendMode::Blocked("Add a project to send")
@@ -5140,13 +5196,28 @@ impl ThreadView {
             }),
             cx,
         );
-        let taken = self.takeover.step(self.is_dictating(), window, cx);
+        let dictating = self.is_dictating();
+        let taken = (self.takeover).step(dictating && !(voice && stop), window, cx);
+        let held = self.held();
+        if self.mic_hold.is_some() {
+            window.request_animation_frame();
+        }
+        if held > 0. || voice {
+            self.filled = if voice { 1. } else { held };
+        }
+        let look = composer::MicLook {
+            taken,
+            listens: self.listens.step(dictating, window, cx),
+            filled: self.filled,
+            voiced: self.voiced.step(voice || held > 0., window, cx),
+        };
         let mic = self.mic_mode(cx).map(|mode| {
             composer::mic_button(
                 mode,
-                taken,
+                look,
                 frame.control_radius,
                 cx.listener(|this, _, window, cx| this.press_mic(window, cx)),
+                cx.listener(|this, _, _, cx| this.release_mic(cx)),
                 cx.listener(|this, _, window, cx| this.click_mic(window, cx)),
                 cx,
             )

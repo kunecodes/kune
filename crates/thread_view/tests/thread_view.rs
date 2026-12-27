@@ -2965,7 +2965,7 @@ async fn dictation_goes_in_at_the_caret_as_one_step(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn enter_sends_once_the_last_words_are_there(cx: &mut TestAppContext) {
     let (setup, fake, view, store, cx) = dictating_thread(voice::Model::Ready, cx).await;
-    cx.update(|_, cx| cx.update_settings(|settings| settings.follow_up = FollowUp::Steer));
+    let first = store.read_with(cx, |store, _| store.active_turn().unwrap().turn_id);
     click_mic(cx);
     fake.hear(voice::Heard::Text("And the".into()));
     cx.run_until_parked();
@@ -2975,6 +2975,10 @@ async fn enter_sends_once_the_last_words_are_there(cx: &mut TestAppContext) {
     fake.hear(voice::Heard::Done("And the other one".into()));
     wait_for_store(&store, cx, |store| store.items().len() > 2);
     assert_eq!(user_texts(&store, cx), ["First", "And the other one"]);
+    // Whatever `follow_up` says, which is to queue.
+    store.read_with(cx, |store, _| {
+        assert!(store.interrupted_turns().contains(&first))
+    });
     view.read_with(cx, |view, cx| assert_eq!(view.composer_text(cx), ""));
     setup.host.shutdown().await;
 }
@@ -3019,5 +3023,97 @@ async fn without_a_speech_model_the_mic_opens_its_setting(cx: &mut TestAppContex
     click_mic(cx);
     assert_eq!(asked.get(), 1);
     view.read_with(cx, |view, _| assert!(!view.is_dictating()));
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+fn hold_mic(cx: &mut VisualTestContext) {
+    let mic = wait_for_bounds("composer-mic", cx).center();
+    cx.simulate_mouse_down(mic, gpui::MouseButton::Left, Default::default());
+    cx.executor().advance_clock(Duration::from_millis(500));
+    cx.run_until_parked();
+    cx.simulate_mouse_up(mic, gpui::MouseButton::Left, Default::default());
+    cx.run_until_parked();
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn holding_the_mic_sends_at_each_pause(cx: &mut TestAppContext) {
+    let (setup, fake, view, store, cx) = dictating_thread(voice::Model::Ready, cx).await;
+    let said = |text: &str| voice::Heard::Said(voice::Said::Message(text.into()));
+
+    click_mic(cx);
+    assert!(fake.is_listening() && !fake.splits());
+    hold_mic(cx);
+    assert!(fake.is_listening() && fake.splits());
+    // Stop stays in reach while the agent works.
+    let mic = wait_for_bounds("composer-mic", cx);
+    assert_eq!(mic.size.width, px(28.));
+    wait_for_bounds("composer-voice", cx);
+
+    fake.hear(voice::Heard::Text("And the".into()));
+    cx.run_until_parked();
+    let text = view.read_with(cx, |view, cx| view.composer_text(cx));
+    assert_eq!(text, "And the");
+    fake.hear(said("And the other one"));
+    fake.hear(voice::Heard::Text("um".into()));
+    fake.hear(voice::Heard::Said(voice::Said::Nothing));
+    // Right after it: it interrupts that one too, rather than wait for it.
+    fake.hear(said("Then this"));
+    for _ in 0..500 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        if user_texts(&store, cx).len() == 3 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    store.read_with(cx, |store, _| {
+        assert_eq!(store.interrupted_turns().len(), 2)
+    });
+    let sent = ["First", "And the other one", "Then this"];
+    assert_eq!(user_texts(&store, cx), sent);
+    view.read_with(cx, |view, cx| {
+        assert!(view.is_in_voice_mode());
+        assert_eq!(view.composer_text(cx), "");
+    });
+
+    fake.hear(voice::Heard::Text("One more".into()));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("enter");
+    assert_eq!(fake.cuts(), 1);
+    cx.simulate_keystrokes("escape");
+    assert!(!fake.is_listening());
+    fake.hear(voice::Heard::Done("One more thing".into()));
+    cx.run_until_parked();
+    let text = view.read_with(cx, |view, cx| view.composer_text(cx));
+    assert_eq!(text, "One more thing");
+    store.read_with(cx, |store, _| assert!(store.active_turn().is_some()));
+    setup.host.shutdown().await;
+}
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn saying_stop_stops_the_agent_and_sends_nothing(cx: &mut TestAppContext) {
+    let (setup, fake, view, store, cx) = dictating_thread(voice::Model::Ready, cx).await;
+    hold_mic(cx);
+    fake.hear(voice::Heard::Text("Stop".into()));
+    fake.hear(voice::Heard::Said(voice::Said::Stop));
+    wait_for_store(&store, cx, |store| store.active_turn().is_none());
+    assert_eq!(user_texts(&store, cx), ["First"]);
+    view.read_with(cx, |view, cx| {
+        assert!(view.is_in_voice_mode());
+        assert_eq!(view.composer_text(cx), "");
+    });
+
+    // With nothing to stop, a word of it isn't a message either.
+    fake.hear(voice::Heard::Said(voice::Said::Stop));
+    cx.run_until_parked();
+    assert_eq!(user_texts(&store, cx), ["First"]);
+
+    let wide = wait_for_bounds("composer-mic", cx);
+    assert_eq!(wide.size.width, px(62.));
+    click_mic(cx);
+    assert!(!fake.is_listening());
     setup.host.shutdown().await;
 }

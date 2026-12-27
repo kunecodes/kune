@@ -239,7 +239,13 @@ impl Voice {
         #[cfg(feature = "test-support")]
         if let Some(fake) = &self.fake {
             let (control, controls) = std::sync::mpsc::channel();
-            *fake.0.lock().unwrap() = Some((heard, controls));
+            *fake.0.lock().unwrap() = Some(FakeSession {
+                heard,
+                controls,
+                on: true,
+                splits: false,
+                cuts: 0,
+            });
             return Some((Listening::new(control, levels), events));
         }
         let jobs = self
@@ -290,6 +296,16 @@ impl Listening {
         let _ = self.control.send(Control::Finish);
     }
 
+    // Goes on until it's finished, with `Heard::Said` at each pause.
+    pub fn split(&self) {
+        let _ = self.control.send(Control::Split);
+    }
+
+    // `Heard::Said` now, without waiting for a pause.
+    pub fn cut(&self) {
+        let _ = self.control.send(Control::Cut);
+    }
+
     pub fn levels(&self) -> &Levels {
         &self.levels
     }
@@ -302,10 +318,13 @@ impl Drop for Listening {
 }
 
 #[cfg(feature = "test-support")]
-type FakeSession = (
-    futures::channel::mpsc::UnboundedSender<Heard>,
-    std::sync::mpsc::Receiver<Control>,
-);
+struct FakeSession {
+    heard: futures::channel::mpsc::UnboundedSender<Heard>,
+    controls: std::sync::mpsc::Receiver<Control>,
+    on: bool,
+    splits: bool,
+    cuts: usize,
+}
 
 // Stands in for the microphone and the model.
 #[cfg(feature = "test-support")]
@@ -316,25 +335,40 @@ pub struct Fake(Arc<std::sync::Mutex<Option<FakeSession>>>);
 impl Fake {
     pub fn hear(&self, heard: Heard) {
         let session = self.0.lock().unwrap();
-        let (heard_by, _) = session.as_ref().expect("nothing listens");
-        let _ = heard_by.unbounded_send(heard);
+        let session = session.as_ref().expect("nothing listens");
+        let _ = session.heard.unbounded_send(heard);
     }
 
     // Whether the microphone is on.
     pub fn is_listening(&self) -> bool {
+        self.sync();
+        self.0.lock().unwrap().as_ref().is_some_and(|s| s.on)
+    }
+
+    // Whether it says when there's a pause.
+    pub fn splits(&self) -> bool {
+        self.sync();
+        self.0.lock().unwrap().as_ref().is_some_and(|s| s.splits)
+    }
+
+    // How often it was told there's a pause.
+    pub fn cuts(&self) -> usize {
+        self.sync();
+        self.0.lock().unwrap().as_ref().map_or(0, |s| s.cuts)
+    }
+
+    fn sync(&self) {
         let mut session = self.0.lock().unwrap();
-        let Some((_, controls)) = session.as_ref() else {
-            return false;
+        let Some(session) = session.as_mut() else {
+            return;
         };
-        match controls.try_recv() {
-            Ok(Control::Finish) => {
-                // Still there, to say what's left.
-                let (heard, _) = session.take().unwrap();
-                *session = Some((heard, std::sync::mpsc::channel().1));
-                false
+        while let Ok(control) = session.controls.try_recv() {
+            match control {
+                Control::Split => session.splits = true,
+                Control::Cut => session.cuts += 1,
+                Control::Finish | Control::Cancel => session.on = false,
+                Control::Lost(_) => {}
             }
-            Err(std::sync::mpsc::TryRecvError::Empty) => true,
-            _ => false,
         }
     }
 }

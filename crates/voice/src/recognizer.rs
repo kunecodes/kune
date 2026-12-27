@@ -15,9 +15,10 @@ use sherpa_onnx::{
 use crate::{
     Heard, VoiceError,
     model::{DECODER, ENCODER, JOINER, TOKENS},
+    pauses::{Pause, Pauses, said},
 };
 
-const RATE: i32 = 16_000;
+pub(crate) const RATE: i32 = 16_000;
 // More are slower: they wait for each other.
 const THREADS: usize = 4;
 // The first word gets lost without some quiet before it.
@@ -40,6 +41,14 @@ pub(crate) enum Job {
         rate: i32,
         samples: Vec<f32>,
         peak: f32,
+    },
+    // From now on, `Heard::Said` at each pause.
+    Split {
+        session: u64,
+    },
+    // As if there was a pause now.
+    Cut {
+        session: u64,
     },
     Finish {
         session: u64,
@@ -110,6 +119,18 @@ fn run(dir: &Path, queue: mpsc::Receiver<Job>) {
                     current.listen(recognizer, rate, &samples, peak);
                 }
             }
+            Job::Split { session } => {
+                if let Some(current) = current.as_mut().filter(|current| current.id == session) {
+                    current.pauses = Some(Pauses::new());
+                }
+            }
+            Job::Cut { session } => {
+                if let (Some(recognizer), Some(current)) = (&recognizer, &mut current)
+                    && current.id == session
+                {
+                    current.cut(recognizer);
+                }
+            }
             Job::Finish { session } => {
                 if let (Some(recognizer), Some(current)) = (
                     &recognizer,
@@ -138,6 +159,7 @@ struct Session {
     heard: UnboundedSender<Heard>,
     text: String,
     quiet: f32,
+    pauses: Option<Pauses>,
 }
 
 impl Session {
@@ -150,6 +172,7 @@ impl Session {
             heard,
             text: String::new(),
             quiet: 0.,
+            pauses: None,
         }
     }
 
@@ -164,16 +187,45 @@ impl Session {
             self.resampler = LinearResampler::create(rate, RATE).map(|made| (rate, made));
         }
         if let Some((_, resampler)) = &self.resampler {
-            (self.stream).accept_waveform(RATE, &resampler.resample(samples, false));
+            let mut samples = resampler.resample(samples, false);
+            if let Some(pauses) = &mut self.pauses {
+                samples = pauses.pass(samples, &self.text);
+            }
+            self.stream.accept_waveform(RATE, &samples);
         }
-        if !recognizer.is_ready(&self.stream) {
-            return;
+        if recognizer.is_ready(&self.stream) {
+            let text = decode(recognizer, &self.stream);
+            if text != self.text {
+                self.text = text.clone();
+                let _ = self.heard.unbounded_send(Heard::Text(text));
+                if let Some(pauses) = &mut self.pauses {
+                    pauses.text_changed();
+                }
+            }
         }
-        let text = decode(recognizer, &self.stream);
-        if text != self.text {
-            self.text = text.clone();
-            let _ = self.heard.unbounded_send(Heard::Text(text));
+        match (self.pauses.as_ref()).and_then(|pauses| pauses.reached(&self.text)) {
+            Some(Pause::Message) => {
+                let _ = self.heard.unbounded_send(Heard::Said(said(&self.text)));
+                self.restart(recognizer);
+            }
+            Some(Pause::Noise) => self.restart(recognizer),
+            None => {}
         }
+    }
+
+    fn restart(&mut self, recognizer: &OnlineRecognizer) {
+        self.stream = recognizer.create_stream();
+        self.stream.accept_waveform(RATE, &silence(LEAD));
+        self.text.clear();
+        if let Some(pauses) = &mut self.pauses {
+            self.stream.accept_waveform(RATE, &pauses.restart());
+        }
+    }
+
+    fn cut(&mut self, recognizer: &OnlineRecognizer) {
+        let text = self.last_words(recognizer);
+        let _ = self.heard.unbounded_send(Heard::Said(said(&text)));
+        self.restart(recognizer);
     }
 
     fn note_silence(&mut self, seconds: f32, peak: f32) {
@@ -194,11 +246,15 @@ impl Session {
         }
     }
 
-    fn finish(mut self, recognizer: &OnlineRecognizer) {
+    fn last_words(&mut self, recognizer: &OnlineRecognizer) -> String {
         self.flush();
         self.stream.accept_waveform(RATE, &silence(TAIL));
         self.stream.input_finished();
-        let text = decode(recognizer, &self.stream);
+        decode(recognizer, &self.stream)
+    }
+
+    fn finish(mut self, recognizer: &OnlineRecognizer) {
+        let text = self.last_words(recognizer);
         let _ = self.heard.unbounded_send(Heard::Done(text));
     }
 }

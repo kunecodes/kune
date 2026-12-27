@@ -1,5 +1,6 @@
 mod microphone;
 mod model;
+mod pauses;
 mod recognizer;
 mod voice;
 
@@ -33,6 +34,8 @@ pub enum VoiceError {
 pub enum Heard {
     // Everything said since listening began. Later ones can change earlier words.
     Text(String),
+    // The user paused, with `Listening::split` or `cut`. What's said next starts from nothing.
+    Said(Said),
     // The last one, once `Listening::finish` has let the last words out.
     Done(String),
     // The chosen microphone isn't there, so it's this one.
@@ -41,4 +44,13 @@ pub enum Heard {
     Silent(bool),
     // It's over.
     Failed(VoiceError),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Said {
+    Message(String),
+    // Only that, however it's put.
+    Stop,
+    // Nothing, or only a sound like "um".
+    Nothing,
 }

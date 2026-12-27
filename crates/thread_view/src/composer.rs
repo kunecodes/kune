@@ -6,9 +6,9 @@ use std::{
 
 use gpui::{
     Action, Animation, AnimationExt, App, Bounds, ClickEvent, ElementId, Hsla, InteractiveElement,
-    IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, Window, canvas, div, ease_out_quint, fill, point,
-    prelude::FluentBuilder, px, size,
+    IntoElement, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, ease_out_quint, fill,
+    point, prelude::FluentBuilder, px, size,
 };
 use settings::{SendKey, Settings};
 use theme::ActiveTheme;
@@ -39,6 +39,7 @@ const MIC_GAP: Pixels = px(6.);
 pub(crate) const TAKEOVER: Duration = Duration::from_millis(260);
 const BAR: Pixels = px(2.);
 const BAR_HEIGHT: Pixels = px(16.);
+const BAR_PADDING: Pixels = px(5.);
 // A bar's height without any sound, of its height with the most.
 const BAR_MIN: f32 = 0.14;
 const BAR_FPS: f32 = 30.;
@@ -409,18 +410,28 @@ pub(crate) enum MicMode {
     // In percent.
     Downloading(u32),
     Idle,
-    On { levels: Levels },
+    On { levels: Levels, voice: bool },
     // The microphone is off, and the last words are on their way.
     Finishing,
 }
 
-// Together with the send button it's always as wide: `taken` is how far it's grown over it, from 0
-// to 1.
+// Each from 0 to 1.
+pub(crate) struct MicLook {
+    // How far it's grown over the send button. Together they're always as wide.
+    pub taken: f32,
+    // How far the bars have taken the icon's place.
+    pub listens: f32,
+    // Voice mode's color: how much of it is there, and how far across it goes.
+    pub voiced: f32,
+    pub filled: f32,
+}
+
 pub(crate) fn mic_button(
     mode: MicMode,
-    taken: f32,
+    look: MicLook,
     radius: Pixels,
     on_press: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    on_release: impl Fn(&MouseUpEvent, &mut Window, &mut App) + 'static,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> impl IntoElement {
@@ -434,7 +445,10 @@ pub(crate) fn mic_button(
         MicMode::Downloading(percent) => {
             Tooltip::new(format!("Downloading speech model, {percent}%"))
         }
-        MicMode::Idle | MicMode::Finishing => Tooltip::new("Dictate"),
+        MicMode::Idle | MicMode::Finishing => Tooltip::new("Dictate").meta("Hold for voice"),
+        MicMode::On { voice: true, .. } => {
+            Tooltip::new("End voice").meta("Say \"stop\" to stop the agent")
+        }
         MicMode::On { .. } => Tooltip::new("Finish dictating").meta(match cx.settings().send_key {
             SendKey::Enter => "Enter sends".to_owned(),
             SendKey::ModEnter => format!("{} sends", keys_text("secondary-enter")),
@@ -446,7 +460,7 @@ pub(crate) fn mic_button(
     };
     let icon = match mode {
         // Usually over before the button is back.
-        MicMode::Finishing if taken == 0. => {
+        MicMode::Finishing if look.listens == 0. => {
             Spinner::new().size(IconSize::Medium).into_any_element()
         }
         _ => Icon::new(IconName::Microphone)
@@ -465,29 +479,64 @@ pub(crate) fn mic_button(
             .opacity(opacity.clamp(0., 1.))
     };
     let levels = match mode {
-        MicMode::On { levels } => levels,
+        MicMode::On { levels, .. } => levels,
         _ => Levels::default(),
     };
+    let width = CONTROL + (CONTROL + MIC_GAP) * look.taken;
+    let on_release = Rc::new(on_release);
+    let released = on_release.clone();
     div()
         .id(ID)
         .debug_selector(|| ID.into())
         .group(ID)
         .relative()
         .flex_none()
-        .w(CONTROL + (CONTROL + MIC_GAP) * taken)
+        .w(width)
         .h(CONTROL)
         .rounded(radius)
         .overflow_hidden()
         .cursor_pointer()
-        .bg(hover.opacity(hover.a * taken))
+        .bg(hover.opacity(hover.a * look.listens))
         .hover(move |style| style.bg(hover))
         .on_mouse_down(MouseButton::Left, on_press)
-        .on_click(on_click)
-        .when(taken < 0.5, |this| {
-            this.child(layer(1. - 2. * taken).child(icon))
+        .on_mouse_up(MouseButton::Left, move |event, window, cx| {
+            on_release(event, window, cx)
         })
-        .when(taken > 0., |this| {
-            this.child(layer(2. * taken - 1.).child(waveform(levels, text, cx)))
+        .on_mouse_up_out(MouseButton::Left, move |event, window, cx| {
+            released(event, window, cx)
+        })
+        .on_click(on_click)
+        .when(look.listens < 0.5, |this| {
+            this.child(layer(1. - 2. * look.listens).child(icon))
+        })
+        .when(look.listens > 0., |this| {
+            let bars = waveform("composer-waveform", levels.clone(), width, text, cx);
+            this.child(layer(2. * look.listens - 1.).child(bars))
+        })
+        .when(look.voiced > 0., |this| {
+            let color = colors.accent_fg;
+            // As wide as the button, so its bars cover the others however far it is.
+            let bars = div()
+                .w(width)
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(waveform("composer-voice", levels, width, color, cx));
+            this.child(
+                div()
+                    .debug_selector(|| "composer-voice".into())
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .h_full()
+                    .w(width * look.filled)
+                    .overflow_hidden()
+                    .rounded(radius)
+                    .bg(colors.accent)
+                    .opacity(look.voiced)
+                    .child(bars),
+            )
         })
         .with_tooltip(tooltip.side(Side::Top))
 }
@@ -505,32 +554,46 @@ pub(crate) fn beside_mic(send: impl IntoElement, taken: f32) -> impl IntoElement
         .when(taken < 1., |this| this.child(send))
 }
 
-fn waveform(levels: Levels, color: Hsla, cx: &App) -> impl IntoElement {
-    let count = BARS as f32;
-    let root = div().w(BAR * (count * 2. - 1.)).h(BAR_HEIGHT);
+// Only the bars in the middle, if the button is too narrow for all.
+fn waveform(
+    id: &'static str,
+    levels: Levels,
+    width: Pixels,
+    color: Hsla,
+    cx: &App,
+) -> impl IntoElement {
+    let room = width - BAR_PADDING * 2.;
+    let root = div()
+        .flex_none()
+        .w(BAR * (BARS as f32 * 2. - 1.))
+        .h(BAR_HEIGHT);
     if cx.reduce_motion() {
         return root
-            .child(bars(move || [0.5; BARS], color))
+            .child(bars(move || [0.5; BARS], room, color))
             .into_any_element();
     }
     let animation = Animation::new(Duration::from_secs(1))
         .repeat()
         .with_max_fps(BAR_FPS);
-    root.with_animation("composer-waveform", animation, move |root, _| {
+    root.with_animation(id, animation, move |root, _| {
         let levels = levels.clone();
-        root.child(bars(move || levels.bars(Instant::now()), color))
+        root.child(bars(move || levels.bars(Instant::now()), room, color))
     })
     .into_any_element()
 }
 
-fn bars(of: impl FnOnce() -> [f32; BARS] + 'static, color: Hsla) -> impl IntoElement {
+fn bars(of: impl FnOnce() -> [f32; BARS] + 'static, room: Pixels, color: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
+            let center = bounds.center();
             for (i, level) in of().into_iter().enumerate() {
-                let height = bounds.size.height * (BAR_MIN + (1. - BAR_MIN) * level);
                 let x = bounds.left() + BAR * (2 * i) as f32;
-                let bar = Bounds::new(point(x, bounds.center().y - height / 2.), size(BAR, height));
+                if (x + BAR / 2. - center.x).abs() + BAR / 2. > room / 2. {
+                    continue;
+                }
+                let height = bounds.size.height * (BAR_MIN + (1. - BAR_MIN) * level);
+                let bar = Bounds::new(point(x, center.y - height / 2.), size(BAR, height));
                 window.paint_quad(fill(bar, color).corner_radii(BAR / 2.));
             }
         },

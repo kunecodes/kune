@@ -8,7 +8,8 @@ The microphone and speech to text, for the device whose window it is. Nothing sa
 - `src/model.rs`: which model (`NAME`, `URL`, `FILES`, `SIZE`), and `Store`: is it installed, the download, the removal. Blocking.
 - `src/microphone.rs`: `Microphones::find`; `open`, a microphone on a thread of its own; `Levels`, how loud it was lately, for the bars in the composer.
 - `src/recognizer.rs`: the thread with the model. `run` takes `Job`s, a `Session` is one time listening.
-- `src/lib.rs`: `Heard`, `VoiceError`.
+- `src/pauses.rs`: `Pauses`, where one message ends and the next begins; `said`, what a message comes to (`Said`): one to send, "stop", or only an "um".
+- `src/lib.rs`: `Heard`, `Said`, `VoiceError`.
 
 ## How it works
 
@@ -17,6 +18,8 @@ The microphone and speech to text, for the device whose window it is. Nothing sa
 **Listening.** `Voice::listen` starts a session on the recognizer's thread and opens the microphone, both at once: loading the model takes seconds, and what's heard meanwhile waits in the queue. The microphone sends `Job::Audio` as it comes; every 160 ms the model has a step's worth, and the text goes out as `Heard::Text` if it changed. It's always the whole text, and later ones can change earlier words.
 
 `Listening::finish` closes the microphone, lets the last words out and ends with `Heard::Done`. Dropping it closes the microphone without. The model is unloaded after `UNLOAD_AFTER` without use.
+
+**Pauses.** After `Listening::split`, which can come at any time, each pause gives a `Heard::Said`, and the text starts from nothing with a new stream. `Listening::cut` is a pause made by hand. A pause is time without a new word, counted in audio, so a slow computer doesn't shorten it. It's shortest after a lone "stop", and put off a little if it's loud again already. Between two messages the model gets nothing until it's louder than the room (`Pauses::pass`), then also the half second before that: voice mode can be on for an hour, and the model keeps up to four cores busy about half the time while it works.
 
 **The microphone** is `DeviceSettings::microphone`, or the system's. If the chosen one isn't there, or is unplugged while listening, it's the system's (`Heard::Fallback`); the next session tries the chosen one again. `Heard::Silent` says when nothing at all comes in, as from a muted headset.
 
@@ -28,6 +31,7 @@ The microphone and speech to text, for the device whose window it is. Nothing sa
 ## Gotchas
 
 - `LEAD` and `TAIL` are silence put around what's said. Without them the model misses a lone first word, and cuts the last one's end.
+- The model rarely ends a sentence with a full stop until more is said, so `AFTER_WORDS` is the pause that usually counts. Shorter cuts people off while they think.
 - cpal puts each thread it's used on in COM's single-threaded mode, for good. Never use it on the background executor: that's Windows' own pool, and Windows opens the default audio devices on it too, which then fails with "Cannot change thread mode after it is set". `start` opens the default microphone by its ID for the same reason, in case something else does that.
 - cpal's streams can't change threads on every system, so the one that opens a microphone keeps it.
 - `tokens.txt` is handed over as bytes. By path, the library opens it in Windows' own encoding, which fails for a user name like Jörg.
@@ -36,4 +40,4 @@ The microphone and speech to text, for the device whose window it is. Nothing sa
 
 ## Tests
 
-`cargo test -p voice`: the download against a local server, the levels and the names. Nothing covers the real model or a real microphone: try those in the app.
+`cargo test -p voice`: the download against a local server, the levels, the names, the pauses and what counts as "stop". Nothing covers the real model or a real microphone: try those in the app.

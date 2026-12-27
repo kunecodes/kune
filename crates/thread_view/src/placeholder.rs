@@ -55,6 +55,7 @@ impl Moment {
 }
 
 pub(crate) const LISTENING: &str = "Listening";
+pub(crate) const KEEP_HOLDING: &str = "Keep holding for voice";
 pub(crate) const NO_SOUND: &str = "No sound from the microphone";
 
 fn sigil(line: &str) -> Option<char> {
