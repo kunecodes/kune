@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem
+    url: https://github.com/kunecodes/kune/security/advisories/new
+    about: Report it privately, so it can be fixed before others know about it
