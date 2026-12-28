@@ -1627,7 +1627,12 @@ mod tests {
         });
         open("b", cx);
         assert_eq!(tabs(&sidebar, cx).0.len(), 4);
-        cx.simulate_keystrokes("ctrl-w");
+        let close = if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-w"
+        };
+        cx.simulate_keystrokes(close);
         assert_eq!(tabs(&sidebar, cx).0.len(), 3);
     }
 
