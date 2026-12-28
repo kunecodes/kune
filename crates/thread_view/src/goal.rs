@@ -3,7 +3,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
 };
 use protocol::{Goal, GoalCheck, GoalVerdict, HarnessId, Item, Timestamp};
-use ui::{Color, IconName, LabeledDivider, ShelfLine, Text, TextSize};
+use ui::{Color, IconName, LabeledDivider, ShelfLine, Text, TextSize, Tooltip};
 
 use crate::{ThreadView, row_action::row_action, timeline::timeline_marker, tools};
 
@@ -59,7 +59,7 @@ pub(crate) fn item(
     let clear = row_action(
         "goal-clear",
         IconName::WindowClose,
-        tooltip,
+        Tooltip::new(tooltip),
         cx.listener(|this, _, _, cx| this.clear_goal(cx)),
     );
     let line = ShelfLine::new("goal", IconName::Flag, "Goal", condition)

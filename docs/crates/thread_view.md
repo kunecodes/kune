@@ -6,7 +6,7 @@ What a workspace tab shows: a thread, a new thread's draft, or a subagent's read
 
 `src/`, by concern:
 
-- `lib.rs`: the actions (`Interrupt`, `CycleAccess`, `AcceptSuggestion`, approvals), `init`, key contexts, exports.
+- `lib.rs`: the actions (`Interrupt`, `SteerQueued`, `StopAndSendQueued`, `CycleAccess`, `AcceptSuggestion`, approvals), `init`, key contexts, exports.
 - `thread_view.rs`: `ThreadView`, its state and all flows ([below](#inside-thread_viewrs)).
 
 Timeline:
@@ -117,7 +117,7 @@ A subagent's view has no trail: its bar has the mark, and names the step (`tools
 
 Both are the last rows of the timeline, as messages with a dashed border, or a solid one and a fill once steered (`Block::Waiting`), steered ones first. Each has an `Item` made for it when it's sent (`Outgoing::message`), as `user_message` draws items. They aren't the thread's, so `sync_blocks` adds them from `waiting_messages`, and `render` calls it when they aren't what the rows show (`shows_waiting`). What each can do is worked out when it's drawn (`waiting_look`), and its buttons show on hover, beside it. Sending one scrolls to the end.
 
-Both have "Stop and send" (`stop_and_send`) and "Remove" (`remove_message`). Stopping puts a queued message first; a steered one the agent already has and goes on with by itself. Removing a steered one asks the host (`Client::withdraw_message`), and if the agent has read it by then, it shows in the timeline.
+Both have "Stop and send" (`stop_and_send`) and "Remove" (`remove_message`). The shortcuts `SteerQueued` and `StopAndSendQueued` act on the first one that can (`next_waiting`), and only its tooltips show the keys. Stopping puts a queued message first; a steered one the agent already has and goes on with by itself. Removing a steered one asks the host (`Client::withdraw_message`), and if the agent has read it by then, it shows in the timeline.
 
 **Starting early:** while something is being written, `prepare` calls `Client::prepare_session`, as agents take seconds to come up. It repeats, since the host ends a session nothing comes for.
 

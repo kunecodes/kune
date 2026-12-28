@@ -8,7 +8,7 @@ use ui::{Button, ButtonSize, ButtonVariant, IconName, Side, Tooltip, TooltipExt,
 pub(crate) fn row_action(
     id: impl Into<SharedString>,
     icon: IconName,
-    tooltip: &'static str,
+    tooltip: Tooltip,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let id = id.into();
@@ -17,6 +17,6 @@ pub(crate) fn row_action(
         .size(ButtonSize::XSmall)
         .variant(ButtonVariant::Ghost)
         .on_click(on_click)
-        .with_tooltip(Tooltip::new(tooltip).side(Side::Top));
+        .with_tooltip(tooltip.side(Side::Top));
     keep_press(div().debug_selector(move || id.to_string()).flex_none()).child(button)
 }

@@ -1669,6 +1669,36 @@ async fn a_queued_message_can_stop_the_turn_and_go_first(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn shortcuts_steer_or_send_the_first_queued_message(cx: &mut TestAppContext) {
+    let (setup, view, store, thread_id, cx) = busy_thread(FollowUp::Queue, cx).await;
+    cx.update(|_, cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+    });
+    for text in ["Second", "Third", "Fourth"] {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+    }
+
+    cx.simulate_keystrokes("secondary-shift-enter");
+    cx.condition(&store, |store, _| store.items().len() == 3)
+        .await;
+    assert_eq!(user_texts(&store, cx), ["First", "Second"]);
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 2);
+    settle(cx);
+
+    cx.simulate_keystrokes("secondary-alt-enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 5 && store.active_turn().is_some()
+    })
+    .await;
+    assert_eq!(user_texts(&store, cx), ["First", "Second", "Third"]);
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 1);
+    interrupt(thread_id, cx).await;
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
 async fn an_interrupting_message_stops_the_turn_and_goes_next(cx: &mut TestAppContext) {
     let (setup, _view, store, thread_id, cx) = busy_thread(FollowUp::Interrupt, cx).await;
 

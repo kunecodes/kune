@@ -52,7 +52,8 @@ use voice::Voice;
 
 use crate::{
     AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DICTATING,
-    DenyApproval, FinishDictating, Interrupt, StopSession, access, action,
+    DenyApproval, FinishDictating, Interrupt, SteerQueued, StopAndSendQueued, StopSession, access,
+    action,
     approval::Ask,
     arrival::{self, Arrivals},
     attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
@@ -2785,6 +2786,8 @@ impl ThreadView {
                 steer: false,
                 interrupt: steering.sent && interrupt,
                 remove: steering.sent,
+                steer_keys: None,
+                interrupt_keys: None,
             },
             None => {
                 let command = (self.queue.iter())
@@ -2798,9 +2801,45 @@ impl ThreadView {
                     steer: can_steer && !command,
                     interrupt,
                     remove: true,
+                    steer_keys: None,
+                    interrupt_keys: None,
                 }
             }
         })
+    }
+
+    // The messages the shortcuts act on: the first that can.
+    fn next_to_steer(&self, cx: &App) -> Option<usize> {
+        self.next_waiting(|look| look.steer, cx)
+    }
+
+    fn next_to_stop_for(&self, cx: &App) -> Option<usize> {
+        self.next_waiting(|look| look.interrupt, cx)
+    }
+
+    fn next_waiting(&self, can: impl Fn(&Waiting) -> bool, cx: &App) -> Option<usize> {
+        self.waiting_messages()
+            .map(|(id, _)| id)
+            .find(|id| self.waiting_look(*id, cx).is_some_and(|look| can(&look)))
+    }
+
+    fn on_steer_queued(&mut self, _: &SteerQueued, _: &mut Window, cx: &mut Context<Self>) {
+        match self.next_to_steer(cx) {
+            Some(id) => self.steer_queued(id, cx),
+            None => cx.propagate(),
+        }
+    }
+
+    fn on_stop_and_send_queued(
+        &mut self,
+        _: &StopAndSendQueued,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.next_to_stop_for(cx) {
+            Some(id) => self.stop_and_send(id, cx),
+            None => cx.propagate(),
+        }
     }
 
     fn source_item(title: &str, removable: bool, cx: &mut Context<Self>) -> ShelfLine {
@@ -2810,7 +2849,7 @@ impl ThreadView {
                 line.action(row_action(
                     "source-remove",
                     IconName::WindowClose,
-                    "Start without it",
+                    Tooltip::new("Start without it"),
                     cx.listener(|this, _, window, cx| {
                         this.drop_source(cx);
                         this.focus_composer(window, cx);
@@ -2835,7 +2874,7 @@ impl ThreadView {
             .action(row_action(
                 "usage-dismiss",
                 IconName::WindowClose,
-                "Hide",
+                Tooltip::new("Hide"),
                 cx.listener(move |this, _, window, cx| {
                     usage_notice::dismiss(host, harness.clone(), &limit, cx);
                     this.focus_composer(window, cx);
@@ -4762,7 +4801,15 @@ impl ThreadView {
         let now = Instant::now();
         let echo = self.echo.as_ref().map(|echo| &echo.message);
         let waiting = match block {
-            Block::Waiting { id, .. } => self.waiting_look(*id, cx),
+            Block::Waiting { id, .. } => self.waiting_look(*id, cx).map(|look| Waiting {
+                steer_keys: (self.next_to_steer(cx) == Some(*id))
+                    .then(|| keymap::keys_for(&SteerQueued, cx))
+                    .flatten(),
+                interrupt_keys: (self.next_to_stop_for(cx) == Some(*id))
+                    .then(|| keymap::keys_for(&StopAndSendQueued, cx))
+                    .flatten(),
+                ..look
+            }),
             _ => None,
         };
         let timeline = Timeline {
@@ -5522,6 +5569,8 @@ impl Render for ThreadView {
             .key_context(CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::interrupt))
+            .on_action(cx.listener(Self::on_steer_queued))
+            .on_action(cx.listener(Self::on_stop_and_send_queued))
             .on_action(cx.listener(Self::stop_session))
             .on_action(cx.listener(Self::allow))
             .on_action(cx.listener(Self::allow_for_session))

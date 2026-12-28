@@ -164,6 +164,9 @@ pub(crate) struct Waiting<'a> {
     pub steer: bool,
     pub interrupt: bool,
     pub remove: bool,
+    // Set on the message the shortcut acts on.
+    pub steer_keys: Option<SharedString>,
+    pub interrupt_keys: Option<SharedString>,
 }
 
 // The row under a running turn.
@@ -3157,6 +3160,13 @@ fn user_message(
         .into_any_element()
 }
 
+fn with_keys(title: &'static str, keys: &Option<SharedString>) -> Tooltip {
+    match keys {
+        Some(keys) => Tooltip::new(title).keybinding(keys.clone()),
+        None => Tooltip::new(title),
+    }
+}
+
 fn waiting_actions(waiting: &Waiting, cx: &Context<ThreadView>) -> impl IntoElement {
     let id = waiting.id;
     div()
@@ -3167,7 +3177,7 @@ fn waiting_actions(waiting: &Waiting, cx: &Context<ThreadView>) -> impl IntoElem
             this.child(row_action(
                 format!("message-steer-{id}"),
                 IconName::ArrowRight,
-                "Steer",
+                with_keys("Steer", &waiting.steer_keys),
                 cx.listener(move |this, _, _, cx| this.steer_queued(id, cx)),
             ))
         })
@@ -3175,7 +3185,7 @@ fn waiting_actions(waiting: &Waiting, cx: &Context<ThreadView>) -> impl IntoElem
             this.child(row_action(
                 format!("message-interrupt-{id}"),
                 IconName::ArrowUp,
-                "Stop and send",
+                with_keys("Stop and send", &waiting.interrupt_keys),
                 cx.listener(move |this, _, _, cx| this.stop_and_send(id, cx)),
             ))
         })
@@ -3183,7 +3193,7 @@ fn waiting_actions(waiting: &Waiting, cx: &Context<ThreadView>) -> impl IntoElem
             this.child(row_action(
                 format!("message-remove-{id}"),
                 IconName::WindowClose,
-                "Remove",
+                Tooltip::new("Remove"),
                 cx.listener(move |this, _, _, cx| this.remove_message(id, cx)),
             ))
         })
