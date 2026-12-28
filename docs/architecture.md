@@ -38,7 +38,7 @@ kune ─► app_shell ─► sidebar, command_palette, notifications ─► work
 | `kune-relay` | A single-thread tokio runtime with the link and its channels (`remote/src/link.rs`), only while signed in. |
 | `terminal-read`, `-write`, `-wait` | Three threads per open terminal (`host/src/terminals.rs`), as each blocks on the shell. |
 | Short-lived threads | The sign-in's loopback listener (`account`), an update's download and handoff (`updater`), and `kune-host-shutdown` at quit. |
-| Child processes | One agent per session: `claude` or `codex app-server`. A shell per open terminal. |
+| Child processes | One agent per session: `claude`, `codex app-server` or `grok agent stdio`. A shell per open terminal. |
 
 `client` uses only tokio's `sync` channels, which need no runtime, so nothing in the UI may assume a tokio runtime is there.
 
@@ -87,7 +87,7 @@ Meanwhile `host/src/providers.rs: load` looks up which agents are installed and 
 3. `client.rs: request` sends it and waits for the `Response` with its `RequestId`.
 4. `host/src/connection.rs: serve` → `policy.rs: check` → `commands.rs: handle` → `Core::owner` → the thread's `Owner::command` in `host/src/thread.rs`.
 5. `Owner::start_session` takes the agent started while the user typed, or starts one (`warm.rs: take_or_launch` → `Harness::start`). The early start is `ThreadView::prepare` → `PrepareSession` → `warm.rs: prepare`.
-6. `harness/process.rs: Process::run` writes to the CLI and gives each line of its output to the adapter's parser (`harness/claude_code/parser.rs`, `harness/codex/parser.rs`), which makes `ThreadEvent`s and `ThreadDelta`s.
+6. `harness/process.rs: Process::run` writes to the CLI and gives each line of its output to the adapter's parser (`harness/claude_code/parser.rs`, `harness/codex/parser.rs`, `harness/grok/parser.rs`), which makes `ThreadEvent`s and `ThreadDelta`s.
 7. `Owner::on_output` → `emit` stores the event, applies it and broadcasts it; text goes through `buffer_delta` and `flush` and is never stored. `sync_status` passes a new status on to the host stream.
 8. `connection.rs: forward_thread` → `client.rs: apply_run` → `ThreadStore::apply_event` / `apply_delta` → `ThreadStoreEvent`.
 9. `ThreadView::on_store_event` marks rows dirty; `sync_blocks` turns items into rows (`blocks.rs: blocks`) and splices the list; `timeline.rs: render_block` draws them.
@@ -213,7 +213,7 @@ A host event instead: `HostEvent`, `HostState::apply`, `Core::emit`, `client/src
 **A harness feature**
 
 1. `host/src/harness.rs`: a method on `Harness` with a default that says it's unsupported, or a field of `StartOptions`, or a `HarnessInput`.
-2. `harness/claude_code.rs` and `harness/codex.rs` with their folders, and `harness/fake.rs` so it can be tested without a CLI.
+2. `harness/claude_code.rs`, `harness/codex.rs` and `harness/grok.rs` with their folders, and `harness/fake.rs` so it can be tested without a CLI.
 3. If the UI must know who has it: a flag on `HarnessInfo` in `protocol/src/model.rs`, like `skills`. Views go by the flags. The exceptions are per-CLI lists and words: `thread_view/src/commands.rs` (slash commands), `thread_view/src/tools.rs` and `settings_ui/src/providers.rs`.
 4. If it changes how the process starts: `LaunchSpec` and `Wanted` in `host/src/warm.rs`, **or an agent started early is used without it**.
 

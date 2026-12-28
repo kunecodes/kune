@@ -1137,6 +1137,12 @@ fn install(harness: &HarnessId) -> Option<(&'static str, &'static str)> {
             false => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
         };
         Some((command, "https://developers.openai.com/codex/cli"))
+    } else if *harness == HarnessId::GROK {
+        let command = match cfg!(windows) {
+            true => "irm https://x.ai/cli/unified/install.ps1 | iex",
+            false => "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+        };
+        Some((command, "https://docs.grok.com/build/overview"))
     } else {
         None
     }

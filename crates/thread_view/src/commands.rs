@@ -82,12 +82,15 @@ const CODEX: &[SlashCommand] = &[
     },
 ];
 
+const GROK: &[SlashCommand] = &[COMPACT];
+
 pub(crate) const SKILL_ICON: IconName = IconName::LightbulbBolt;
 
 fn all(harness: &HarnessId) -> &'static [SlashCommand] {
     match harness {
         id if *id == HarnessId::CLAUDE_CODE => CLAUDE_CODE,
         id if *id == HarnessId::CODEX => CODEX,
+        id if *id == HarnessId::GROK => GROK,
         _ => &[],
     }
 }
@@ -103,7 +106,8 @@ pub(crate) fn commands(harness: &HarnessId, conversation: bool) -> Vec<SlashComm
 // Any harness's: the pill only needs its name and icon.
 pub(crate) fn leading(text: &str) -> Option<(Range<usize>, SlashCommand)> {
     let name = text.strip_prefix('/')?.split(char::is_whitespace).next()?;
-    let command = (CLAUDE_CODE.iter().chain(CODEX)).find(|command| command.name == name)?;
+    let command =
+        (CLAUDE_CODE.iter().chain(CODEX).chain(GROK)).find(|command| command.name == name)?;
     Some((0..1 + name.len(), *command))
 }
 
@@ -139,5 +143,10 @@ mod tests {
         assert_eq!(title(HarnessId::CODEX, "/init"), Some("Set up AGENTS.md"));
         assert_eq!(title(HarnessId::CODEX, "/code-review"), None);
         assert_eq!(title(HarnessId::CLAUDE_CODE, "/review"), None);
+        assert_eq!(
+            title(HarnessId::GROK, "/compact"),
+            Some("Compact conversation")
+        );
+        assert_eq!(title(HarnessId::GROK, "/goal"), None);
     }
 }

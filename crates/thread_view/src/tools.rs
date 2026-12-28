@@ -95,6 +95,7 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
             target: answered_title(call).unwrap_or_else(|| {
                 match harness_id(&call.input["harness"]) {
                     Some(id) if id == HarnessId::CLAUDE_CODE => "a Claude Code thread".into(),
+                    Some(id) if id == HarnessId::GROK => "a Grok thread".into(),
                     Some(_) => "a Codex thread".into(),
                     None => "a thread".into(),
                 }
@@ -352,6 +353,7 @@ fn agent(thread: &Value) -> Option<String> {
     let name = match harness_id(&thread["harness"]) {
         Some(id) if id == HarnessId::CLAUDE_CODE => Some("Claude Code".to_owned()),
         Some(id) if id == HarnessId::CODEX => Some("Codex".to_owned()),
+        Some(id) if id == HarnessId::GROK => Some("Grok".to_owned()),
         _ => text(&thread["harness"]),
     };
     match (name, text(&thread["model"])) {
@@ -497,6 +499,7 @@ fn harness_id(name: &Value) -> Option<HarnessId> {
     match name.as_str()?.trim().to_ascii_lowercase().as_str() {
         "claude code" | "claude_code" => Some(HarnessId::CLAUDE_CODE),
         "codex" => Some(HarnessId::CODEX),
+        "grok" => Some(HarnessId::GROK),
         _ => None,
     }
 }

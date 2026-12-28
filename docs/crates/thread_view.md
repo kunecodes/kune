@@ -267,7 +267,7 @@ Timeline:
 - GPUI only applies `group_drag_over` to something with a hitbox, so `drop_hint` has a `group` it doesn't otherwise need.
 - A web search shows icons from its sites' own pages (`WebPage::home`), so a site isn't told which of its pages came up. A closed row asks only the few sites it shows (`shown_sites`).
 - Link previews that arrive while text is selected wait in `arrived_previews`, since titles change the offsets.
-- Tool calls have Claude Code's input shapes; the host converts Codex's.
+- Tool calls have Claude Code's input shapes; the host converts Codex's and Grok's.
 - `KUNE_TOOLS` must match the `mcp` crate's `NAME`, and `DENIALS` the texts the host and Claude Code answer a refusal with.
 - A linked image has no copy kept, as an agent may redraw the same file. That's why they're loaded per message.
 - Diagrams are kept by their source and dropped when the theme changes, since its colors are in them.

@@ -17,7 +17,7 @@ Elsewhere: `McpBackend` in `crates/host/src/mcp_backend.rs`; the wording and car
 ## How it works
 
 1. `Host::start` calls `bind`, so the port is known before anything is served, then spawns `Listener::serve` with its `McpBackend`.
-2. Each session gets a token from `Server::grant`; dropping the `Grant` revokes it. `LaunchSpec::launch` passes its `Endpoint` to the harness. Claude Code reads it from an `--mcp-config` file and allows the tools with `--allowedTools`; Codex gets `mcp_servers.kune.*` config when its thread starts or resumes.
+2. Each session gets a token from `Server::grant`; dropping the `Grant` revokes it. `LaunchSpec::launch` passes its `Endpoint` to the harness. Claude Code reads it from an `--mcp-config` file and allows the tools with `--allowedTools`; Codex gets `mcp_servers.kune.*` config when its thread starts or resumes; Grok gets it in `mcpServers` of `session/new` and `session/resume`.
 3. A call: `server::handle` refuses strangers and finds the token's `Origin`, `jsonrpc::handle` reads the message, `tools::call` runs the tool, which asks the `Backend`.
 
 ## Changing things

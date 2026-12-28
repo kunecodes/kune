@@ -16,10 +16,21 @@ use tokio::sync::mpsc;
 
 use super::TIMEOUT;
 
+// Set for everything the tests start.
+const RUNNING: &str = "KUNE_FAKE_CLI_TESTS";
+
 pub type Test = fn() -> Pin<Box<dyn Future<Output = ()>>>;
 
 // Takes libtest's filters, `--ignored` and `--list`.
 pub fn run_tests(args: &[String], tests: &[(&str, Test)], ignored: &[(&str, Test)]) -> ExitCode {
+    // The fake got a command it doesn't know. Running the tests for it would have each of them
+    // start more fakes, until the computer gives out.
+    if std::env::var_os(RUNNING).is_some() {
+        eprintln!("the fake CLI doesn't know: {args:?}");
+        return ExitCode::FAILURE;
+    }
+    // SAFETY: no other thread has started yet.
+    unsafe { std::env::set_var(RUNNING, "1") };
     let filters: Vec<&str> = (args.iter())
         .filter(|arg| !arg.starts_with('-'))
         .map(String::as_str)

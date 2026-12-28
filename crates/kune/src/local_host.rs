@@ -13,8 +13,8 @@ use client::{ClientInfo, Connection, HostInfo, Hosts, Transport, TransportError}
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global, Hsla, Rgba};
 use host::{
-    AutoCompact, Caller, ClaudeCode, Codex, ComputerUse, CursorLook, FakeHarness, Host, HostConfig,
-    HostError, KnownApp, Shell, WorktreeConfig, WorktreeLocation,
+    AutoCompact, Caller, ClaudeCode, Codex, ComputerUse, CursorLook, FakeHarness, Grok, Host,
+    HostConfig, HostError, KnownApp, Shell, WorktreeConfig, WorktreeLocation,
 };
 use identity::Identity;
 use protocol::{HarnessId, WorktreeBase, WorktreeOptions};
@@ -252,7 +252,11 @@ fn harnesses(mut config: HostConfig, cx: &App) -> HostConfig {
         .harness(ClaudeCode::new(
             device.harness_path(HarnessId::CLAUDE_CODE.as_str()),
         ))
-        .harness(Codex::new(device.harness_path(HarnessId::CODEX.as_str())));
+        .harness(Codex::new(device.harness_path(HarnessId::CODEX.as_str())))
+        .harness(Grok::new(
+            device.harness_path(HarnessId::GROK.as_str()),
+            paths::data_dir().join("grok"),
+        ));
     if cfg!(debug_assertions) {
         config = config.harness(FakeHarness::new());
     }

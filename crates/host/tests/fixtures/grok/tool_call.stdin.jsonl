@@ -1,0 +1,10 @@
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"_meta":{"clientType":"extension"}}}
+{"jsonrpc":"2.0","id":1,"method":"authenticate","params":{"methodId":"cached_token","_meta":{"headless":true}}}
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"C:\\repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"1e733de5-8522-4e0f-b9bb-f28b081b07f9","configId":"model","value":"composer-2.5"}}
+{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"1e733de5-8522-4e0f-b9bb-f28b081b07f9","configId":"fast","value":"false"}}
+{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"1e733de5-8522-4e0f-b9bb-f28b081b07f9","prompt":[{"type":"text","text":"Run `git status --short` and `cat does-not-exist.txt` as two separate commands, read README.md with your file reading tool, create notes.txt containing the line `hi`, change that line to `hello` with your edit tool, then tell me what you did in one sentence."}]}}
+{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}
+{"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}
+{"jsonrpc":"2.0","id":2,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}
+{"jsonrpc":"2.0","id":3,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}

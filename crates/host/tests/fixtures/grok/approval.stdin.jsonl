@@ -1,0 +1,11 @@
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"_meta":{"clientType":"extension"}}}
+{"jsonrpc":"2.0","id":1,"method":"authenticate","params":{"methodId":"cached_token","_meta":{"headless":true}}}
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"C:\\repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"b9db758b-d3f1-43c2-a637-b497266ce503","configId":"model","value":"composer-2.5"}}
+{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"b9db758b-d3f1-43c2-a637-b497266ce503","configId":"fast","value":"false"}}
+{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"b9db758b-d3f1-43c2-a637-b497266ce503","prompt":[{"type":"text","text":"Run `git tag one` and say done."}]}}
+{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}
+{"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"b9db758b-d3f1-43c2-a637-b497266ce503","prompt":[{"type":"text","text":"Run `git tag two`. If you can't, just say so and don't try anything else."}]}}
+{"jsonrpc":"2.0","id":1,"result":{"outcome":{"outcome":"selected","optionId":"reject-once"},"_meta":{"followup_message":"The user denied this."}}}
+{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"b9db758b-d3f1-43c2-a637-b497266ce503","prompt":[{"type":"text","text":"Create a file a.txt containing `a`, then say done."}]}}
+{"jsonrpc":"2.0","id":2,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}

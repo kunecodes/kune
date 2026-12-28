@@ -2,6 +2,7 @@ mod claude_code;
 mod cli;
 mod codex;
 mod fake;
+mod grok;
 mod process;
 mod questions;
 mod recent;
@@ -23,6 +24,7 @@ pub use self::{
     claude_code::ClaudeCode,
     codex::Codex,
     fake::{FakeHarness, FakeSessions},
+    grok::Grok,
 };
 
 const INPUT_BUFFER: usize = 16;

@@ -1,0 +1,6 @@
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"_meta":{"clientType":"extension"}}}
+{"jsonrpc":"2.0","id":1,"method":"authenticate","params":{"methodId":"cached_token","_meta":{"headless":true}}}
+{"jsonrpc":"2.0","id":2,"method":"session/resume","params":{"sessionId":"fc56d2e9-16d5-4a83-aaa5-d8f522e716d0","cwd":"C:\\repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"fc56d2e9-16d5-4a83-aaa5-d8f522e716d0","configId":"model","value":"composer-2.5"}}
+{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"fc56d2e9-16d5-4a83-aaa5-d8f522e716d0","configId":"fast","value":"false"}}
+{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"fc56d2e9-16d5-4a83-aaa5-d8f522e716d0","prompt":[{"type":"text","text":"What was the first word you replied with? One word."}]}}

@@ -144,6 +144,7 @@ fn install_dirs() -> Vec<PathBuf> {
     if let Some(home) = std::env::home_dir() {
         dirs.push(home.join(".local/bin"));
         dirs.push(home.join(".bun/bin"));
+        dirs.push(home.join(".grok/bin"));
     }
     if cfg!(windows) {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {

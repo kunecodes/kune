@@ -83,6 +83,18 @@ Paths are under `crates/host/src`.
 - `approvals.rs`: `request` (what's asked, and whether the access allows it outright), `response`, `cancel`.
 - `questions.rs`: questions in agent messages: `asked`, `call`, `reply`.
 
+### Grok: `harness/grok.rs`, `harness/grok/`
+
+- `grok.rs`: `Grok`: `start`, the access levels (`ACCESS`), the model catalog and the plan, which only `usage` tells. `dir` is where it keeps its gate and the folder titles are written in.
+- `cli.rs`: one-off commands: `version`, `account`, `models` (a short-lived agent without a session), `sign_in`, `sign_out`, `update`, `latest_version`.
+- `gate.rs`: `write`, the plugin that makes Grok ask before every tool not in `UNGATED`.
+- `models.rs`: `Catalog::parse` of the models, xAI's own only (`in_plan`); `offer`, what a session's model can be set to.
+- `generate.rs`: `run`, one `grok -p` turn, whose session is deleted afterwards. `usage.rs`: `read`, from `grok usage --json`.
+- `wire.rs`: JSON-RPC lines, `sign_in_method`, and `prompt`, a message as Grok takes it.
+- `parser.rs`: `Parser`. Startup: `handshake`, `open_session`, `session_open`, `configure`, `prepared`. Turns: `send_prompt`, `send_steers`, `steer_settled`, `interrupt`, `turn_completed`, `finish_turn`. Incoming: `line` dispatches to `reply`, `server_request` and `notification`; updates to `update` and `own_update`.
+- `parser/subagents.rs`: subagents, each a Grok session of its own on the same connection.
+- `tools.rs`: Grok's and Composer's tools in Claude Code's shapes. `approvals.rs`: `request`, `allowed`, `response`. `questions.rs`: `asked` and its answer.
+
 ## How it works
 
 ### A command
@@ -128,7 +140,7 @@ If the harness no longer has a conversation it was asked to resume (`HarnessOutp
 
 When Windows shuts down or signs out, it can end the agents' processes before Kune is told to quit. They exit with `ENDED_BY_WINDOWS`, which `Process::exited` reports as `EndReason::Stopped`, not a crash.
 
-`WithdrawMessage` takes back a steered message the agent hasn't read yet (`HarnessInput::Withdraw`). Nothing is reported: if it was too late, the message's item comes as usual. Only Claude Code has such messages; Codex takes a steer at once.
+`WithdrawMessage` takes back a steered message the agent hasn't read yet (`HarnessInput::Withdraw`). Nothing is reported: if it was too late, the message's item comes as usual. Claude Code and Grok have such messages; Codex takes a steer at once.
 
 With `take_back`, a turn interrupted before the agent answered is undone: `Owner::withdraw` records `TurnWithdrawn` before the `TurnCompleted`, and `HarnessInput::Forget` takes it out of the agent's conversation.
 
@@ -164,7 +176,7 @@ They are of the whole repository, so a turn's changes include what the user or a
 
 ### A subagent's output
 
-It arrives on the same connection as the thread's: from Claude Code as lines with a `parent_tool_use_id` (`Subagents`), from Codex as notifications for another Codex thread, read by a nested `Parser` (`Child`). Both report `SubagentUpdated` and `SubagentItem`, which name the call that started it. `Owner::emit` cuts long tool output with `subagent::cut_output`.
+It arrives on the same connection as the thread's: from Claude Code as lines with a `parent_tool_use_id` (`Subagents`), from Codex as notifications for another Codex thread, read by a nested `Parser` (`Child`), from Grok as updates of another session, whose first message names the call in `_meta.taskCallId`. All report `SubagentUpdated` and `SubagentItem`, which name the call that started it. `Owner::emit` cuts long tool output with `subagent::cut_output`.
 
 ### Background work
 
@@ -172,8 +184,9 @@ A command or subagent that outlives what started it is reported with `Background
 
 - Claude Code: `task_started` with `is_backgrounded` (`Parser::background_started`), then its `task_notification` (`background_ended`). Claude starts a turn by itself right after.
 - Codex: a command still running at its turn's end is completed there and kept in `Parser::background`; its `item/completed` comes after the turn, completes the same call again and adds the end. A subagent's comes from `child_notification`, once the turn that set it to work (`Child::turn`) is over. Both are reported as started when that turn ends (`finish_turn`, `children_left`). What an interrupt stopped is never listed and ends in silence. Codex starts no turn for it.
+- Grok: `task_backgrounded`, then `task_completed` for a command; for a subagent the call completes at once and `subagent_finished` comes after the turn Grok starts by itself.
 
-`StopBackground` ends one of them by its call (`HarnessInput::StopBackground`, each parser's `stop_background`): Claude Code takes a `stop_task` control request, for commands and subagents alike. Codex takes `thread/backgroundTerminals/terminate` for a command; a subagent gets a `turn/interrupt` on its own thread, its commands are terminated and its approvals withdrawn (`stop_children`). Nothing is reported until the harness says it ended.
+`StopBackground` ends one of them by its call (`HarnessInput::StopBackground`, each parser's `stop_background`): Claude Code takes a `stop_task` control request, for commands and subagents alike. Codex takes `thread/backgroundTerminals/terminate` for a command; a subagent gets a `turn/interrupt` on its own thread, its commands are terminated and its approvals withdrawn (`stop_children`). Grok takes `_x.ai/task/kill` or `_x.ai/subagent/cancel`. Nothing is reported until the harness says it ended.
 
 ### A goal
 
@@ -249,18 +262,18 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 1. An ID in `HarnessId` (`crates/protocol/src/model.rs`).
 2. `harness/<name>.rs` implementing `Harness`, with a parser implementing `Protocol` if it's a child process; export it in `harness.rs` and `lib.rs`. `Binary`, `Process` and the helpers in `harness/cli.rs` do most of the CLI side. Put every choice its levels, models and efforts need in `info()`, since clients show only that.
 3. `harnesses` in `crates/kune/src/local_host.rs`.
-4. UI by ID: `crates/ui/src/harness_icon.rs`, slash commands in `crates/thread_view/src/commands.rs`, names in its `tools.rs`, `compact_points` in `crates/settings_ui/src/providers.rs`.
+4. UI by ID: `crates/ui/src/harness_icon.rs`, slash commands in `crates/thread_view/src/commands.rs`, names in its `tools.rs`, `compact_points` in `crates/settings_ui/src/providers.rs`, `install` in `crates/app_shell/src/welcome.rs`. The `harness` parameter of `start_thread` in `crates/mcp/src/tools.rs` names them too.
 5. Fixtures, parser tests and a fake CLI test like `tests/codex.rs`.
 
 **How the forecast is made**: `forecast` and `recent_pace` in `usage.rs`, with the constants on top. They're pure, so try a change in the tests there.
 
 **A new thing harnesses report**
 1. A `ThreadEvent` or `ItemKind` in `protocol`, and its arm in `ThreadState::apply`.
-2. Both parsers, and `Child::report` in `codex/parser/subagents.rs` if a subagent can send it.
+2. Each harness's parser, and `Child::report` in `codex/parser/subagents.rs` if a subagent can send it.
 3. `Owner::on_output` or `Owner::emit` only if the host has to act on it. Something too big for an event gets its own `HarnessOutput`, as `GeneratedImage` has.
 4. `FakeHarness`, if host or UI tests need it; `crates/thread_view` to show it.
 
-**A new tool kind**: `ToolKind` in `protocol`; `tool_kind` and `tool_title` for Claude Code; `tools::calls` for Codex, with the input fields Claude Code's tool has; `crates/thread_view/src/tools.rs`, `timeline.rs` and `blocks.rs`; `entry` in `crates/mcp/src/tools.rs`. Only a new name for an existing kind: just the first parser function.
+**A new tool kind**: `ToolKind` in `protocol`; `tool_kind` and `tool_title` for Claude Code; `tools::calls` for Codex and `tools.rs` for Grok, with the input fields Claude Code's tool has; `crates/thread_view/src/tools.rs`, `timeline.rs` and `blocks.rs`; `entry` in `crates/mcp/src/tools.rs`. Only a new name for an existing kind: just the first parser function.
 
 **A new MCP tool**: see [`mcp`](mcp.md#changing-things). Here it's a method of `McpBackend`. One that needs the user's yes calls `approve` with the tool's exact name, or its card won't attach to the call.
 
@@ -268,6 +281,7 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 
 **A new fixture**
 - Codex: add a scenario to `scripts/record-codex.ts`, run `bun scripts/record-codex.ts <scenario>` (real turns on the signed-in account, with the cheapest model by default), then add a `fixture!` and a test in `codex/parser/tests.rs`. Paths and account details are scrubbed; check anyway. `subagent` isn't in the script, so it can't be recorded again that way.
+- Grok: the same with `bun scripts/record-grok.ts <scenario>`, which writes both files and refuses to save a line with personal data in it.
 - Claude Code: no recorder. Run `claude` with the flags in `ARGS`, save its stdout as `<name>.jsonl` and what was written to it as `<name>.stdin.jsonl`, and scrub them by hand. `goal.log.jsonl` has the lines about the goal from that session's log.
 - `replay` in the parser tests plays Kune's side from the recorded stdin, so both files have to come from one session.
 
@@ -397,6 +411,23 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 - Generated pictures are megabytes: they go to the host as `GeneratedImage`, never in an event.
 - The MCP token goes in the `thread/start` config over stdin, off the command line.
 
+### Grok
+
+One `grok agent stdio` per session: ACP, with xAI's own methods and updates under `x.ai`. 2.0 or later only.
+
+- **It reads Claude Code's settings.** `bypassPermissions` in `~/.claude/settings.json` makes Grok allow everything, whatever mode it's started in. Only a `PreToolUse` hook that answers `ask` wins over that, so every session loads `gate`'s plugin and Kune decides (`approvals::allowed`), full access included. Never start a session without it.
+- The hook is `failClosed`, so a gate that can't run refuses calls. A new Grok tool is gated until it's added to `UNGATED`; the question and tool search tools fail when they're gated.
+- Never answer with one of Grok's "always allow" options: they're saved to disk and outlast the session. Kune keeps "allow for session" itself (`Parser::granted`).
+- There's no Auto access: under the gate Grok's own auto mode would ask about everything.
+- Composer models have Cursor's tools under Cursor's names, so `tools.rs` and `UNGATED` know both sets.
+- Grok starts turns of its own (background work ending, a steer that came too late). Their `promptId` has a prefix, ours is a plain UUID; only `turn_completed` ends them.
+- A steer settles as `delivered`, `cancelled` or `queued_for_next_turn`; after the last one Grok runs it as a turn of its own.
+- A subagent's permission request can carry the parent's session ID, so calls are looked up by their ID alone.
+- `_meta.totalTokens` of 0 means it wasn't counted, not that the context is empty.
+- The CLI also offers other companies' models, billed by the token on top of the plan; `in_plan` leaves them out.
+- The point it compacts at can't be set per session, and forks aren't used: `start` answers `Lost`, so the host hands the conversation over.
+- `grok -p` always saves its session, so `generate::forget` deletes it. Without `--no-auto-update` the CLI may replace itself while it runs.
+
 ### Agents' tools
 
 - Delegation goes one level deep (`MAX_DEPTH`): threads an agent started can't start or message others, so agents can't fan out without end. Agents can only stop threads they started.
@@ -412,6 +443,6 @@ One `codex app-server` per session: JSON-RPC lines without the `"jsonrpc"` field
 
 - `cargo test -p host`; needs `git` on `PATH`. `cargo test -p host -- --ignored` runs the real CLIs and costs a few tokens.
 - `tests/` drives a real `Host` over `Connection`s, one file per area (`threads.rs`, `checkpoints.rs`, `approvals.rs`, `warm.rs`, `worktrees.rs`, `handoff.rs`, …), with a `FakeHarness` whose builder picks the script (`holding`, `asking`, `calling`, `delegating`, …) and the `Client` helper in `tests/common/mod.rs`.
-- `tests/claude_code.rs` and `tests/codex.rs` are their own fake CLIs (`harness = false`): the binary plays the CLI when started as one, replaying a fixture. Add new tests to its `TESTS`; helpers are in `tests/common/fake_cli.rs`.
+- `tests/claude_code.rs`, `tests/codex.rs` and `tests/grok.rs` are their own fake CLIs (`harness = false`): the binary plays the CLI when started as one, replaying a fixture. Add new tests to its `TESTS`; helpers are in `tests/common/fake_cli.rs`. The binary has to answer every command the adapter runs, `--version` included: one it took for a test run would start all the tests again, each starting more. `run_tests` refuses that (`RUNNING`); keep it so.
 - Parser tests (`harness/*/parser/tests.rs`) replay recordings from `tests/fixtures`. Codex's `replay` also checks that every request Kune makes matches the recorded one.
 - `mcp_backend.rs`, `store.rs`, `policy.rs`, `secrets.rs` and some small modules have unit tests beside the code.

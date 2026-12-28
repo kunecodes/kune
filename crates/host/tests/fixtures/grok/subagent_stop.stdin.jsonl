@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"_meta":{"clientType":"extension"}}}
+{"jsonrpc":"2.0","id":1,"method":"authenticate","params":{"methodId":"cached_token","_meta":{"headless":true}}}
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"C:\\repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"e43afa6c-8bca-4dda-bff3-930b0f313fb2","configId":"model","value":"composer-2.5"}}
+{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"e43afa6c-8bca-4dda-bff3-930b0f313fb2","configId":"fast","value":"false"}}
+{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"e43afa6c-8bca-4dda-bff3-930b0f313fb2","prompt":[{"type":"text","text":"Start one subagent in the background that runs `sleep 40` and then says built. Don't wait for it or poll it. Reply with exactly: started"}]}}
+{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}
+{"jsonrpc":"2.0","id":6,"method":"_x.ai/subagent/cancel","params":{"sessionId":"e43afa6c-8bca-4dda-bff3-930b0f313fb2","subagentId":"6da7aaf7-3620-416a-b53f-7ad702e4dd2f"}}
