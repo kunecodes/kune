@@ -747,8 +747,10 @@ fn compacting_is_the_users() {
     });
     let compaction = compaction.unwrap();
     assert_eq!(compaction.trigger, Some(CompactionTrigger::Manual));
-    assert_eq!(compaction.tokens_before, Some(15_441));
-    assert_eq!(replay.texts(), ["ok"]);
+    assert_eq!(compaction.tokens_before, Some(15_448));
+    // From the next reply: Grok repeats the old count when it's done.
+    assert_eq!(compaction.tokens_after, Some(15_982));
+    assert_eq!(replay.texts(), ["ok", "again"]);
 }
 
 #[test]

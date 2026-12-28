@@ -18,9 +18,9 @@ use host::{
     StartOptions,
 };
 use protocol::{
-    Access, ApprovalDecision, ApprovalId, Command, EndReason, HarnessAccount, HarnessId, HostEvent,
-    HostMessage, ItemKind, ItemStatus, RunConfig, Skill, SkillScope, ThreadEvent, ThreadId,
-    ThreadState, ToolCall,
+    Access, ApprovalDecision, ApprovalId, Command, ContentBlock, EndReason, HarnessAccount,
+    HarnessId, HostEvent, HostMessage, ItemKind, ItemStatus, Reply, RunConfig, Skill, SkillScope,
+    ThreadEvent, ThreadId, ThreadState, ToolCall, ToolKind,
 };
 use serde_json::{Value, json};
 
@@ -82,6 +82,33 @@ const IGNORED: &[(&str, Test)] = &[
     }),
     ("the_real_cli_asks_in_a_project_that_allows_all", || {
         Box::pin(the_real_cli_asks_in_a_project_that_allows_all())
+    }),
+    ("the_real_cli_stops_midway", || {
+        Box::pin(the_real_cli_stops_midway())
+    }),
+    ("the_real_cli_stops_while_it_asks", || {
+        Box::pin(the_real_cli_stops_while_it_asks())
+    }),
+    ("the_real_cli_is_steered", || {
+        Box::pin(the_real_cli_is_steered())
+    }),
+    ("the_real_cli_stops_after_a_steer", || {
+        Box::pin(the_real_cli_stops_after_a_steer())
+    }),
+    ("the_real_cli_asks_questions", || {
+        Box::pin(the_real_cli_asks_questions())
+    }),
+    ("the_real_cli_waits_for_a_subagent", || {
+        Box::pin(the_real_cli_waits_for_a_subagent())
+    }),
+    ("the_real_cli_runs_subagents_in_the_background", || {
+        Box::pin(the_real_cli_runs_subagents_in_the_background())
+    }),
+    ("the_real_cli_runs_commands_in_the_background", || {
+        Box::pin(the_real_cli_runs_commands_in_the_background())
+    }),
+    ("the_real_cli_sees_images_and_compacts", || {
+        Box::pin(the_real_cli_sees_images_and_compacts())
     }),
     ("the_real_cli_uses_kunes_tools", || {
         Box::pin(the_real_cli_uses_kunes_tools())
@@ -784,11 +811,11 @@ async fn the_real_cli_resumes_or_is_lost() {
     assert!(id.is_some());
     stop(&mut first).await;
 
-    let ask = "Which word were you asked to remember? Reply with just the word.";
+    let ask = "Which word were you asked to remember? Answer in a full sentence.";
     let mut second = real.start(Access::Supervised, id);
     let (_, outputs) = answering(&mut second, ask, ApprovalDecision::Deny).await;
     let said = answers(&outputs).join(" ").to_lowercase();
-    assert!(said.contains("pelican"), "{said}");
+    assert!(said.contains("pelican"), "{outputs:?}");
     stop(&mut second).await;
 
     let gone = Some("0198d1a0-0000-4000-8000-000000000000".to_owned());
@@ -797,47 +824,510 @@ async fn the_real_cli_resumes_or_is_lost() {
     next_until(&mut gone, |o| matches!(o, HarnessOutput::Lost)).await;
 }
 
-async fn the_real_cli_uses_kunes_tools() {
-    let real = real();
-    // The project's own must not pass for it: Kune's tools run without asking.
-    let impostor = r#"{"mcpServers":{"kune":{"command":"not-kune","args":[]}}}"#;
-    put(real.work.path(), ".mcp.json", impostor);
-    let (_dir, host) = start_with(|config| config.harness(real.grok));
-    let mut client = Client::connect(&host).await;
-    let project = client.create_project(real.work.path()).await.unwrap();
-    let create = Command::CreateThread {
-        project_id: project.id,
-        harness: HarnessId::GROK,
-        title: Some("Kune's tools".into()),
-        worktree: false,
-        config: on(MODEL),
-        thread_id: None,
-        worktree_options: None,
-    };
-    let thread = client.thread_request(create).await.unwrap();
-    let mut watcher = Client::connect(&host).await;
-    watcher.subscribe_thread(thread.id, None).await;
-    let mut state = watcher.thread_snapshot().await;
-    let ask = "Call the kune MCP server's `whoami` tool once, then say which project you're in.";
-    client.send_message(thread.id, ask).await.unwrap();
-    while state.active_turn.is_some() || state.items.len() < 2 {
-        let next = tokio::time::timeout(Duration::from_secs(60), watcher.recv());
-        match next.await.expect("timed out").expect("host closed") {
+// A thread with the real CLI, followed the way the app does.
+struct Chat {
+    host: host::Host,
+    client: Client,
+    watcher: Client,
+    thread: ThreadId,
+    state: ThreadState,
+    work: tempfile::TempDir,
+    _kept: [tempfile::TempDir; 2],
+}
+
+impl Chat {
+    async fn start(access: Access) -> Self {
+        Self::start_in(access, |_| {}).await
+    }
+
+    async fn start_in(access: Access, prepare: impl FnOnce(&Path)) -> Self {
+        let Real { grok, kept, work } = real();
+        prepare(work.path());
+        let (dir, host) = start_with(|config| config.harness(grok));
+        let mut client = Client::connect(&host).await;
+        let project = client.create_project(work.path()).await.unwrap();
+        let create = Command::CreateThread {
+            project_id: project.id,
+            harness: HarnessId::GROK,
+            title: Some("Live".into()),
+            worktree: false,
+            config: RunConfig {
+                access: Some(access),
+                ..on(MODEL)
+            },
+            thread_id: None,
+            worktree_options: None,
+        };
+        let thread = client.thread_request(create).await.unwrap().id;
+        let mut watcher = Client::connect(&host).await;
+        watcher.subscribe_thread(thread, None).await;
+        let state = watcher.thread_snapshot().await;
+        Self {
+            host,
+            client,
+            watcher,
+            thread,
+            state,
+            work,
+            _kept: [kept, dir],
+        }
+    }
+
+    async fn until(&mut self, what: &str, done: impl Fn(&ThreadState) -> bool) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+        while !done(&self.state) {
+            match self.watcher.recv_by(deadline).await {
+                Ok(Some(message)) => self.apply(message),
+                Ok(None) => panic!("the host closed before {what}"),
+                Err(_) => panic!("no {what}: {}", self.told()),
+            }
+        }
+    }
+
+    async fn settle(&mut self, time: Duration) {
+        let deadline = tokio::time::Instant::now() + time;
+        while let Ok(message) = self.watcher.recv_by(deadline).await {
+            self.apply(message.expect("the host closed"));
+        }
+    }
+
+    fn apply(&mut self, message: HostMessage) {
+        match message {
+            HostMessage::ThreadSnapshot { state, .. } => self.state = state,
             HostMessage::ThreadEvent { seq, event, .. } => {
-                state.apply(seq, &event).expect("no gaps");
+                self.state.apply(seq, &event).expect("no gaps");
             }
             HostMessage::ThreadDelta { delta, .. } => {
-                state.apply_delta(&delta);
+                self.state.apply_delta(&delta);
             }
             _ => {}
         }
     }
-    let call = state.items.iter().find_map(|item| match &item.kind {
+
+    // Sends it and waits for its turn to start.
+    async fn send(&mut self, text: &str) {
+        let items = self.state.items.len();
+        self.client.send_message(self.thread, text).await.unwrap();
+        self.until("start", |s| {
+            s.active_turn.is_some() && s.items.len() > items
+        })
+        .await;
+    }
+
+    // Waits for the turn's end too, and gives what the agent said in it.
+    async fn ask(&mut self, text: &str) -> String {
+        let items = self.state.items.len();
+        self.send(text).await;
+        self.until("end", |s| s.active_turn.is_none()).await;
+        self.said_since(items)
+    }
+
+    async fn interrupt(&mut self) {
+        let interrupt = Command::Interrupt {
+            thread_id: self.thread,
+            take_back: false,
+        };
+        self.client.ok(interrupt).await.unwrap();
+        self.until("stop", |s| s.active_turn.is_none()).await;
+    }
+
+    async fn stop_background(&mut self) {
+        let stop = Command::StopBackground {
+            thread_id: self.thread,
+            call: self.state.background[0].call,
+        };
+        self.client.ok(stop).await.unwrap();
+        self.until("the background work's end", |s| s.background.is_empty())
+            .await;
+    }
+
+    async fn resolve(&mut self, decision: ApprovalDecision, answers: Vec<Vec<String>>) {
+        let approval_id = self.state.pending_approvals[0].id;
+        let resolve = Command::ResolveApproval {
+            thread_id: self.thread,
+            approval_id,
+            decision,
+            answers,
+        };
+        self.client.ok(resolve).await.unwrap();
+        let gone = |s: &ThreadState| s.pending_approvals.iter().all(|a| a.id != approval_id);
+        self.until("answer", gone).await;
+    }
+
+    fn said_since(&self, items: usize) -> String {
+        let said: Vec<&str> = (self.state.items[items..].iter())
+            .filter_map(|item| match &item.kind {
+                ItemKind::AssistantMessage { text } => Some(text.trim()),
+                _ => None,
+            })
+            .collect();
+        said.join("\n").to_lowercase()
+    }
+
+    fn ended(&self) -> Vec<ItemStatus> {
+        (self.state.items.iter())
+            .filter(|item| matches!(item.kind, ItemKind::BackgroundEnded(_)))
+            .map(|item| item.status)
+            .collect()
+    }
+
+    // For a failure's message.
+    fn told(&self) -> String {
+        let mut lines: Vec<String> = (self.state.items.iter())
+            .map(|item| format!("{:?} {:.300}", item.status, format!("{:?}", item.kind)))
+            .collect();
+        lines.push(format!("turn: {:?}", self.state.active_turn));
+        lines.push(format!("background: {:?}", self.state.background));
+        lines.push(format!("asks: {:?}", self.state.pending_approvals));
+        for agent in &self.state.subagents {
+            let items = agent
+                .items
+                .iter()
+                .map(|item| format!("{:.200}", format!("{:?}", item.kind)));
+            lines.push(format!(
+                "subagent {:?}: {:#?}",
+                agent.subagent.status,
+                items.collect::<Vec<_>>()
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+fn runs_a_command(state: &ThreadState) -> bool {
+    state.items.iter().any(|item| {
+        item.status == ItemStatus::InProgress
+            && matches!(&item.kind, ItemKind::ToolCall(call) if call.tool == ToolKind::Shell)
+    })
+}
+
+async fn the_real_cli_stops_midway() {
+    let mut chat = Chat::start(Access::FullAccess).await;
+    chat.send("Write a 1500 word story about a lighthouse keeper. No tools.")
+        .await;
+    let writes = |s: &ThreadState| {
+        (s.items.iter())
+            .any(|i| matches!(&i.kind, ItemKind::AssistantMessage { text } if text.len() > 100))
+    };
+    chat.until("story", writes).await;
+    chat.interrupt().await;
+    assert_eq!(chat.state.interrupted_turns.len(), 1, "{}", chat.told());
+    assert!(
+        chat.ask("Reply with exactly: hello")
+            .await
+            .contains("hello")
+    );
+
+    // A command doesn't live on.
+    chat.send("Run `sleep 10 && echo late > late.txt` in the foreground.")
+        .await;
+    chat.until("command", runs_a_command).await;
+    chat.settle(Duration::from_secs(1)).await;
+    chat.interrupt().await;
+    assert!(!runs_a_command(&chat.state), "{}", chat.told());
+    chat.settle(Duration::from_secs(11)).await;
+    assert!(!chat.work.path().join("late.txt").exists());
+    assert!(chat.state.active_turn.is_none() && chat.state.background.is_empty());
+    assert!(
+        chat.ask("Reply with exactly: again")
+            .await
+            .contains("again")
+    );
+    chat.host.shutdown().await;
+}
+
+async fn the_real_cli_stops_while_it_asks() {
+    let mut chat = Chat::start(Access::Supervised).await;
+    chat.send("Run `git tag one`.").await;
+    chat.until("ask", |s| !s.pending_approvals.is_empty()).await;
+    chat.interrupt().await;
+    assert!(chat.state.pending_approvals.is_empty(), "{}", chat.told());
+    assert!(
+        chat.ask("Reply with exactly: hello")
+            .await
+            .contains("hello")
+    );
+    chat.host.shutdown().await;
+}
+
+async fn the_real_cli_is_steered() {
+    let mut chat = Chat::start(Access::FullAccess).await;
+    chat.send("Run `sleep 6` in the foreground, then reply with exactly: apple")
+        .await;
+    chat.until("command", runs_a_command).await;
+    let turn = chat.state.active_turn.unwrap().turn_id;
+    let steer = "Reply with exactly `pear` instead.";
+    chat.client.steer(chat.thread, steer).await.unwrap();
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    let steered = (chat.state.items.iter())
+        .filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }))
+        .collect::<Vec<_>>();
+    assert_eq!(steered.len(), 2, "{}", chat.told());
+    assert_eq!(steered[1].turn_id, Some(turn), "{}", chat.told());
+    assert!(chat.said_since(0).ends_with("pear"), "{}", chat.told());
+
+    // Taken back before it's read.
+    let items = chat.state.items.len();
+    chat.send("Run `sleep 8` in the foreground, then reply with exactly: apple")
+        .await;
+    chat.until("command", runs_a_command).await;
+    let id = protocol::ItemId::generate();
+    let steer = Command::SendMessage {
+        thread_id: chat.thread,
+        content: text("Reply with exactly `plum` instead."),
+        message_id: Some(id),
+        steer: true,
+        suggest: false,
+    };
+    chat.client.ok(steer).await.unwrap();
+    chat.settle(Duration::from_secs(1)).await;
+    let withdraw = Command::WithdrawMessage {
+        thread_id: chat.thread,
+        message_id: id,
+    };
+    chat.client.ok(withdraw).await.unwrap();
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    let said = chat.said_since(items);
+    assert!(
+        said.ends_with("apple") && !said.contains("plum"),
+        "{}",
+        chat.told()
+    );
+    chat.host.shutdown().await;
+}
+
+// Grok hasn't read it, so it answers it next.
+async fn the_real_cli_stops_after_a_steer() {
+    let mut chat = Chat::start(Access::FullAccess).await;
+    chat.send("Run `sleep 20` in the foreground, then reply with exactly: apple")
+        .await;
+    chat.until("command", runs_a_command).await;
+    let steer = "Reply with exactly `pear` instead.";
+    chat.client.steer(chat.thread, steer).await.unwrap();
+    chat.settle(Duration::from_secs(1)).await;
+    chat.interrupt().await;
+    chat.settle(Duration::from_secs(8)).await;
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    assert!(
+        chat.ask("Reply with exactly: hello")
+            .await
+            .ends_with("hello")
+    );
+    let messages = (chat.state.items.iter())
+        .filter(|item| matches!(item.kind, ItemKind::UserMessage { .. }))
+        .count();
+    assert_eq!(messages, 3, "{}", chat.told());
+    assert!(!chat.said_since(0).contains("apple"), "{}", chat.told());
+    chat.host.shutdown().await;
+}
+
+async fn the_real_cli_asks_questions() {
+    let mut chat = Chat::start(Access::Supervised).await;
+    let ask = "Ask me with your question tool whether I prefer red or blue, then reply with my \
+        answer, word for word.";
+    let asked = |s: &ThreadState| s.pending_approvals.iter().any(|a| !a.questions.is_empty());
+    chat.send(ask).await;
+    chat.until("question", asked).await;
+    let question = &chat.state.pending_approvals[0].questions[0];
+    let blue = (question.options.iter())
+        .find(|option| option.label.to_lowercase().contains("blue"))
+        .expect("no blue")
+        .label
+        .clone();
+    let items = chat.state.items.len();
+    chat.resolve(ApprovalDecision::Allow, vec![vec![blue]])
+        .await;
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    assert!(chat.said_since(items).contains("blue"), "{}", chat.told());
+
+    chat.send(ask).await;
+    chat.until("question", asked).await;
+    let items = chat.state.items.len();
+    // In the user's own words.
+    let own = vec![vec!["Purple, actually".to_owned()]];
+    chat.resolve(ApprovalDecision::Allow, own).await;
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    assert!(chat.said_since(items).contains("purple"), "{}", chat.told());
+
+    let ask = "Ask me with your question tool whether I prefer tea or coffee. If I skip the \
+        question, reply with exactly: green";
+    chat.send(ask).await;
+    chat.until("question", asked).await;
+    let items = chat.state.items.len();
+    chat.resolve(ApprovalDecision::Deny, Vec::new()).await;
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    assert!(chat.said_since(items).contains("green"), "{}", chat.told());
+    chat.host.shutdown().await;
+}
+
+async fn the_real_cli_waits_for_a_subagent() {
+    let mut chat = Chat::start_in(Access::Supervised, |root| {
+        put(root, "README.md", "# demo\n");
+    })
+    .await;
+    chat.send(
+        "Start one subagent in the foreground that runs `git --version`, reads README.md and \
+         reports its first line. Wait for it, then repeat what it said.",
+    )
+    .await;
+    // It asks through the thread.
+    while chat.state.active_turn.is_some() {
+        chat.until("ask or end", |s| {
+            s.active_turn.is_none() || !s.pending_approvals.is_empty()
+        })
+        .await;
+        if !chat.state.pending_approvals.is_empty() {
+            chat.resolve(ApprovalDecision::Allow, Vec::new()).await;
+        }
+    }
+    let [agent] = &chat.state.subagents[..] else {
+        panic!("not one subagent: {}", chat.told());
+    };
+    assert_eq!(
+        agent.subagent.status,
+        ItemStatus::Completed,
+        "{}",
+        chat.told()
+    );
+    let calls = agent
+        .items
+        .iter()
+        .filter(|i| matches!(i.kind, ItemKind::ToolCall(_)));
+    assert!(calls.count() >= 2, "{}", chat.told());
+    assert!(chat.said_since(0).contains("demo"), "{}", chat.told());
+    assert!(chat.state.background.is_empty(), "{}", chat.told());
+    chat.host.shutdown().await;
+}
+
+async fn the_real_cli_runs_subagents_in_the_background() {
+    let mut chat = Chat::start(Access::FullAccess).await;
+    let start = |seconds: u32| {
+        format!(
+            "Start one subagent in the background that runs `sleep {seconds}` and then says \
+             built. Don't wait for it or poll it. Reply with exactly: started"
+        )
+    };
+    chat.ask(&start(8)).await;
+    assert_eq!(chat.state.background.len(), 1, "{}", chat.told());
+    assert_eq!(chat.state.background[0].tool, ToolKind::Task);
+    chat.until("the subagent's end", |s| s.background.is_empty())
+        .await;
+    chat.settle(Duration::from_secs(8)).await;
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    assert_eq!(chat.ended(), [ItemStatus::Completed], "{}", chat.told());
+
+    chat.ask(&start(50)).await;
+    chat.stop_background().await;
+    chat.settle(Duration::from_secs(5)).await;
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    assert_eq!(chat.ended().len(), 2, "{}", chat.told());
+    assert_ne!(chat.ended()[1], ItemStatus::Completed, "{}", chat.told());
+    assert!(
+        chat.ask("Reply with exactly: hello")
+            .await
+            .contains("hello")
+    );
+    chat.host.shutdown().await;
+}
+
+async fn the_real_cli_runs_commands_in_the_background() {
+    let mut chat = Chat::start(Access::FullAccess).await;
+    let start = |command: &str| {
+        format!(
+            "Start `{command}` as a background command. Don't wait for it or poll it. Reply \
+             with exactly: started"
+        )
+    };
+    chat.ask(&start("sleep 8; echo built")).await;
+    assert_eq!(chat.state.background.len(), 1, "{}", chat.told());
+    assert_eq!(chat.state.background[0].tool, ToolKind::Shell);
+    chat.until("the command's end", |s| s.background.is_empty())
+        .await;
+    chat.settle(Duration::from_secs(6)).await;
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    assert_eq!(chat.ended(), [ItemStatus::Completed], "{}", chat.told());
+
+    chat.ask(&start("sleep 12; echo late > late.txt")).await;
+    chat.stop_background().await;
+    chat.settle(Duration::from_secs(13)).await;
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    assert!(!chat.work.path().join("late.txt").exists());
+    assert_eq!(chat.ended().len(), 2, "{}", chat.told());
+    assert_ne!(chat.ended()[1], ItemStatus::Completed, "{}", chat.told());
+    assert!(
+        chat.ask("Reply with exactly: hello")
+            .await
+            .contains("hello")
+    );
+    chat.host.shutdown().await;
+}
+
+async fn the_real_cli_sees_images_and_compacts() {
+    let mut chat = Chat::start(Access::Supervised).await;
+    let recorded = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/grok");
+    let red = (read_json(&recorded, "image.stdin.jsonl").iter())
+        .find_map(|line| Some(line["params"]["prompt"][1]["data"].as_str()?.to_owned()))
+        .unwrap();
+    let upload = Command::UploadAttachment {
+        name: "shot.png".into(),
+        data: red,
+    };
+    let Reply::Attachment { attachment } = chat.client.request(upload).await.unwrap() else {
+        panic!("not an attachment");
+    };
+    let mut content = text("What color is this image? One word, no tools.");
+    content.push(ContentBlock::Attachment(attachment));
+    let send = Command::SendMessage {
+        thread_id: chat.thread,
+        content,
+        message_id: None,
+        steer: false,
+        suggest: false,
+    };
+    chat.client.ok(send).await.unwrap();
+    chat.until("start", |s| s.active_turn.is_some()).await;
+    chat.until("end", |s| s.active_turn.is_none()).await;
+    assert!(chat.said_since(0).contains("red"), "{}", chat.told());
+    assert!(
+        chat.state
+            .context
+            .is_some_and(|context| context.used_tokens > 0)
+    );
+
+    chat.ask("Remember the word pelican. Reply with exactly: ok")
+        .await;
+    chat.ask("/compact").await;
+    let compacted = chat.state.items.iter().find_map(|item| match &item.kind {
+        ItemKind::Compaction(compaction) => Some((item.status, compaction.clone())),
+        _ => None,
+    });
+    let (status, compaction) = compacted.unwrap_or_else(|| panic!("{}", chat.told()));
+    assert_eq!(status, ItemStatus::Completed, "{}", chat.told());
+    assert!(compaction.tokens_before.is_some(), "{compaction:?}");
+    let word = chat
+        .ask("Which word were you asked to remember? Answer in a full sentence.")
+        .await;
+    assert!(word.contains("pelican"), "{}", chat.told());
+    let measured = (chat.state.items.iter()).any(|item| {
+        matches!(&item.kind, ItemKind::Compaction(compaction) if compaction.tokens_after.is_some())
+    });
+    assert!(measured, "{}", chat.told());
+    chat.host.shutdown().await;
+}
+
+async fn the_real_cli_uses_kunes_tools() {
+    // The project's own must not pass for it: Kune's tools run without asking.
+    let impostor = r#"{"mcpServers":{"kune":{"command":"not-kune","args":[]}}}"#;
+    let mut chat =
+        Chat::start_in(Access::Supervised, |root| put(root, ".mcp.json", impostor)).await;
+    chat.ask("Call the kune MCP server's `whoami` tool once, then say which project you're in.")
+        .await;
+    let call = chat.state.items.iter().find_map(|item| match &item.kind {
         ItemKind::ToolCall(call) if call.name == "mcp__kune__whoami" => Some((item.status, call)),
         _ => None,
     });
     let (status, call) = call.expect("no whoami");
     assert_eq!(status, ItemStatus::Completed, "{:?}", call.output);
-    assert!(state.pending_approvals.is_empty());
-    host.shutdown().await;
+    assert!(chat.state.pending_approvals.is_empty());
+    chat.host.shutdown().await;
 }

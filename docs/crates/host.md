@@ -428,6 +428,7 @@ One `grok agent stdio` per session: ACP, with xAI's own methods and updates unde
 - A skill whose name is taken only runs by its `invocableAs`, and Grok's own by `builtin:` where `inspect` says `bundled:`.
 - The CLI also offers other companies' models, billed by the token on top of the plan; `in_plan` leaves them out.
 - The point it compacts at can't be set per session, and forks aren't used: `start` answers `Lost`, so the host hands the conversation over.
+- With Composer 2.5 a one-word answer often never arrives (CLI 2.0.30, most often after a resume): the turn ends well with only its reasoning, though the answer's tokens are counted. It happens without Kune too. So live tests ask for sentences where they can.
 - `grok -p` always saves its session, so `generate::forget` deletes it. Without `--no-auto-update` the CLI may replace itself while it runs.
 
 ### Agents' tools

@@ -57,6 +57,8 @@ pub(super) struct Parser {
     steers: Vec<Steer>,
     context: ContextUsage,
     reported: Option<ContextUsage>,
+    // Ended, and waiting for the next reply to tell what it left.
+    compacted: Option<Item>,
     approvals: Vec<Pending>,
     // What the user allowed for the rest of the session.
     granted: HashSet<Grant>,
@@ -163,6 +165,7 @@ impl Parser {
             steers: Vec::new(),
             context: ContextUsage::default(),
             reported: None,
+            compacted: None,
             approvals: Vec::new(),
             granted: HashSet::new(),
             tasks: HashMap::new(),
@@ -938,10 +941,27 @@ impl Parser {
                     .filter(|_| update["tokens_after"] != update["tokens_before"]);
             }
         };
-        self.complete(id, status, measure, actions);
+        let item = self.complete(id, status, measure, actions);
         if status == ItemStatus::Completed {
             self.context_used(&update["tokens_after"], actions);
+            self.compacted = item.filter(|item| {
+                matches!(&item.kind, ItemKind::Compaction(left) if left.tokens_after.is_none())
+            });
         }
+    }
+
+    fn measure_compaction(&mut self, used: u64, actions: &mut Actions) {
+        let Some(mut item) = self.compacted.take() else {
+            return;
+        };
+        if let ItemKind::Compaction(compaction) = &mut item.kind {
+            if compaction.tokens_before == Some(used) {
+                self.compacted = Some(item);
+                return;
+            }
+            compaction.tokens_after = Some(used);
+        }
+        actions.event(ThreadEvent::ItemCompleted(item));
     }
 
     // Zero is what Grok says when it hasn't counted.
@@ -950,6 +970,7 @@ impl Parser {
             return;
         };
         self.context.used_tokens = used;
+        self.measure_compaction(used, actions);
         if self.reported != Some(self.context) {
             self.reported = Some(self.context);
             actions.event(ThreadEvent::ContextUpdated {

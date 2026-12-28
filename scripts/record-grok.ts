@@ -614,6 +614,8 @@ const scenarios: Scenario[] = [
       const sessionId = await newSession(s, cwd);
       await turn(s, sessionId, "Reply with exactly: ok");
       await turn(s, sessionId, "/compact");
+      // What's left is only counted now.
+      await turn(s, sessionId, "Reply with exactly: again");
     },
   },
   {
