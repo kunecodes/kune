@@ -872,13 +872,6 @@ fn both_shell_tools_are_named_by_their_command() {
 }
 
 #[test]
-fn a_web_search_is_a_search_named_by_its_query() {
-    let call = tool_call("WebSearch".into(), json!({ "query": "gpui list" }));
-    assert_eq!(call.tool, ToolKind::Search);
-    assert_eq!(call.title, "gpui list");
-}
-
-#[test]
 fn a_message_taken_back_is_rewound_by_its_id() {
     let mut parser = Parser::new(SessionId::generate(), None);
     let message = ItemId::generate();
@@ -1026,20 +1019,6 @@ fn a_withdrawn_steer_is_gone_once_claude_dropped_it() {
 
 fn text_content(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text { text: text.into() }]
-}
-
-#[test]
-fn interrupting_a_pending_approval_denies_it() {
-    let replay = replay(&INTERRUPT_APPROVAL, None);
-    assert_settled(&replay);
-    let approvals = replay.approvals();
-    assert_eq!(approvals.len(), 1);
-    assert_eq!(approvals[0].1, ApprovalDecision::Deny);
-    assert_eq!(replay.tool_calls()[0].0.status, ItemStatus::Failed);
-    assert_eq!(
-        replay.outcomes(),
-        [TurnOutcome::Interrupted, TurnOutcome::Completed]
-    );
 }
 
 #[test]

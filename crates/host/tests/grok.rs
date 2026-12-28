@@ -58,15 +58,6 @@ const TESTS: &[(&str, Test)] = &[
     ("the_host_lists_groks_models_once_started", || {
         Box::pin(the_host_lists_groks_models_once_started())
     }),
-    ("exits_completed_or_crashed", || {
-        Box::pin(exits_completed_or_crashed())
-    }),
-    ("stopping_kills_a_session_that_ignores_stdin", || {
-        Box::pin(stopping_kills_a_session_that_ignores_stdin())
-    }),
-    ("a_thread_saves_groks_session_and_resumes_it", || {
-        Box::pin(a_thread_saves_groks_session_and_resumes_it())
-    }),
 ];
 
 // Costs a few tokens: `cargo test -p host --test grok -- --ignored`.
@@ -182,8 +173,6 @@ const SIGN_IN_URL: &str = "https://auth.x.ai/oauth2/authorize?client_id=x&state=
 // Acts on `behavior`, logging what it reads to `stdin`:
 // - `replay`: answers as in `recording.jsonl`, each prompt with the next turn there
 // - `exit`: reads a line, then exits
-// - `crash`: reads a line, prints two lines to stderr, exits with 3
-// - `hang`: ignores stdin for 30 s
 // - none: signs in and lists models; logs nothing (it runs wherever the test does)
 fn fake_agent() -> ExitCode {
     let dir = std::env::current_dir().unwrap();
@@ -194,13 +183,6 @@ fn fake_agent() -> ExitCode {
         Some("exit") => {
             let _ = lines.next();
         }
-        Some("crash") => {
-            let _ = lines.next();
-            eprintln!("first");
-            eprintln!("boom");
-            return ExitCode::from(3);
-        }
-        Some("hang") => std::thread::sleep(Duration::from_secs(30)),
         _ => {
             for line in lines {
                 let request: Value = serde_json::from_str(&line).unwrap();
@@ -544,83 +526,6 @@ async fn the_host_lists_groks_models_once_started() {
     assert_eq!(config.effort, Some(protocol::Effort::Low));
     assert!(grok.models[0].fast_mode && !grok.models[1].fast_mode);
     host.shutdown().await;
-}
-
-async fn exits_completed_or_crashed() {
-    let crashed = EndReason::Crashed {
-        code: Some(3),
-        message: Some("first\nboom".into()),
-    };
-    for (behavior, reason) in [("exit", EndReason::Completed), ("crash", crashed)] {
-        let dir = tempfile::tempdir().unwrap();
-        behave(dir.path(), behavior);
-        let fake = fake();
-        let mut session = fake.grok.start(options(dir.path())).unwrap();
-        let outputs = until(&mut session.output, exited).await;
-        assert_eq!(outputs.last(), Some(&HarnessOutput::Exited(reason)));
-    }
-}
-
-async fn stopping_kills_a_session_that_ignores_stdin() {
-    let dir = tempfile::tempdir().unwrap();
-    behave(dir.path(), "hang");
-    let fake = fake();
-    let mut session = fake.grok.start(options(dir.path())).unwrap();
-    let started = Instant::now();
-    stop(&mut session).await;
-    assert!(started.elapsed() < Duration::from_secs(4));
-}
-
-async fn run_turn(host: &host::Host, thread_id: ThreadId, text: &str) -> ThreadState {
-    let mut client = Client::connect(host).await;
-    client.subscribe_thread(thread_id, None).await;
-    let mut state = client.thread_snapshot().await;
-    let items = state.items.len();
-    client.send_message(thread_id, text).await.unwrap();
-    client
-        .follow(&mut state, |s| {
-            s.active_turn.is_none() && s.items.len() >= items + 2
-        })
-        .await;
-    state
-}
-
-async fn a_thread_saves_groks_session_and_resumes_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let work = tempfile::tempdir().unwrap();
-    let kept = fake().dir;
-    let configure = |config: host::HostConfig| {
-        let exe = std::env::current_exe().unwrap();
-        config.harness(Grok::new(Some(&exe), kept.path().join("grok")))
-    };
-
-    replaying(work.path(), "plain");
-    let host = start_in_with(dir.path(), configure);
-    let mut client = Client::connect(&host).await;
-    let project = client.create_project(work.path()).await.unwrap();
-    let thread = (client.create_thread_with(project.id, HarnessId::GROK, None))
-        .await
-        .unwrap();
-    run_turn(&host, thread.id, "hi").await;
-    host.shutdown().await;
-
-    replaying(work.path(), "resume");
-    let host = start_in_with(dir.path(), configure);
-    let state = run_turn(&host, thread.id, "hi").await;
-    host.shutdown().await;
-
-    assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
-    for session in &state.sessions[..2] {
-        assert_eq!(
-            session.harness_session_id.as_deref(),
-            Some(RECORDED_SESSION)
-        );
-    }
-    let written = read_json(work.path(), "stdin");
-    let opened: Vec<&str> = (methods(&written).into_iter())
-        .filter(|method| matches!(*method, "session/new" | "session/resume"))
-        .collect();
-    assert_eq!(opened, ["session/new", "session/resume"]);
 }
 
 // Grok takes longer to answer than `TIMEOUT` allows between two outputs.

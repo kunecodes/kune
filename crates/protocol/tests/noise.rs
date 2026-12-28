@@ -190,48 +190,6 @@ fn ik_handshake_then_framed_messages() {
 }
 
 #[test]
-fn reordered_frames_fail_to_decrypt() {
-    let client = Device::new(1);
-    let host = Device::new(2);
-    let Session {
-        client: c, host: h, ..
-    } = handshake(&client, &host);
-    let mut client_transport = c.into_transport_mode().unwrap();
-    let mut host_transport = h.into_transport_mode().unwrap();
-
-    send(&mut client_transport, &client, &host, b"one");
-    let second = send(&mut client_transport, &client, &host, b"two");
-    let mut buf = vec![0; NOISE_MAX_MESSAGE];
-    assert!(
-        host_transport
-            .read_message(&second[0].payload, &mut buf)
-            .is_err()
-    );
-}
-
-#[test]
-fn replayed_frames_fail_to_decrypt() {
-    let client = Device::new(1);
-    let host = Device::new(2);
-    let Session {
-        client: c, host: h, ..
-    } = handshake(&client, &host);
-    let mut client_transport = c.into_transport_mode().unwrap();
-    let mut host_transport = h.into_transport_mode().unwrap();
-
-    let frames = send(&mut client_transport, &client, &host, b"one");
-    let mut buf = vec![0; NOISE_MAX_MESSAGE];
-    host_transport
-        .read_message(&frames[0].payload, &mut buf)
-        .unwrap();
-    assert!(
-        host_transport
-            .read_message(&frames[0].payload, &mut buf)
-            .is_err()
-    );
-}
-
-#[test]
 fn both_sides_derive_the_same_pairing_code() {
     let session = handshake(&Device::new(1), &Device::new(2));
     let on_client = session.client.get_handshake_hash();

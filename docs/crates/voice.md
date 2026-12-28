@@ -49,4 +49,4 @@ Opening it is what makes macOS ask for permission. Until there's an answer it gi
 
 ## Tests
 
-`cargo test -p voice`: the download against a local server, the levels, the names, the pauses and what counts as "stop". Nothing covers the real model or a real microphone: try those in the app.
+`cargo test -p voice`: the download against a local server, the names, the pauses and what counts as "stop". Nothing covers the real model or a real microphone: try those in the app.

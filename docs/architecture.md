@@ -180,7 +180,7 @@ In order. The compiler finds most of the matches you miss; the steps it can't fi
 **A protocol command**
 
 1. `protocol/src/command.rs`: `Command`, and `Reply` if it answers with something new. **`protocol/src/version.rs`: bump the minor.** **`protocol/tests/wire.rs`**: pin its JSON.
-2. `host/src/policy.rs: check`: whether remote devices may use it. **Add it to `every_command` in its tests.**
+2. `host/src/policy.rs: check`: whether remote devices may use it. If they may not, add it to `host/tests/callers.rs`.
 3. `host/src/commands.rs: handle`. If it's for a running thread, also `ThreadCommand` and `Owner::command` in `host/src/thread.rs`.
 4. `client/src/client.rs`: a typed method. **An older host answers `Unsupported`; decide what the caller sees then.**
 5. The view that calls it, and a test in `host/tests/`.

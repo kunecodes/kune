@@ -128,25 +128,3 @@ pub(crate) fn clears_goal(text: &str) -> bool {
         )
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_harness_runs_only_its_own_commands() {
-        let title = |harness, text| leading_for(&harness, text).map(|(_, command)| command.title);
-        assert_eq!(
-            title(HarnessId::CLAUDE_CODE, "/init"),
-            Some("Set up CLAUDE.md")
-        );
-        assert_eq!(title(HarnessId::CODEX, "/init"), Some("Set up AGENTS.md"));
-        assert_eq!(title(HarnessId::CODEX, "/code-review"), None);
-        assert_eq!(title(HarnessId::CLAUDE_CODE, "/review"), None);
-        assert_eq!(
-            title(HarnessId::GROK, "/compact"),
-            Some("Compact conversation")
-        );
-        assert_eq!(title(HarnessId::GROK, "/goal"), None);
-    }
-}

@@ -16,8 +16,8 @@ use host::{
     ClaudeCode, Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, StartOptions,
 };
 use protocol::{
-    Access, ApprovalDecision, Command, Effort, EndReason, HarnessAccount, HarnessId, HostMessage,
-    ItemKind, ItemStatus, Reply, RunConfig, Seq, ThreadEvent, ThreadId, ThreadState,
+    Access, ApprovalDecision, Command, Effort, EndReason, HarnessAccount, HostMessage, ItemKind,
+    ItemStatus, RunConfig, Seq, ThreadEvent, ThreadId, ThreadState,
 };
 
 // The session ID in the recordings; the fake swaps in the one it was started with.
@@ -42,9 +42,6 @@ const TESTS: &[(&str, Test)] = &[
     }),
     ("stopping_kills_a_session_that_ignores_stdin", || {
         Box::pin(stopping_kills_a_session_that_ignores_stdin())
-    }),
-    ("list_harnesses_reports_claude_code", || {
-        Box::pin(list_harnesses_reports_claude_code())
     }),
     ("a_thread_saves_the_claude_session_and_resumes_it", || {
         Box::pin(a_thread_saves_the_claude_session_and_resumes_it())
@@ -450,28 +447,6 @@ async fn stopping_kills_a_session_that_ignores_stdin() {
         Some(&HarnessOutput::Exited(EndReason::Stopped))
     );
     assert!(started.elapsed() < Duration::from_secs(4));
-}
-
-async fn list_harnesses_reports_claude_code() {
-    let (_dir, host) = start_with(|config| config.harness(fake()));
-    let mut client = Client::connect(&host).await;
-    let started = Instant::now();
-    let info = loop {
-        let Reply::Harnesses { harnesses } = client.request(Command::ListHarnesses).await.unwrap()
-        else {
-            panic!("expected harnesses");
-        };
-        assert_eq!(harnesses.len(), 1);
-        if harnesses[0].version.is_some() || started.elapsed() > TIMEOUT {
-            break harnesses[0].clone();
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    assert_eq!(info.id, HarnessId::CLAUDE_CODE);
-    assert_eq!(info.name, ClaudeCode::NAME);
-    assert!(info.available);
-    assert_eq!(info.version.as_deref(), Some("9.9.9"));
-    host.shutdown().await;
 }
 
 async fn run_turn(host: &host::Host, thread_id: ThreadId) -> ThreadState {

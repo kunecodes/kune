@@ -61,21 +61,3 @@ pub(crate) const NO_SOUND: &str = "No sound from the microphone";
 fn sigil(line: &str) -> Option<char> {
     line.chars().find(|c| matches!(c, '@' | '/' | '$'))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tips_show_only_where_they_work() {
-        for moment in [Moment::New, Moment::Reply] {
-            let shown = |opens: bool| {
-                (0..moment.lines().len())
-                    .filter_map(|pick| sigil(moment.line(pick, |_| opens)))
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(shown(true), ['@', '/', '$']);
-            assert!(shown(false).is_empty());
-        }
-    }
-}

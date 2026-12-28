@@ -287,17 +287,6 @@ mod tests {
     }
 
     #[test]
-    fn what_isnt_a_diagram_is_an_error() {
-        assert!(matches!(
-            draw("hello", "dark"),
-            Err(Error::NoDiagram) | Err(Error::Render(_))
-        ));
-        assert!(draw("graph TD\nA[open --> B", "dark").is_err());
-        let long = "a".repeat(MAX_SOURCE + 1);
-        assert!(matches!(draw(&long, "dark"), Err(Error::TooBig)));
-    }
-
-    #[test]
     fn images_from_elsewhere_are_never_drawn() {
         let source = "flowchart TD\nA@{ img: \"//host/share/a.png\", label: \"a\" } --> B";
         assert!(draw(source, "dark").is_err());

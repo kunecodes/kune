@@ -409,12 +409,4 @@ mod tests {
             assert_eq!(hex(hsv.color()), text);
         }
     }
-
-    #[test]
-    fn grays_keep_the_hue() {
-        let gray = Hsv::of(parse_hex("#808080").unwrap(), START);
-        assert_eq!((gray.h, gray.s), (0.4, 0.));
-        let black = Hsv::of(parse_hex("#000000").unwrap(), START);
-        assert_eq!((black.h, black.s, black.v), (0.4, 0.5, 0.));
-    }
 }

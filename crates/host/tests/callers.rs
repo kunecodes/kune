@@ -11,25 +11,27 @@ async fn a_remote_device_can_work_but_not_sign_harnesses_in() {
         device_id: DeviceId::generate(),
     };
     let mut remote = Client::connect_as(&host, caller).await;
+    let mut local = Client::connect(&host).await;
     let (_root, thread) = fake_thread(&mut remote).await;
     remote.send_message(thread.id, "hi").await.unwrap();
 
-    let error = remote
-        .ok(Command::SignIn {
-            harness: HarnessId::CLAUDE_CODE,
-        })
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::Forbidden);
-
-    // The same command from this device gets past the policy, to the harness.
-    let mut local = Client::connect(&host).await;
-    let error = local
-        .ok(Command::SignIn {
-            harness: HarnessId::CLAUDE_CODE,
-        })
-        .await
-        .unwrap_err();
-    assert_ne!(error.code, ErrorCode::Forbidden);
+    let harness = HarnessId::CLAUDE_CODE;
+    for command in [
+        Command::SignIn {
+            harness: harness.clone(),
+        },
+        Command::SubmitSignInCode {
+            harness: harness.clone(),
+            code: "abc#def".into(),
+        },
+        Command::CancelSignIn { harness },
+    ] {
+        let refused = remote.ok(command.clone()).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Forbidden, "{command:?}");
+        // From this device it gets past the policy, to the harness.
+        if let Err(error) = local.ok(command.clone()).await {
+            assert_ne!(error.code, ErrorCode::Forbidden, "{command:?}");
+        }
+    }
     host.shutdown().await;
 }

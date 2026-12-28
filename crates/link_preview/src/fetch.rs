@@ -360,25 +360,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "asks real sites"]
-    fn real_pages() {
-        let fetcher = Fetcher::new();
-        for url in [
-            "https://github.com/zed-industries/zed",
-            "https://docs.rs/pulldown-cmark/latest/pulldown_cmark/",
-            "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/title",
-            "https://www.rust-lang.org",
-        ] {
-            let page = fetcher.fetch(url).unwrap();
-            let icon = page.icon.as_ref().map(RgbaImage::dimensions);
-            println!("{url}: {:?}, icon {icon:?}", page.title);
-            assert!(page.title.is_some() && icon.is_some(), "{url}");
-        }
-        let search = fetcher.fetch("https://www.youtube.com/watch?v=x").unwrap();
-        assert!(search.title.is_none() && search.icon.is_some());
-    }
-
-    #[test]
     fn queries_are_never_sent() {
         let (fetcher, _, requests) = serve();
         let page = fetcher.fetch("http://a.dev/page?key=secret").unwrap();

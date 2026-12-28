@@ -34,4 +34,4 @@ Without `init` (tests) nothing is fetched.
 
 ## Tests
 
-Unit tests in `fetch.rs`, against a local server, and `icon.rs`. `cargo test -p link_preview -- --ignored` asks a few real sites.
+Unit tests in `fetch.rs`, against a local server, and `icon.rs`: `cargo test -p link_preview`.

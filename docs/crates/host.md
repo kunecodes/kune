@@ -250,7 +250,7 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 
 **A new command**
 1. `crates/protocol/src/command.rs`: the `Command`, a `Reply` if none fits; bump the minor version in `version.rs` and pin the JSON in `tests/wire.rs`. If it changes state, maybe an event in `event.rs` and its reducer arm in `state.rs`.
-2. `policy::check`, which names every command so a new one doesn't compile until it's decided, and `every_command` in its tests, which the compiler doesn't check.
+2. `policy::check`, which names every command so a new one doesn't compile until it's decided. One a remote device may not use also goes in `tests/callers.rs`.
 3. An arm in `commands::handle`. One for a running thread is a `ThreadCommand`, handled in `Owner::command` (decide what it does while `stopping`, too).
 4. A method on `Client` in `crates/client/src/client.rs`, and a test in `crates/host/tests`.
 
@@ -452,4 +452,4 @@ One `grok agent stdio` per session: ACP, with xAI's own methods and updates unde
 - `tests/` drives a real `Host` over `Connection`s, one file per area (`threads.rs`, `checkpoints.rs`, `approvals.rs`, `warm.rs`, `worktrees.rs`, `handoff.rs`, …), with a `FakeHarness` whose builder picks the script (`holding`, `asking`, `calling`, `delegating`, …) and the `Client` helper in `tests/common/mod.rs`.
 - `tests/claude_code.rs`, `tests/codex.rs` and `tests/grok.rs` are their own fake CLIs (`harness = false`): the binary plays the CLI when started as one, replaying a fixture. Add new tests to its `TESTS`; helpers are in `tests/common/fake_cli.rs`. The binary has to answer every command the adapter runs, `--version` included: one it took for a test run would start all the tests again, each starting more. `run_tests` refuses that (`RUNNING`); keep it so.
 - Parser tests (`harness/*/parser/tests.rs`) replay recordings from `tests/fixtures`. Codex's `replay` also checks that every request Kune makes matches the recorded one.
-- `mcp_backend.rs`, `store.rs`, `policy.rs`, `secrets.rs` and some small modules have unit tests beside the code.
+- `mcp_backend.rs`, `store.rs`, `secrets.rs` and some small modules have unit tests beside the code.

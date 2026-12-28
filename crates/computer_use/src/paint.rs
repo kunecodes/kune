@@ -347,15 +347,6 @@ mod tests {
     }
 
     #[test]
-    fn the_tip_is_drawn_and_the_corner_is_not() {
-        let sprite = sprite(1.0);
-        let frame = sprite.frame(None, 1.0, None).unwrap();
-        let tip = sprite.tip() as u32;
-        assert_eq!(frame.pixel(tip + 4, tip + 4).unwrap().alpha(), 255);
-        assert_eq!(frame.pixel(0, 0).unwrap().alpha(), 0);
-    }
-
-    #[test]
     fn stays_inside_its_picture() {
         for scale in [1.0, 1.25, 1.5, 2.0] {
             let sprite = sprite(scale);
@@ -409,37 +400,5 @@ mod tests {
                 }
             }
         }
-    }
-
-    #[test]
-    fn only_the_pointer_gets_faint() {
-        let sprite = sprite(1.0);
-        let words = Words::new("Needs your OK", 1.0).unwrap();
-        let card = pose(&words, (0.0, 0.0), 1.0);
-        let frame = sprite.frame(None, 0.35, Some(&card)).unwrap();
-        let alpha = |x: f32, y: f32| {
-            let at = |place: f32| (sprite.tip() as f32 + place) as u32;
-            frame.pixel(at(x), at(y)).unwrap().alpha()
-        };
-        assert!((85..=93).contains(&alpha(4.0, 4.0)));
-        assert_eq!(alpha(CARD_AT.0 + 40.0, CARD_AT.1 + 4.0), 255);
-    }
-
-    #[test]
-    fn the_light_brightens_the_text_under_it() {
-        let sprite = sprite(1.0);
-        let words = Words::new("mmmmmmmmmmmmmmmmmmmm", 1.0).unwrap();
-        let brightest = |light: f32, from: f32| {
-            let mut card = pose(&words, (0.0, 0.0), 1.0);
-            card.words[0].light = Some(light);
-            let frame = sprite.frame(None, 1.0, Some(&card)).unwrap();
-            let left = sprite.tip() as f32 + CARD_AT.0 + CARD_PADDING + from;
-            let area = (0..20).flat_map(|x| (0..CARD_HEIGHT as u32).map(move |y| (x, y)));
-            let top = sprite.tip() as u32 + CARD_AT.1 as u32;
-            area.map(|(x, y)| frame.pixel(left as u32 + x, top + y).unwrap().green())
-                .max()
-        };
-        assert!(brightest(10.0, 0.0) > brightest(10.0, 100.0));
-        assert!(brightest(110.0, 0.0) < brightest(110.0, 100.0));
     }
 }

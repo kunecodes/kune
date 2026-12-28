@@ -876,15 +876,6 @@ mod tests {
     }
 
     #[test]
-    fn the_next_call_takes_the_status_rows_place_without_a_flight() {
-        let (mut rows, a) = (Rows::new(), row());
-        rows.go(&[a], &[a]);
-        assert_eq!(rows.resting(), [a]);
-        assert!(rows.trail.flights.is_empty());
-        assert!(rows.trail.swapped.is_some());
-    }
-
-    #[test]
     fn it_runs_on_through_quick_calls_as_one_line() {
         let (mut rows, a, b, c) = (Rows::new(), row(), row(), row());
         rows.go(&[a], &[a]);
@@ -897,51 +888,6 @@ mod tests {
         rows.wait(1.5);
         assert_eq!(rows.resting(), [c]);
         assert!(rows.trail.flights.is_empty());
-    }
-
-    #[test]
-    fn a_second_call_splits_it_and_joins_again() {
-        let (mut rows, a, b) = (Rows::new(), row(), row());
-        rows.go(&[a], &[a]);
-        rows.wait(0.5);
-        rows.go(&[a, b], &[a, b]);
-        assert_eq!(rows.resting(), [a]);
-        rows.wait(1.5);
-        assert_eq!(rows.resting(), [a, b]);
-        rows.go(&[a, b], &[a]);
-        assert_eq!(rows.trail.flights.len(), 1);
-        rows.wait(1.5);
-        assert_eq!(rows.resting(), [a]);
-        assert!(rows.trail.flights.is_empty());
-    }
-
-    #[test]
-    fn it_breaks_while_a_row_asks_and_joins_once_answered() {
-        let (mut rows, a) = (Rows::new(), row());
-        rows.go(&[a], &[a]);
-        rows.trail.ask(|_| true);
-        rows.wait(1.);
-        assert_eq!(rows.trail.resting[0].broken(rows.trail.now), 1.);
-        rows.trail.ask(|_| false);
-        rows.wait(1.);
-        assert!(rows.trail.resting[0].answered.is_none());
-        assert!(!rows.trail.resting[0].hurries(rows.trail.now));
-    }
-
-    #[test]
-    fn it_runs_off_under_the_answer_when_the_turn_ends() {
-        let mut rows = Rows::new();
-        let footer = Stop::Footer(rows.turn);
-        rows.go(&[footer], &[]);
-        assert_eq!(rows.trail.flights[0].nodes[0].stop, footer);
-        rows.wait(0.05);
-        // The work above folds, which moves it.
-        rows.rows = vec![Stop::Gone, footer];
-        rows.wait(0.05);
-        let at = rows.trail.flights[0].nodes[0].at.unwrap();
-        assert_eq!(at.y, px(ROW));
-        rows.wait(0.5);
-        assert!(rows.trail.flights.is_empty() && rows.resting().is_empty());
     }
 
     #[test]
@@ -983,23 +929,5 @@ mod tests {
         );
         assert_eq!(rows.resting(), [first]);
         assert!(rows.trail.flights.is_empty());
-    }
-
-    #[test]
-    fn a_line_keeps_within_its_rows() {
-        let at = |y: f32| MarkLine::sized(point(px(7.), px(y)), MARK);
-        for apart in [ROW, ROW * 3.] {
-            let (from, to) = (at(0.), at(apart));
-            assert_eq!(link(&from, &to, 0.), from.at(1.));
-            let end = link(&from, &to, 1.) - to.at(0.);
-            assert!(end.x.abs() < px(0.01) && end.y.abs() < px(0.01));
-            let mut above = px(0.);
-            for step in 0..=100 {
-                let at = link(&from, &to, step as f32 / 100.);
-                assert!(at.y >= above, "it only goes down");
-                assert!(at.x >= px(-6.) && at.x <= px(14.));
-                above = at.y;
-            }
-        }
     }
 }

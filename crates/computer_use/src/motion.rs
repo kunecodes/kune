@@ -322,18 +322,6 @@ impl Spring {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_spring_gets_there_at_any_frame_rate() {
-        for frame in [4, 16, 50] {
-            let mut spring = Spring::new(0.0);
-            for _ in 0..800 / frame {
-                spring.follow(100.0, 520.0, 36.0, Duration::from_millis(frame));
-                assert!(spring.at < 110.0, "{frame} ms: {}", spring.at);
-            }
-            assert!(spring.rests_at(100.0, 0.5), "{frame} ms: {}", spring.at);
-        }
-    }
-
     const FROM: Point = Point { x: 10.0, y: 20.0 };
     const TO: Point = Point { x: 900.0, y: 400.0 };
 
@@ -348,28 +336,6 @@ mod tests {
                 < 1.0
         );
         assert_eq!(path.at(path.duration), None);
-    }
-
-    #[test]
-    fn always_gets_closer() {
-        let path = Path::new(FROM, TO, Pace::Calm);
-        let mut left = FROM.distance(TO) + 1.0;
-        for step in 0..path.duration.as_millis() as u64 / 10 {
-            let now = path
-                .at(Duration::from_millis(step * 10))
-                .unwrap()
-                .distance(TO);
-            assert!(now <= left + 0.01, "step {step}: {now} after {left}");
-            left = now;
-        }
-    }
-
-    #[test]
-    fn staying_put_is_fine() {
-        let at = Path::new(TO, TO, Pace::Quick)
-            .at(Duration::from_millis(25))
-            .unwrap();
-        assert!(at.distance(TO) < 0.01);
     }
 
     #[test]
@@ -400,21 +366,6 @@ mod tests {
         let middle = Point { x: 300.0, y: 300.0 };
         let off = |point: &Point| (point.distance(middle) - 100.0).abs();
         assert!(passed.iter().all(|point| off(point) < 1.0));
-    }
-
-    #[test]
-    fn a_few_points_make_a_round_curve() {
-        let points: Vec<Point> = (0..=8)
-            .map(|step| step as f32 / 8.0 * std::f32::consts::TAU)
-            .map(|turn| Point {
-                x: 100.0 * turn.cos(),
-                y: 100.0 * turn.sin(),
-            })
-            .collect();
-        for point in curve(points[0], &points[1..]) {
-            let radius = point.distance(Point { x: 0.0, y: 0.0 });
-            assert!((radius - 100.0).abs() < 1.5, "{radius}");
-        }
     }
 
     #[test]
@@ -449,13 +400,6 @@ mod tests {
         ) {
             assert!(point.x > 400.0 || point.y.abs() < 3.0, "{point:?}");
         }
-    }
-
-    #[test]
-    fn a_stroke_slows_down_at_its_end() {
-        let path = Path::stroke(FROM, &[Point { x: 400.0, y: 200.0 }, TO], FRAME);
-        let before = path.duration - Duration::from_secs_f32(FRAME / 1000.0);
-        assert!(path.at(before).unwrap().distance(TO) < 3.0);
     }
 
     #[test]

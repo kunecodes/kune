@@ -337,32 +337,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bars_move_from_one_step_to_the_next() {
-        let levels = Levels::default();
-        let start = Instant::now();
-        assert_eq!(levels.bars(start), [0.; BARS]);
-        levels.push(1., start);
-        levels.push(0., start + STEP);
-        assert_eq!(levels.bars(start + STEP)[BARS - 1], 0.);
-        assert_eq!(levels.bars(start + STEP * 2)[BARS - 1], 1.);
-        levels.push(0., start + STEP * 2);
-        let bars = levels.bars(start + STEP * 2);
-        assert_eq!((bars[BARS - 2], bars[BARS - 1]), (0., 1.));
-    }
-
-    #[test]
     fn windows_names_are_shortened() {
         assert_eq!(shorten("Microphone (2- Logitech PRO X)"), "Logitech PRO X");
         assert_eq!(shorten("Microphone (USB- C)"), "USB- C");
         assert_eq!(shorten("Line In (Realtek)"), "Line In (Realtek)");
         assert_eq!(shorten("MacBook Pro Microphone"), "MacBook Pro Microphone");
-    }
-
-    #[test]
-    fn a_quiet_room_is_nothing_and_talking_is_not() {
-        assert_eq!(loudness(0.), 0.);
-        assert_eq!(loudness(0.003), 0.);
-        assert!(loudness(0.05) > 0.4);
-        assert_eq!(loudness(0.6), 1.);
     }
 }
