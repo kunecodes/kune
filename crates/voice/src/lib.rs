@@ -2,6 +2,7 @@ mod corrector;
 mod microphone;
 mod model;
 mod pauses;
+mod permission;
 mod recognizer;
 mod voice;
 
@@ -10,6 +11,15 @@ pub use model::SIZE;
 #[cfg(feature = "test-support")]
 pub use voice::{Fake, init_fake};
 pub use voice::{Listening, Model, Voice, init};
+
+// Where the system's settings let Kune use the microphone.
+#[cfg(target_os = "macos")]
+pub const PERMISSION_SETTINGS: Option<&str> =
+    Some("x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone");
+#[cfg(target_os = "windows")]
+pub const PERMISSION_SETTINGS: Option<&str> = Some("ms-settings:privacy-microphone");
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub const PERMISSION_SETTINGS: Option<&str> = None;
 
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 pub enum VoiceError {

@@ -7,7 +7,7 @@ use futures::StreamExt;
 use gpui::{App, Context, Task, Window};
 use settings::{FollowUp, Settings as _};
 use ui::{TextInput, Toast, ToastKind};
-use voice::{Heard, Listening, Model, Said, Voice};
+use voice::{Heard, Listening, Model, Said, Voice, VoiceError};
 
 use crate::{SetUpDictation, ThreadView, composer::MicMode};
 
@@ -241,9 +241,15 @@ impl ThreadView {
             }
             Heard::Failed(error) => {
                 self.dictation = None;
-                Toast::new(ToastKind::Error, "Couldn't dictate")
-                    .description(error.to_string())
-                    .show(cx);
+                let toast =
+                    Toast::new(ToastKind::Error, "Couldn't dictate").description(error.to_string());
+                match voice::PERMISSION_SETTINGS {
+                    Some(settings) if error == VoiceError::Denied => toast
+                        .action("Open System Settings", |_, cx| cx.open_url(settings))
+                        .persistent(),
+                    _ => toast,
+                }
+                .show(cx);
             }
         }
         cx.notify();

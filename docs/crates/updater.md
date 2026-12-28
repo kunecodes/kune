@@ -59,7 +59,7 @@ Signed ad hoc, each update also loses the permissions the user gave Kune in macO
 **Signing for macOS.** `pack` signs ad hoc unless told otherwise, and macOS blocks a downloaded app signed that way until the user presses Open Anyway in System Settings › Privacy & Security. For one that just opens, on a Mac with a "Developer ID Application" certificate, which takes a paid Apple Developer account:
 
 1. Once: `xcrun notarytool store-credentials kune`, with the Apple ID, team and an app-specific password.
-2. `KUNE_CODESIGN_IDENTITY="Developer ID Application: …" KUNE_NOTARY_PROFILE=kune bun scripts/release.ts pack`. It signs with the hardened runtime, has Apple notarize the app, staples that to it, packs it into both the archive and the `.dmg`, then does the same with the `.dmg`.
+2. `KUNE_CODESIGN_IDENTITY="Developer ID Application: …" KUNE_NOTARY_PROFILE=kune bun scripts/release.ts pack`. It signs with the hardened runtime and `scripts/entitlements.plist`, has Apple notarize the app, staples that to it, packs it into both the archive and the `.dmg`, then does the same with the `.dmg`.
 
 ## Changing things
 

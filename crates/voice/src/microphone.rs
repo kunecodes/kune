@@ -1,6 +1,9 @@
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        mpsc::{self, RecvTimeoutError},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -12,10 +15,15 @@ use cpal::{
 use futures::channel::mpsc::UnboundedSender;
 use settings::Microphone;
 
-use crate::{Heard, VoiceError, recognizer::Job};
+use crate::{
+    Heard, VoiceError,
+    permission::{Permission, permission},
+    recognizer::Job,
+};
 
 const REOPEN: usize = 5;
 const REOPEN_EVERY: Duration = Duration::from_millis(200);
+const ANSWERED_EVERY: Duration = Duration::from_millis(250);
 
 // What's plugged in. Blocking, and cpal leaves the thread it's called on in COM's single-threaded
 // mode: use it on a thread of its own, never on the system's pool, whose threads others share.
@@ -148,6 +156,7 @@ pub(crate) fn open(
                 lost,
                 opened: 0,
             };
+            let mut asking = permission() == Permission::Unasked;
             let mut stream = start(chosen.as_ref(), &feed, &heard);
             let end = loop {
                 let open = match stream {
@@ -159,7 +168,17 @@ pub(crate) fn open(
                     }
                 };
                 let control = loop {
-                    match controls.recv() {
+                    let control = match asking {
+                        true => controls.recv_timeout(ANSWERED_EVERY),
+                        false => controls.recv().map_err(RecvTimeoutError::from),
+                    };
+                    match control {
+                        Err(RecvTimeoutError::Timeout) => {
+                            if permission() != Permission::Unasked {
+                                asking = false;
+                                break Ok(Control::Lost(feed.opened));
+                            }
+                        }
                         Ok(Control::Lost(opened)) if opened != feed.opened => {}
                         Ok(Control::Split) => _ = jobs.send(Job::Split { session }),
                         Ok(Control::Cut) => _ = jobs.send(Job::Cut { session }),
@@ -202,7 +221,7 @@ fn reopen(
 ) -> Result<Stream, VoiceError> {
     let mut result = start(chosen, feed, heard);
     for _ in 1..REOPEN {
-        if result.is_ok() {
+        if matches!(result, Ok(_) | Err(VoiceError::Denied)) {
             break;
         }
         thread::sleep(REOPEN_EVERY);
@@ -216,6 +235,10 @@ fn start(
     feed: &Feed,
     heard: &UnboundedSender<Heard>,
 ) -> Result<Stream, VoiceError> {
+    // macOS opens it all the same, and gives silence.
+    if permission() == Permission::Denied {
+        return Err(VoiceError::Denied);
+    }
     let host = cpal::default_host();
     if let Some(chosen) = chosen {
         let device = (chosen.id.parse().ok()).and_then(|id| host.device_by_id(&id));

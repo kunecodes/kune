@@ -7,10 +7,11 @@ The microphone and speech to text, for the device whose window it is. Nothing sa
 - `src/voice.rs`: `Voice`, a global entity (`init`, `Voice::global`): `model` (`Model`), `download`, `cancel_download`, `remove`, `error`; `find_microphones`, `microphones`; `listen`, which gives a `Listening` and a stream of `Heard`. `Fake` and `init_fake` stand in for the microphone and the model in other crates' tests (feature `test-support`).
 - `src/model.rs`: which models (`LIVE`, `CORRECTING`, their files and `SIZE`), and `Store`: are they installed, the download, the removal. Blocking.
 - `src/microphone.rs`: `Microphones::find`; `open`, a microphone on a thread of its own; `Levels`, how loud it was lately, for the bars in the composer.
+- `src/permission.rs`: `permission`, whether the system lets Kune use the microphone; only macOS says.
 - `src/corrector.rs`: `Corrector`, the model that hears a whole sentence at once.
 - `src/recognizer.rs`: the thread with the models. `run` takes `Job`s, a `Session` is one time listening.
 - `src/pauses.rs`: `Pauses`, where one message ends and the next begins; `said`, what a message comes to (`Said`): one to send, "stop", or only an "um".
-- `src/lib.rs`: `Heard`, `Said`, `VoiceError`.
+- `src/lib.rs`: `Heard`, `Said`, `VoiceError`; `PERMISSION_SETTINGS`, the page in the system's settings that allows it.
 
 ## How it works
 
@@ -26,6 +27,8 @@ The microphone and speech to text, for the device whose window it is. Nothing sa
 
 **The microphone** is `DeviceSettings::microphone`, or the system's. If the chosen one isn't there, or is unplugged while listening, it's the system's (`Heard::Fallback`); the next session tries the chosen one again. `Heard::Silent` says when nothing at all comes in, as from a muted headset.
 
+Opening it is what makes macOS ask for permission. Until there's an answer it gives silence, so `open` looks for one every `ANSWERED_EVERY`, then opens the microphone again, or fails with `VoiceError::Denied`.
+
 ## Changing things
 
 - **Another model:** `LIVE` or `CORRECTING`; a new `folder`, or the old files pass for it. `load` in `recognizer.rs` or `corrector.rs` if it's another kind. Try it with fast and short speech, a lone "stop" too, and compare how long it works to how long you talk: over about 70% it falls behind on slower computers.
@@ -40,7 +43,9 @@ The microphone and speech to text, for the device whose window it is. Nothing sa
 - cpal's streams can't change threads on every system, so the one that opens a microphone keeps it.
 - `tokens.txt` is handed over as bytes. By path, the library opens it in Windows' own encoding, which fails for a user name like Jörg.
 - `sherpa-onnx-sys` downloads its prebuilt libraries when it's first built; `SHERPA_ONNX_LIB_DIR` points it to a copy. They use the static C runtime, as release builds do. Debug builds don't, so linking one warns with `LNK4098`; it works, and `crates/kune/build.rs` hides it for the app.
-- macOS asks for the microphone with the text in `scripts/bundle.ts` (`NSMicrophoneUsageDescription`), and refuses it to an app without one.
+- macOS asks for the microphone with the text in `scripts/bundle.ts` (`NSMicrophoneUsageDescription`), and refuses it to an app without one: no question, only silence, and the status stays "not determined". Signed with the hardened runtime, it needs `scripts/entitlements.plist` too.
+- It goes by the app it holds responsible, which for `bun scripts/dev.ts` is the one the terminal is in. In the terminal of an installed Kune from before that text (0.1.0-preview.1), the dev build hears nothing and nobody is asked. Run it from another terminal, like Ghostty, or update that Kune. To see what macOS decided: `log show --last 5m --predicate 'process == "tccd" AND eventMessage CONTAINS "Microphone"'`.
+- Never call `AVCaptureDevice.requestAccess`: in that same case macOS ends the program.
 
 ## Tests
 

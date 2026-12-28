@@ -82,6 +82,8 @@ const notary = process.env.KUNE_NOTARY_PROFILE;
 
 function codesign(path: string) {
   const developer = identity ? ["--timestamp", "--options", "runtime"] : [];
+  // The hardened runtime gives silence for the microphone without this, and never asks.
+  if (identity && path.endsWith(".app")) developer.push("--entitlements", join(root, "scripts/entitlements.plist"));
   run("codesign", "--force", ...developer, "--sign", identity ?? "-", path);
   run("codesign", "--verify", "--strict", path);
 }
