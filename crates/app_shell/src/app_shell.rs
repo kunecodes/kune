@@ -4,8 +4,8 @@ use client::{Client, ConnectionStatus, HostStoreEvent};
 use command_palette::CommandPalette;
 use gpui::{
     App, AppContext, Context, DismissEvent, Entity, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, NavigationDirection, ParentElement, Render, StyleRefinement, Styled, Subscription,
-    Window, canvas, div, prelude::FluentBuilder,
+    MouseButton, NavigationDirection, ParentElement, Render, Styled, Subscription, Window, canvas,
+    div, prelude::FluentBuilder,
 };
 use notifications::{Notifier, NotifierEvent};
 use platform::{TITLE_BAR_HEIGHT, TitleBar};
@@ -598,8 +598,6 @@ impl Render for AppShell {
         let pose = self.step_transition(window, cx);
         let staged = (pose.as_ref().filter(|pose| !pose.is_faded()))
             .map(|pose| [pose.groups[1], pose.groups[2], pose.groups[3]]);
-        // Uncached whenever that changes, so the workbench is never a frame behind the stage.
-        let cached = staged.is_none() && self.workbench.read(cx).staged.is_none();
         self.workbench
             .update(cx, |workbench, _| workbench.staged = staged);
         let edges = pose.as_ref().map_or(1., |pose| pose.groups[0].opacity);
@@ -720,12 +718,10 @@ impl Render for AppShell {
                                 .pr(GUTTER)
                                 .pb(GUTTER)
                                 .opacity(panels)
-                                .child(match cached {
-                                    true => (self.workbench.clone())
-                                        .cached(StyleRefinement::default().size_full())
-                                        .into_any_element(),
-                                    false => self.workbench.clone().into_any_element(),
-                                }),
+                                // Not cached: when GPUI draws a cached view again, it draws every
+                                // cached view in it too, so each change in a chat would redraw all
+                                // the panels.
+                                .child(self.workbench.clone()),
                         ),
                 )
             })

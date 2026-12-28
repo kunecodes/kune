@@ -188,9 +188,8 @@ impl Workbench {
         self.shows(Panel::RightSidebar, window).then_some(file)
     }
 
-    // GPUI reuses a cached view by where it was in the frame before, and that's out of date for
-    // the views in one that was itself reused there. Under a cached view it draws them again, but
-    // while it's staged this one isn't cached.
+    // Only the panels are cached, not the workbench around them (`AppShell::render`). While it's
+    // staged they move and fade in every frame anyway.
     fn embed<V: Render>(&self, view: &Entity<V>) -> AnyElement {
         match self.staged {
             None => view.clone().cached(fill()).into_any_element(),
@@ -787,25 +786,20 @@ mod tests {
         assert_eq!(shown(cx), Some(GitStatus::New));
     }
 
-    // As the shell does it: over other text, and uncached around a restart.
+    // As the shell does it: uncached, and over other text.
     struct Shell {
         workbench: Entity<Workbench>,
         lines: usize,
-        cached: bool,
     }
 
     impl Render for Shell {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let workbench = match self.cached {
-                true => self.workbench.clone().cached(fill()).into_any_element(),
-                false => self.workbench.clone().into_any_element(),
-            };
             div()
                 .size_full()
                 .child(
                     (div().absolute()).children((0..self.lines).map(|line| format!("line {line}"))),
                 )
-                .child(workbench)
+                .child(self.workbench.clone())
         }
     }
 
@@ -815,12 +809,11 @@ mod tests {
         let (shell, cx) = cx.add_window_view(|_, _| Shell {
             workbench,
             lines: 40,
-            cached: true,
         });
         resize_window(1400., cx);
-        let mut draw = |lines, cached, staged| {
+        let mut draw = |lines, staged| {
             shell.update(cx, |shell, cx| {
-                (shell.lines, shell.cached) = (lines, cached);
+                shell.lines = lines;
                 shell.workbench.update(cx, |this, _| this.staged = staged);
                 cx.notify();
             });
@@ -830,10 +823,10 @@ mod tests {
             opacity: 1.,
             rise: 0.,
         };
-        draw(0, true, None);
-        draw(0, false, Some([shown; 3]));
-        draw(0, false, Some([shown; 3]));
-        draw(0, false, None);
-        draw(0, true, None);
+        draw(0, None);
+        draw(0, Some([shown; 3]));
+        draw(0, Some([shown; 3]));
+        draw(0, None);
+        draw(0, None);
     }
 }

@@ -77,7 +77,7 @@ The mark is the progress (`Welcome::target`): its left half is the agent, its ri
 
 - `Transition::pose` gives a `Pose` for the time: `folding` and `unfolding` are pure functions. `Transition::draw` paints it on a canvas under the shell's contents, which only fade (`Fade`).
 - `Workbench::columns` says where the panels are, so what folds is what's on screen. With a side closed, parts of the center stand in for it (`slices`).
-- While it runs, `Workbench::staged` makes the workbench's own background and borders transparent, the canvas draws them, and neither the workbench nor the panels in it (`Workbench::embed`) are cached.
+- While it runs, `Workbench::staged` makes the workbench's own background and borders transparent, the canvas draws them, and the panels (`Workbench::embed`) aren't cached.
 - With reduced motion, or under the welcome screen, the mark and the app only fade.
 
 ## Changing things
@@ -103,8 +103,8 @@ The mark is the progress (`Welcome::target`): its left half is the agent, its ri
 - Render order matters: the palette comes before the settings, so that it hands focus back before they take it. The pairing dialog comes after both, to be drawn over them.
 - While the welcome covers the window, the top bar and workbench aren't rendered, so `open_welcome` moves the focus to the welcome, and `on_welcome_done` to the shell until the app has unfolded.
 - The welcome has the shell's background (`surface`), and its mark rests at `still_mark`, or the hand over to `Transition` would show.
-- The workbench and its panels are cached views, which re-render only on their own notify. Nothing in them may read device settings in render, and what they show from elsewhere has to be observed. `ThreadView` isn't cached: it reads the clock.
-- A cached view in a cached one is only safe because GPUI draws the inner one again whenever it draws the outer one. Leave the outer one uncached for a frame and the inner ones have to be too, or GPUI panics (`range start index … out of range` in `reuse_layouts`).
+- The workbench's panels are cached views, which re-render only on their own notify. Nothing in them may read device settings in render, and what they show from elsewhere has to be observed. `ThreadView` isn't cached: it reads the clock.
+- Never cache the workbench, or anything else with cached views in it. When GPUI draws a cached view again, it draws every cached view in it too, so each change in a chat would redraw all the panels. And if the outer one is uncached for a frame while the inner ones aren't, GPUI panics (`range start index … out of range` in `reuse_layouts`).
 - `Category::id` and `PanelKind::id` are saved; don't rename them.
 - `right_tabs` in `device.json` stays a list of strings: an older version that can't read it would lose the whole file. What a file tab needs is in `right_files`, one for each `"file"`, in order.
 - Most of the shell's shortcuts with ctrl don't work inside a terminal, whose shell needs them (`SHELL_KEYS` in [`terminal`](terminal.md)). There `terminal::Close` closes the tab instead of `CloseTab`.
