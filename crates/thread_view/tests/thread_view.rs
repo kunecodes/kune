@@ -12,13 +12,16 @@ use client::{
     Client, ClientInfo, Connection, ConnectionStatus, HostInfo, Transport, TransportError,
 };
 use futures::{FutureExt, future::BoxFuture};
-use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext, VisualTestContext, px};
+use gpui::{
+    ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat, TestAppContext,
+    VisualTestContext, point, px,
+};
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{
     Access, AttachmentKind, ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort,
-    ForkedFrom, HarnessId, HostMessage, ItemKind, ItemStatus, Project, RunConfig, Skill,
-    SkillScope, ToolCall, ToolKind,
+    ForkedFrom, HarnessId, HostMessage, ItemKind, ItemStatus, MAX_ATTACHMENT, Project, RunConfig,
+    Skill, SkillScope, ToolCall, ToolKind,
 };
 use settings::{DeviceSettings, FollowUp, Settings, SyncedSettings};
 use tempfile::TempDir;
@@ -1730,6 +1733,62 @@ async fn cycling_access_carries_into_the_thread_and_its_session(cx: &mut TestApp
     cx.simulate_keystrokes("enter");
     cx.condition(&store, |store, _| !store.pending_approvals().is_empty())
         .await;
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_dropped_file_too_large_to_upload_goes_as_its_path(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("A video"), cx).await;
+    let project_id = setup.project.id;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(
+            Client::local(cx),
+            project_id,
+            FakeHarness::id(),
+            false,
+            window,
+            cx,
+        )
+    });
+    let file = setup._dir.path().join("my clip.mp4");
+    let created = std::fs::File::create(&file).unwrap();
+    created.set_len(MAX_ATTACHMENT + 1).unwrap();
+
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Look at");
+    let size = cx.update(|window, _| window.viewport_size());
+    let position = point(size.width / 2., size.height / 2.);
+    // GPUI takes nothing as hovered after a key press until the mouse moves.
+    cx.simulate_mouse_move(position, None, Default::default());
+    let paths = ExternalPaths([file.clone()].into_iter().collect());
+    cx.simulate_event(FileDropEvent::Entered { position, paths });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    cx.condition(&view, |view, cx| view.can_send(cx)).await;
+
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    let content = store.read_with(cx, |store, _| match &store.items()[0].kind {
+        ItemKind::UserMessage { content } => content.clone(),
+        other => panic!("unexpected {other:?}"),
+    });
+    assert_eq!(
+        content,
+        [
+            ContentBlock::Text {
+                text: "Look at ".into()
+            },
+            ContentBlock::FileRef {
+                path: file.as_path().into(),
+                lines: None
+            },
+        ]
+    );
     setup.host.shutdown().await;
 }
 

@@ -143,7 +143,7 @@ When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef` (with
 
 ### Attachments
 
-Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. `can_send` waits until all are `PendingState::Ready`. Sent files draw from the host's copy (`ImageRef::Stored`), or from the composer's preview if they were sent from this view (`take_outgoing`). Images a message links to (`ImageRef::Linked`) are loaded per message.
+Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. The exception is a file over `MAX_ATTACHMENT`: `attach_paths` puts its path in the message instead (`mention_path`). On another device's host, which can't read that path, it fails as too large. `can_send` waits until all are `PendingState::Ready`. Sent files draw from the host's copy (`ImageRef::Stored`), or from the composer's preview if they were sent from this view (`take_outgoing`). Images a message links to (`ImageRef::Linked`) are loaded per message.
 
 `drop_hint` covers the composer while files are dragged over the view, but takes no input: the whole view is what they're dropped on.
 

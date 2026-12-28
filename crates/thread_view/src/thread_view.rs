@@ -3265,12 +3265,15 @@ impl ThreadView {
         self.attach_paths(paths.paths().to_vec(), window, cx);
     }
 
+    // A file too large to upload is mentioned by its path, if the agent is on this device.
     fn attach_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let local = self.client.is_local();
         for path in paths {
             let name = (path.file_name())
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
             let id = self.add_pending(name.clone(), 0, None);
+            let mention = path.to_string_lossy().into_owned();
             let read = cx.background_spawn(async move {
                 let meta = std::fs::metadata(&path).map_err(|err| (err.to_string(), 0))?;
                 if meta.is_dir() {
@@ -3278,14 +3281,25 @@ impl ThreadView {
                 }
                 let size = meta.len();
                 if attachments::too_large(size) {
-                    return Err((attachments::too_large_error(&name).to_string(), size));
+                    return match local {
+                        true => Ok(None),
+                        false => Err((attachments::too_large_error(&name).to_string(), size)),
+                    };
                 }
-                (std::fs::read(&path)).map_err(|err| (format!("couldn't read {name}: {err}"), size))
+                (std::fs::read(&path).map(Some))
+                    .map_err(|err| (format!("couldn't read {name}: {err}"), size))
             });
             cx.spawn_in(window, async move |this, cx| {
                 let read = read.await;
-                this.update(cx, |this, cx| match read {
-                    Ok(bytes) => {
+                this.update_in(cx, |this, window, cx| match read {
+                    Ok(None) => {
+                        // Unless it was removed meanwhile.
+                        if this.attachments.iter().any(|p| p.id == id) {
+                            this.remove_attachment(id, cx);
+                            this.mention_path(&mention, false, None, window, cx);
+                        }
+                    }
+                    Ok(Some(bytes)) => {
                         let preview = (this.attachments.iter().find(|p| p.id == id))
                             .and_then(|pending| attachments::preview(&pending.name, &bytes));
                         this.upload(id, Arc::new(bytes), preview, cx);
