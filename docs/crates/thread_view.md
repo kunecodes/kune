@@ -154,7 +154,7 @@ The mic and send buttons always take the same room together, or the composer cou
 
 `render` makes one `composer_card` and gives it to `start_screen`, in the middle, or puts it under the timeline. It's in a [`Glide`](ui.md#motion), so it slides down when the first message shows, and back up when that failed or was taken back.
 
-Where it was last drawn is in a `ComposerPlace` (`composer.rs`), which the [workspace](workspace.md) shares between its views, so it also slides on going from a new thread to a chat and back, in one tab or two. It moves only when it changes places (`ComposerPlace::go`), so resizing the window or going from chat to chat doesn't animate. On the way down it passes over the timeline, which stays hidden until it's nearly there and then fades in (`ComposerPlace::timeline_opacity`). `clear` it when something without a composer shows, as a subagent's view does, or the next one slides in from an old place.
+Where it was last drawn is in a `ComposerPlace` (`composer.rs`), which the [workspace](workspace.md) shares between its views, so it also slides on going from a new thread to a chat and back, in one tab or two. It moves only when it changes places (`ComposerPlace::go`), so resizing the window or going from chat to chat doesn't animate. On the way it passes over the timeline, or over the recent threads and updates under it on the start screen. Those stay hidden until it's nearly there and then fade in (`ComposerPlace::rest_opacity`). `clear` it when something without a composer shows, as a subagent's view does, or the next one slides in from an old place.
 
 ### The shelf
 

@@ -4843,7 +4843,12 @@ impl ThreadView {
             .into_any_element()
     }
 
-    fn start_screen(&mut self, composer: Glide, cx: &mut Context<Self>) -> AnyElement {
+    fn start_screen(
+        &mut self,
+        composer: Glide,
+        rest_opacity: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let heading = self.start_heading(cx);
         let toggle = cx.listener(|this, _, window, cx| {
             this.updates_open = !this.updates_open;
@@ -4889,6 +4894,7 @@ impl ThreadView {
                     .flex_col()
                     .pt(px(12.))
                     .pb(px(16.))
+                    .opacity(rest_opacity)
                     .children(self.recent_threads(cx).map(|recent| column(recent, cx)))
                     .child(div().flex_1().min_h(px(24.)))
                     .child(
@@ -5377,15 +5383,16 @@ impl Render for ThreadView {
             .animate(moved)
             .duration(COMPOSER_GLIDE)
             .easing(ease_out_cubic);
+        let rest_opacity = self.place.rest_opacity(window, cx);
         let root = if starting {
-            root.child(self.start_screen(composer, cx))
+            root.child(self.start_screen(composer, rest_opacity, cx))
         } else {
             let timeline = div()
                 .flex_1()
                 .min_h_0()
                 .flex()
                 .flex_col()
-                .opacity(self.place.timeline_opacity(window, cx))
+                .opacity(rest_opacity)
                 .child(self.timeline(cx));
             root.children(self.header(cx))
                 .child(timeline)
