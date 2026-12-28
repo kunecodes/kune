@@ -5,6 +5,7 @@ mod generate;
 mod models;
 mod parser;
 mod questions;
+mod skills;
 mod tools;
 mod usage;
 mod wire;
@@ -15,7 +16,9 @@ use std::{
     sync::{Arc, RwLock},
 };
 
-use protocol::{Access, EndReason, HarnessId, HarnessInfo, HarnessStatus, HostPath, UsageLimit};
+use protocol::{
+    Access, EndReason, HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill, UsageLimit,
+};
 
 use self::{models::Catalog, parser::Parser};
 use super::{
@@ -100,8 +103,13 @@ impl Harness for Grok {
                 path: binary.as_deref().map(HostPath::from),
                 ..HarnessStatus::default()
             },
-            skills: false,
+            skills: true,
         }
+    }
+
+    fn skills(&self, root: PathBuf) -> HarnessFuture<Result<Vec<Skill>, HarnessError>> {
+        let binary = self.binary.found();
+        Box::pin(async move { skills::find(&binary.ok_or_else(Self::not_installed)?, &root).await })
     }
 
     fn load(&self) -> HarnessFuture<bool> {
@@ -202,13 +210,12 @@ impl Harness for Grok {
         }
         let gate = self.dir.join("gate");
         gate::write(&gate)?;
-        let mut command = cli::command(&binary);
+        let mut command = cli::command_in(&binary, &options.cwd);
         command
             .args(["--permission-mode", "default", "agent", "--no-leader"])
             .arg("--plugin-dir")
             .arg(&gate)
             .arg("stdio")
-            .current_dir(&options.cwd)
             .stdin(Stdio::piped());
         if let Some(grok_id) = &options.resume {
             let _ = io.output.try_send(HarnessOutput::SessionInfo {

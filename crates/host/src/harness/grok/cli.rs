@@ -34,13 +34,24 @@ pub(super) fn command(binary: &Path) -> Command {
     command
 }
 
+// In a project of the user's. Adding it to Kune is what trusts it: otherwise Grok loads neither its
+// skills nor its `AGENTS.md`. Nothing is saved, so Grok on its own still asks.
+pub(super) fn command_in(binary: &Path, project: &Path) -> Command {
+    let mut command = command(binary);
+    command.current_dir(project).env("GROK_FOLDER_TRUST", "0");
+    command
+}
+
 pub(super) async fn version(binary: &Path) -> Option<String> {
-    let printed = run(binary, &["--version"], PROBE_TIMEOUT).await.ok()?;
+    let printed = (run(command(binary), &["--version"], PROBE_TIMEOUT).await).ok()?;
     parse_version(&printed)
 }
 
-async fn run(binary: &Path, args: &[&str], timeout: Duration) -> Result<String, HarnessError> {
-    let mut command = command(binary);
+async fn run(
+    mut command: Command,
+    args: &[&str],
+    timeout: Duration,
+) -> Result<String, HarnessError> {
     command.args(args);
     let output = match tokio::time::timeout(timeout, command.output()).await {
         Ok(Ok(output)) => output,
@@ -54,7 +65,11 @@ async fn run(binary: &Path, args: &[&str], timeout: Duration) -> Result<String, 
 }
 
 pub(super) async fn read_json(binary: &Path, args: &[&str]) -> Result<Value, HarnessError> {
-    let printed = run(binary, args, PROBE_TIMEOUT).await?;
+    read_from(command(binary), args).await
+}
+
+pub(super) async fn read_from(command: Command, args: &[&str]) -> Result<Value, HarnessError> {
+    let printed = run(command, args, PROBE_TIMEOUT).await?;
     serde_json::from_str(printed.trim()).map_err(|_| failed("Couldn't read what Grok answered."))
 }
 
@@ -63,11 +78,15 @@ fn failed(message: impl Into<String>) -> HarnessError {
 }
 
 pub(super) async fn sign_out(binary: PathBuf) -> Result<(), HarnessError> {
-    run(&binary, &["logout"], PROBE_TIMEOUT).await.map(drop)
+    run(command(&binary), &["logout"], PROBE_TIMEOUT)
+        .await
+        .map(drop)
 }
 
 pub(super) async fn update(binary: PathBuf) -> Result<(), HarnessError> {
-    run(&binary, &["update"], UPDATE_TIMEOUT).await.map(drop)
+    run(command(&binary), &["update"], UPDATE_TIMEOUT)
+        .await
+        .map(drop)
 }
 
 pub(super) async fn latest_version(binary: PathBuf) -> Result<Option<String>, HarnessError> {

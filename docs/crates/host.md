@@ -89,7 +89,7 @@ Paths are under `crates/host/src`.
 - `cli.rs`: one-off commands: `version`, `account`, `models` (a short-lived agent without a session), `sign_in`, `sign_out`, `update`, `latest_version`.
 - `gate.rs`: `write`, the plugin that makes Grok ask before every tool not in `UNGATED`.
 - `models.rs`: `Catalog::parse` of the models, xAI's own only (`in_plan`); `offer`, what a session's model can be set to.
-- `generate.rs`: `run`, one `grok -p` turn, whose session is deleted afterwards. `usage.rs`: `read`, from `grok usage --json`.
+- `generate.rs`: `run`, one `grok -p` turn, whose session is deleted afterwards. `usage.rs`: `read`, from `grok usage --json`. `skills.rs`: `find`, from `grok inspect --json` in the project's folder.
 - `wire.rs`: JSON-RPC lines, `sign_in_method`, and `prompt`, a message as Grok takes it.
 - `parser.rs`: `Parser`. Startup: `handshake`, `open_session`, `session_open`, `configure`, `prepared`. Turns: `send_prompt`, `send_steers`, `steer_settled`, `interrupt`, `turn_completed`, `finish_turn`. Incoming: `line` dispatches to `reply`, `server_request` and `notification`; updates to `update` and `own_update`.
 - `parser/subagents.rs`: subagents, each a Grok session of its own on the same connection.
@@ -424,6 +424,8 @@ One `grok agent stdio` per session: ACP, with xAI's own methods and updates unde
 - A steer settles as `delivered`, `cancelled` or `queued_for_next_turn`; after the last one Grok runs it as a turn of its own.
 - A subagent's permission request can carry the parent's session ID, so calls are looked up by their ID alone.
 - `_meta.totalTokens` of 0 means it wasn't counted, not that the context is empty.
+- In a folder it doesn't trust, Grok loads neither the project's skills nor its instructions (`AGENTS.md`), hooks and MCP servers, and no setting lets in only some of them. Adding a project to Kune counts as trusting it (the user's decision), so `cli::command_in` turns the check off with `GROK_FOLDER_TRUST=0`; nothing is saved. The project's own allow rules, hooks and plugins must not get past the gate: `the_real_cli_asks_in_a_project_that_allows_all` tries.
+- A skill whose name is taken only runs by its `invocableAs`, and Grok's own by `builtin:` where `inspect` says `bundled:`.
 - The CLI also offers other companies' models, billed by the token on top of the plan; `in_plan` leaves them out.
 - The point it compacts at can't be set per session, and forks aren't used: `start` answers `Lost`, so the host hands the conversation over.
 - `grok -p` always saves its session, so `generate::forget` deletes it. Without `--no-auto-update` the CLI may replace itself while it runs.
