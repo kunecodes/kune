@@ -1,11 +1,11 @@
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 
 use client::{Client, ClientError, Folders};
 use gpui::{
-    App, AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter, InteractiveElement,
-    IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, Window, div, prelude::FluentBuilder,
-    px,
+    App, AppContext, Context, DismissEvent, ElementId, Entity, EventEmitter, ExternalPaths,
+    InteractiveElement, IntoElement, ParentElement, PathPromptOptions, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, Subscription, Task, Window, div,
+    prelude::FluentBuilder, px,
 };
 use protocol::HostPath;
 use theme::ActiveTheme;
@@ -15,6 +15,7 @@ use ui::{
 };
 
 const LIST_HEIGHT: gpui::Pixels = px(280.);
+const DROP_GROUP: &str = "folder-browser-drop";
 
 const SYSTEM_PICKER: &str = if cfg!(target_os = "macos") {
     "Finder"
@@ -29,7 +30,7 @@ type OnChosen = Rc<dyn Fn(HostPath, &mut App)>;
 enum Purpose {
     AddProject,
     Choose {
-        // Only the system's picker can choose several at once.
+        // Only the system's picker and a drop can choose several at once.
         several: bool,
         on_chosen: OnChosen,
     },
@@ -256,6 +257,40 @@ impl FolderBrowser {
         cx.notify();
     }
 
+    fn drop_folders(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        if self.adding || self.picking {
+            return;
+        }
+        let several = match &self.purpose {
+            Purpose::AddProject => true,
+            Purpose::Choose { several, .. } => *several,
+        };
+        let paths = paths.paths().to_vec();
+        let folders = cx.background_spawn(async move {
+            let folders = paths.into_iter().filter(|path| path.is_dir());
+            folders
+                .take(if several { usize::MAX } else { 1 })
+                .collect::<Vec<PathBuf>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let folders = folders.await;
+            this.update(cx, |this, cx| {
+                if this.adding || this.picking {
+                    return;
+                }
+                if folders.is_empty() {
+                    this.error = Some("Only folders can be dropped here".into());
+                    cx.notify();
+                    return;
+                }
+                let folders = folders.iter().map(|path| HostPath::from(path.as_path()));
+                this.finish(folders.collect(), cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn finish(&mut self, paths: Vec<HostPath>, cx: &mut Context<Self>) {
         if let Purpose::Choose { on_chosen, .. } = &self.purpose {
             let on_chosen = on_chosen.clone();
@@ -265,26 +300,70 @@ impl FolderBrowser {
             cx.emit(DismissEvent);
             return;
         }
-        let Some(path) = paths.into_iter().next() else {
+        if paths.is_empty() {
             return;
-        };
+        }
         self.loading = false;
         self.adding = true;
         self.error = None;
-        let created = self.client.create_project(path, None, cx);
+        let client = self.client.clone();
         self._request = Some(cx.spawn(async move |this, cx| {
-            let result = created.await;
+            let mut failed = None;
+            // One by one, so they're listed in the order they came.
+            for path in paths {
+                let created = cx.update(|cx| client.create_project(path, None, cx));
+                if let Err(error) = created.await {
+                    failed.get_or_insert(message(error));
+                }
+            }
             this.update(cx, |this, cx| {
                 this.adding = false;
-                match result {
-                    Ok(_) => cx.emit(DismissEvent),
-                    Err(error) => this.error = Some(message(error)),
+                match failed {
+                    None => cx.emit(DismissEvent),
+                    Some(error) => this.error = Some(error),
                 }
                 cx.notify();
             })
             .ok();
         }));
         cx.notify();
+    }
+
+    fn verb(&self) -> &'static str {
+        match self.purpose {
+            Purpose::AddProject => "Add",
+            Purpose::Choose { .. } => "Choose",
+        }
+    }
+
+    // Over the list while something is dragged over the browser.
+    fn drop_hint(&self, cx: &App) -> impl IntoElement {
+        let colors = &cx.theme().colors;
+        div()
+            .absolute()
+            .top(px(-1.))
+            .left(px(-1.))
+            .right(px(-1.))
+            .bottom(px(-1.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(8.))
+            .rounded(px(8.))
+            .border_1()
+            .border_color(colors.accent.opacity(0.6))
+            .bg(colors.surface)
+            .opacity(0.)
+            // GPUI only looks at `group_drag_over` on what has a hitbox, which this alone doesn't
+            // give.
+            .group("folder-browser-drop-hint")
+            .group_drag_over::<ExternalPaths>(DROP_GROUP, |style| style.opacity(1.))
+            .child(
+                Icon::new(IconName::AddFolder)
+                    .icon_size(IconSize::Small)
+                    .color(Color::Muted),
+            )
+            .child(Text::new(format!("Drop to {}", self.verb().to_lowercase())))
     }
 
     fn list(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -353,6 +432,7 @@ impl FolderBrowser {
             .bg(colors.surface)
             .child(body)
             .child(Scrollbar::vertical(&self.scroll))
+            .child(self.drop_hint(cx))
     }
 }
 
@@ -361,10 +441,7 @@ impl Render for FolderBrowser {
         let up = self.up();
         let can_confirm =
             self.folders.is_some() && !self.at_drives && !self.loading && !self.picking;
-        let verb = match self.purpose {
-            Purpose::AddProject => "Add",
-            Purpose::Choose { .. } => "Choose",
-        };
+        let verb = self.verb();
         let name = self
             .folders
             .as_ref()
@@ -376,6 +453,12 @@ impl Render for FolderBrowser {
             .flex()
             .flex_col()
             .gap(px(10.))
+            // Dropped folders are this device's, which another host can't see.
+            .when(self.client.is_local(), |this| {
+                this.group(DROP_GROUP).on_drop(
+                    cx.listener(|this, paths: &ExternalPaths, _, cx| this.drop_folders(paths, cx)),
+                )
+            })
             .child(
                 div()
                     .flex()

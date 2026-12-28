@@ -12,7 +12,7 @@ The settings dialog: categories on the left, rows on the right, one search over 
 - `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code, also used by the [welcome screen](app_shell.md).
 - `src/projects.rs`: Projects: the list of every host's (`items`, a `project_row` each) and a project's own page (`project_items`): `NameRow`, `IconRow`, `RemoveRow`. `HostHeading` has each host's "Add project". `remove_project` is also the [sidebar](sidebar.md)'s, and `removal_note` is for its dialog; `RemoveRow` has shorter words of its own.
 - `src/project_secrets.rs`: the "Secrets" section of a project's page (`items`): `AddRow`, and a `SecretRow` per name to change its value or remove it.
-- `src/folder_browser.rs`: `FolderBrowser`, the picker for every folder the app asks for, and `folder_browser_modal`; also the [sidebar](sidebar.md)'s, the [shell](app_shell.md)'s and the welcome screen's. `new` adds the folder as a project on its host, `choose` only hands it over. `pick_with_system` opens the system's picker instead, on this device only, as it can't see the others. `open_browser` and `open_browser_modal` are for rows without a view, which keep it in an `OpenBrowser`.
+- `src/folder_browser.rs`: `FolderBrowser`, the picker for every folder the app asks for, and `folder_browser_modal`; also the [sidebar](sidebar.md)'s, the [shell](app_shell.md)'s and the welcome screen's. `new` adds the folder as a project on its host, `choose` only hands it over. `pick_with_system` opens the system's picker instead, on this device only, as it can't see the others. `drop_folders` takes folders dropped on the browser, on this device only too: they're added or chosen at once, without the confirm button. `open_browser` and `open_browser_modal` are for rows without a view, which keep it in an `OpenBrowser`.
 - `src/voice.rs`: Voice: the switch for the composer's button (`button_row`), the speech model's row (`model_row`) and the microphone's, which looks for microphones as long as it's shown (`Looking`). The last two are [`voice`](voice.md)'s state.
 - `src/terminal.rs`: Terminal, and `shells`, which finds the ones on this device to choose from.
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
@@ -77,4 +77,4 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 
 ## Tests
 
-None. Check it in the app.
+`cargo test -p settings_ui` drops folders on the `FolderBrowser` (`tests/folder_browser.rs`). Check the rest in the app.
