@@ -1,0 +1,50 @@
+{
+  "name": "Kune Sand",
+  "colors": {
+    "bg": "#faf7f1",
+    "surface": "#f4efe6",
+    "raised": "#eee8dc",
+    "hover": "#e6dfd1",
+    "border": "#dbd3c3",
+    "text": "#28231b",
+    "muted": "#6a6254",
+    "accent": "#8f4a24",
+    "accentFg": "#fffaf3",
+    "success": "#3d7a2a",
+    "danger": "#c03028",
+    "warning": "#a65a08",
+    "info": "#2a6a9e"
+  },
+  "syntax": {
+    "comment": "#7a7263",
+    "keyword": "#7a4a9e",
+    "string": "#4f7228",
+    "number": "#a24e10",
+    "constant": "#ab3462",
+    "function": "#2a6496",
+    "type": "#8b6001",
+    "tag": "#b03a2c",
+    "attribute": "#8b6001",
+    "property": "#1f7268",
+    "inserted": "#3d7a2a",
+    "deleted": "#c03028"
+  },
+  "terminal": {
+    "black": "#28231b",
+    "red": "#c03028",
+    "green": "#3d7a2a",
+    "yellow": "#8b6001",
+    "blue": "#2a6a9e",
+    "magenta": "#7a4a9e",
+    "cyan": "#1f7268",
+    "white": "#5a5347",
+    "brightBlack": "#7a7263",
+    "brightRed": "#d4503f",
+    "brightGreen": "#5c9a42",
+    "brightYellow": "#b07a10",
+    "brightBlue": "#4a8bc2",
+    "brightMagenta": "#9768bd",
+    "brightCyan": "#3a9488",
+    "brightWhite": "#9a917f"
+  }
+}

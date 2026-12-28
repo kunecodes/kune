@@ -1,93 +1,54 @@
+mod colors;
+mod file;
+mod registry;
+
+use std::sync::LazyLock;
+
 use gpui::{App, Global, Hsla};
 use serde::Deserialize;
-use settings::{Settings, SyncedSettings};
 
-const THEMES: &[(&str, &str)] = &[
-    ("dark", include_str!("../../../assets/themes/dark.json")),
-    ("light", include_str!("../../../assets/themes/light.json")),
+pub use colors::{
+    ColorKey, Part, SyntaxColors, TerminalColors, ThemeColors, contrast, hex, parse_hex,
+};
+pub use file::{ThemeError, ThemeFile};
+pub use registry::{
+    CustomTheme, Deleted, Themes, active_id, create, custom, delete, duplicate, edit, export, find,
+    follow_system, guide, import, init, preview, restore, select, set_match_system,
+};
+
+macro_rules! builtin {
+    ($($id:literal),* $(,)?) => {
+        &[$(($id, include_str!(concat!("../../../assets/themes/", $id, ".json")))),*]
+    };
+}
+
+// In the order they're listed.
+const THEMES: &[(&str, &str)] = builtin![
+    "dark",
+    "black",
+    "catppuccin-mocha",
+    "tokyo-night",
+    "gruvbox-dark",
+    "rose-pine",
+    "light",
+    "sand",
+    "catppuccin-latte",
+    "rose-pine-dawn",
 ];
-const DEFAULT: &str = "dark";
+const DARK: &str = "dark";
+const LIGHT: &str = "light";
 
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ThemeColors {
-    pub bg: Hsla,
-    pub surface: Hsla,
-    pub raised: Hsla,
-    pub hover: Hsla,
-    pub border: Hsla,
-    pub text: Hsla,
-    pub muted: Hsla,
-    pub accent: Hsla,
-    pub accent_fg: Hsla,
-    pub success: Hsla,
-    pub danger: Hsla,
-    pub warning: Hsla,
-    pub info: Hsla,
-}
+static BUILTIN: LazyLock<Vec<(&'static str, Theme)>> = LazyLock::new(|| {
+    (THEMES.iter())
+        .map(|(id, json)| {
+            let theme = serde_json::from_str(json)
+                .unwrap_or_else(|e| panic!("invalid built-in theme {id}: {e}"));
+            (*id, theme)
+        })
+        .collect()
+});
 
-#[derive(Clone, Debug, Deserialize)]
-pub struct SyntaxColors {
-    pub comment: Hsla,
-    pub keyword: Hsla,
-    pub string: Hsla,
-    pub number: Hsla,
-    pub constant: Hsla,
-    pub function: Hsla,
-    pub r#type: Hsla,
-    pub tag: Hsla,
-    pub attribute: Hsla,
-    pub property: Hsla,
-    pub inserted: Hsla,
-    pub deleted: Hsla,
-}
-
-// The 16 colors programs in a terminal pick by number.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TerminalColors {
-    pub black: Hsla,
-    pub red: Hsla,
-    pub green: Hsla,
-    pub yellow: Hsla,
-    pub blue: Hsla,
-    pub magenta: Hsla,
-    pub cyan: Hsla,
-    pub white: Hsla,
-    pub bright_black: Hsla,
-    pub bright_red: Hsla,
-    pub bright_green: Hsla,
-    pub bright_yellow: Hsla,
-    pub bright_blue: Hsla,
-    pub bright_magenta: Hsla,
-    pub bright_cyan: Hsla,
-    pub bright_white: Hsla,
-}
-
-impl TerminalColors {
-    pub fn ansi(&self) -> [Hsla; 16] {
-        [
-            self.black,
-            self.red,
-            self.green,
-            self.yellow,
-            self.blue,
-            self.magenta,
-            self.cyan,
-            self.white,
-            self.bright_black,
-            self.bright_red,
-            self.bright_green,
-            self.bright_yellow,
-            self.bright_blue,
-            self.bright_magenta,
-            self.bright_cyan,
-            self.bright_white,
-        ]
-    }
-}
-
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Theme {
     pub name: String,
     pub colors: ThemeColors,
@@ -99,25 +60,62 @@ impl Global for Theme {}
 
 impl Theme {
     pub fn dark() -> Self {
-        Self::builtin(DEFAULT).expect("missing built-in theme: dark")
+        Self::builtin(DARK).expect("missing built-in theme: dark")
     }
 
     pub fn is_light(&self) -> bool {
         self.colors.bg.l > 0.5
     }
 
-    /// The built-in theme `assets/themes/<name>.json`, if there is one.
-    pub fn builtin(name: &str) -> Option<Self> {
-        let (_, json) = THEMES.iter().find(|(stem, _)| *stem == name)?;
-        Some(
-            serde_json::from_str(json)
-                .unwrap_or_else(|e| panic!("invalid built-in theme {name}: {e}")),
-        )
+    /// The built-in theme `assets/themes/<id>.json`, if there is one.
+    pub fn builtin(id: &str) -> Option<Self> {
+        let (_, theme) = BUILTIN.iter().find(|(stem, _)| *stem == id)?;
+        Some(theme.clone())
+    }
+
+    pub fn keys(part: Part) -> impl Iterator<Item = ColorKey> {
+        let names = match part {
+            Part::Ui => ThemeColors::NAMES,
+            Part::Syntax => SyntaxColors::NAMES,
+            Part::Terminal => TerminalColors::NAMES,
+        };
+        names.iter().map(move |name| ColorKey { part, name })
+    }
+
+    pub fn color(&self, key: ColorKey) -> Hsla {
+        match key.part {
+            Part::Ui => self.colors.get(key.name),
+            Part::Syntax => self.syntax.get(key.name),
+            Part::Terminal => self.terminal.get(key.name),
+        }
+        .unwrap_or_default()
+    }
+
+    fn color_mut(&mut self, part: Part, name: &str) -> Option<&mut Hsla> {
+        match part {
+            Part::Ui => self.colors.get_mut(name),
+            Part::Syntax => self.syntax.get_mut(name),
+            Part::Terminal => self.terminal.get_mut(name),
+        }
+    }
+
+    // Whether what's written in this color is hard to read on what's under it.
+    pub fn is_faint(&self, key: ColorKey) -> bool {
+        let colors = &self.colors;
+        let (under, least) = match (key.part, key.name) {
+            (Part::Ui, "text") => (colors.bg, 4.5),
+            (Part::Ui, "accentFg") => (colors.accent, 4.5),
+            (Part::Ui, "muted" | "success" | "danger" | "warning" | "info") | (Part::Syntax, _) => {
+                (colors.bg, 3.)
+            }
+            _ => return false,
+        };
+        contrast(self.color(key), under) < least
     }
 }
 
-pub fn builtin_names() -> impl Iterator<Item = &'static str> {
-    THEMES.iter().map(|(stem, _)| *stem)
+pub fn builtins() -> impl Iterator<Item = (&'static str, &'static Theme)> {
+    BUILTIN.iter().map(|(id, theme)| (*id, theme))
 }
 
 pub trait ActiveTheme {
@@ -130,78 +128,5 @@ impl ActiveTheme for App {
     }
 }
 
-/// Call after `settings::init`.
-pub fn init(cx: &mut App) {
-    let mut active = cx.settings().theme.clone();
-    cx.set_global(resolve(&active));
-    cx.observe_global::<SyncedSettings>(move |cx| {
-        if cx.settings().theme == active {
-            return;
-        }
-        active = cx.settings().theme.clone();
-        cx.set_global(resolve(&active));
-        cx.refresh_windows();
-    })
-    .detach();
-    #[cfg(debug_assertions)]
-    watch(cx);
-}
-
-fn resolve(name: &str) -> Theme {
-    Theme::builtin(name).unwrap_or_else(|| {
-        tracing::warn!("unknown theme {name:?}, using {DEFAULT:?}");
-        Theme::dark()
-    })
-}
-
-#[cfg(debug_assertions)]
-fn watch(cx: &mut App) {
-    use std::{fs, path::PathBuf, time::Duration};
-
-    const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/themes");
-    let path = |name: &str| PathBuf::from(DIR).join(format!("{name}.json"));
-    let modified = |path: &PathBuf| fs::metadata(path).and_then(|m| m.modified()).ok();
-
-    let name = cx.settings().theme.clone();
-    let mut last = (modified(&path(&name)), name);
-    cx.spawn(async move |cx| {
-        loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(250))
-                .await;
-            let name = cx.update(|cx| cx.settings().theme.clone());
-            let file = path(&name);
-            let now = (modified(&file), name);
-            if now == last {
-                continue;
-            }
-            last = now;
-            if last.0.is_none() {
-                continue;
-            }
-            let parsed = fs::read_to_string(&file)
-                .map_err(|e| e.to_string())
-                .and_then(|json| serde_json::from_str::<Theme>(&json).map_err(|e| e.to_string()));
-            match parsed {
-                Ok(theme) => cx.update(|cx| {
-                    cx.set_global(theme);
-                    cx.refresh_windows();
-                }),
-                Err(e) => tracing::warn!("theme reload failed: {e}"),
-            }
-        }
-    })
-    .detach();
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn builtin_themes_parse() {
-        for (name, _) in THEMES {
-            Theme::builtin(name);
-        }
-    }
-}
+mod tests;

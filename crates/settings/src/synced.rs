@@ -10,8 +10,12 @@ use crate::VERSION;
 #[serde(default)]
 pub struct SyncedSettings {
     pub version: u32,
-    /// File stem of a theme in `assets/themes/`.
+    // A theme's ID: a file stem in `assets/themes/`, or `user:` and one in the themes folder.
     pub theme: String,
+    // Use `light_theme` and `dark_theme` instead, whichever the system is.
+    pub match_system: bool,
+    pub light_theme: String,
+    pub dark_theme: String,
     /// Action name to keystrokes, overriding that action's default shortcut. `None` (`null`)
     /// unbinds it.
     pub keybindings: BTreeMap<String, Option<String>>,
@@ -311,6 +315,9 @@ impl Default for SyncedSettings {
         Self {
             version: VERSION,
             theme: "dark".into(),
+            match_system: false,
+            light_theme: "light".into(),
+            dark_theme: "dark".into(),
             keybindings: BTreeMap::new(),
             default_harness: "claude_code".into(),
             disabled_harnesses: Vec::new(),

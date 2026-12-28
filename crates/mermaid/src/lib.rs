@@ -276,7 +276,7 @@ mod tests {
             "mindmap\n  root\n    A",
             "gitGraph\ncommit\nbranch b\ncommit",
         ];
-        for theme in theme::builtin_names() {
+        for (theme, _) in theme::builtins() {
             for source in sources {
                 let diagram = draw(source, theme).unwrap_or_else(|e| panic!("{source}: {e}"));
                 assert!(diagram.width > 1. && diagram.height > 1.);

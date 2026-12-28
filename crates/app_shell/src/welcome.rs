@@ -219,8 +219,10 @@ impl Welcome {
             starting: false,
             opening: None,
             error: None,
-            themes: theme::builtin_names()
-                .filter_map(|stem| Some((stem, Theme::builtin(stem)?)))
+            // The rest are in the settings.
+            themes: ["dark", "light"]
+                .into_iter()
+                .filter_map(|id| Some((id, Theme::builtin(id)?)))
                 .collect(),
             agents_scroll: ScrollHandle::new(),
             projects_scroll: ScrollHandle::new(),
@@ -832,7 +834,10 @@ impl Welcome {
                 .cursor_pointer()
                 .hover(|style| style.bg(colors.hover))
                 .on_click(move |_, _, cx| {
-                    cx.update_settings(|settings| settings.theme = stem.to_owned())
+                    cx.update_settings(|settings| {
+                        settings.theme = stem.to_owned();
+                        settings.match_system = false;
+                    })
                 })
                 .child(
                     div()

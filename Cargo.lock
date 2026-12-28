@@ -8503,9 +8503,12 @@ name = "theme"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "paths",
  "serde",
  "serde_json",
  "settings",
+ "tempfile",
+ "thiserror 2.0.21",
  "tracing",
 ]
 

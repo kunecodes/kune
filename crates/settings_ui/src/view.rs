@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use client::{Hosts, ProjectRef};
+use client::Hosts;
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
@@ -15,10 +15,11 @@ use ui::{
 };
 
 use crate::{
-    DismissHandler,
+    DismissHandler, Page,
     categories::{Category, Item, groups},
     devices, projects,
     providers::{self, CARD_RADIUS},
+    themes,
 };
 
 const SIDEBAR_WIDTH: Pixels = px(232.);
@@ -32,8 +33,8 @@ pub(crate) const BLOCK_GAP: Pixels = px(28.);
 pub(crate) struct SettingsView {
     search: Entity<TextInput>,
     category: Category,
-    // Whose page is open in Projects, instead of the list.
-    pub(crate) project: Option<ProjectRef>,
+    // What's open in the category, instead of its list.
+    pub(crate) page: Option<Page>,
     expanded: HashSet<HarnessId>,
     scroll: ScrollHandle,
     open: bool,
@@ -80,7 +81,7 @@ impl SettingsView {
         Self {
             search,
             category: Category::Appearance,
-            project: None,
+            page: None,
             expanded: HashSet::new(),
             scroll: ScrollHandle::new(),
             open: false,
@@ -115,10 +116,20 @@ impl SettingsView {
             providers::refresh(None, cx);
         }
         self.category = category;
-        self.project = None;
+        self.page = None;
         self.search.update(cx, |search, cx| search.set_text("", cx));
         self.scroll.set_offset(Default::default());
         cx.notify();
+    }
+
+    // The app shows the theme whose page is open, also one that isn't chosen.
+    pub(crate) fn preview_theme(&self, cx: &mut Context<Self>) {
+        let id = match &self.page {
+            Some(Page::Theme(id)) if self.open => Some(id.clone()),
+            _ => None,
+        };
+        // Not while drawing.
+        cx.defer(move |cx| theme::preview(id, cx));
     }
 
     fn sidebar(&self, searching: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -283,12 +294,18 @@ impl Render for SettingsView {
         let raw_query = self.search.read(cx).value().trim().to_owned();
         let query = raw_query.to_lowercase();
         let searching = !query.is_empty();
-        // It may have been removed, or its host.
-        let project = (self.project).and_then(|id| Some((id, projects::name(id, cx)?)));
-        if project.is_none() {
-            self.project = None;
+        // It may have been removed, or a project's host.
+        let page = (self.page.clone()).and_then(|page| {
+            let name = match &page {
+                Page::Project(id) => projects::name(*id, cx)?,
+                Page::Theme(id) => themes::name(id, cx)?,
+            };
+            Some((page, name))
+        });
+        if page.is_none() {
+            self.page = None;
         }
-        let parent = (project.is_some() && !searching).then_some(Category::Projects);
+        let parent = (page.is_some() && !searching).then_some(self.category);
 
         let (title, results, body): (SharedString, Option<SharedString>, AnyElement) = if searching
         {
@@ -338,8 +355,12 @@ impl Render for SettingsView {
                     .into_any_element()
             };
             ("Search".into(), results, body)
-        } else if let Some((id, name)) = project {
-            let body = blocks(&projects::project_items(id, cx), cx);
+        } else if let Some((page, name)) = page {
+            let items = match page {
+                Page::Project(id) => projects::project_items(id, cx),
+                Page::Theme(id) => themes::theme_items(&id, cx),
+            };
+            let body = blocks(&items, cx);
             (name, None, body)
         } else {
             let body = match self.category {

@@ -8,6 +8,7 @@ mod project_secrets;
 mod projects;
 mod providers;
 mod terminal;
+mod themes;
 mod updates;
 mod view;
 mod voice;
@@ -16,7 +17,9 @@ mod worktrees;
 use std::{rc::Rc, sync::Arc};
 
 use client::ProjectRef;
-use gpui::{App, ElementId, Global, IntoElement, Pixels, RenderOnce, Window, actions, px};
+use gpui::{
+    App, ElementId, Global, IntoElement, Pixels, RenderOnce, SharedString, Window, actions, px,
+};
 use ui::{Modal, ModalWidth};
 
 pub use categories::display_path;
@@ -28,7 +31,8 @@ pub use updates::{UpdateButton, download_fraction, download_size, highlights, th
 use categories::Category;
 use view::SettingsView;
 
-actions!(settings_ui, [ShowDeviceSettings, OpenSettings]);
+// `MakeTheme` asks an agent for one, in a new thread.
+actions!(settings_ui, [ShowDeviceSettings, OpenSettings, MakeTheme]);
 
 // Fractions of the window. The minimums are what the rows were laid out for; `Modal` still
 // keeps the dialog inside a smaller window. The maximums stop it sprawling on big screens.
@@ -39,10 +43,17 @@ const MIN_HEIGHT: Pixels = px(640.);
 const MAX_WIDTH: Pixels = px(1120.);
 const MAX_HEIGHT: Pixels = px(900.);
 
-// The page to show next, asked for from outside the view. `project` is one of Projects'.
+// The page to show next, asked for from outside the view.
 struct Requested {
     category: Category,
-    project: Option<ProjectRef>,
+    page: Option<Page>,
+}
+
+// A page of its own under a category, instead of the category's.
+#[derive(Clone, PartialEq)]
+pub(crate) enum Page {
+    Project(ProjectRef),
+    Theme(SharedString),
 }
 
 impl Global for Requested {}
@@ -52,7 +63,7 @@ impl Global for Requested {}
 pub fn show_devices(cx: &mut App) {
     cx.set_global(Requested {
         category: Category::Devices,
-        project: None,
+        page: None,
     });
 }
 
@@ -60,7 +71,7 @@ pub fn show_devices(cx: &mut App) {
 pub fn show_usage(cx: &mut App) {
     cx.set_global(Requested {
         category: Category::Providers,
-        project: None,
+        page: None,
     });
 }
 
@@ -68,7 +79,7 @@ pub fn show_usage(cx: &mut App) {
 pub fn show_voice(cx: &mut App) {
     cx.set_global(Requested {
         category: Category::Voice,
-        project: None,
+        page: None,
     });
 }
 
@@ -76,7 +87,15 @@ pub fn show_voice(cx: &mut App) {
 pub(crate) fn show_project(project: ProjectRef, cx: &mut App) {
     cx.set_global(Requested {
         category: Category::Projects,
-        project: Some(project),
+        page: Some(Page::Project(project)),
+    });
+}
+
+// The same for a custom theme's.
+pub(crate) fn show_theme(id: SharedString, cx: &mut App) {
+    cx.set_global(Requested {
+        category: Category::Appearance,
+        page: Some(Page::Theme(id)),
     });
 }
 
@@ -122,10 +141,11 @@ impl RenderOnce for SettingsModal {
             view.on_dismiss = on_dismiss;
             view.set_open(self.open, window, cx);
             if self.open && cx.has_global::<Requested>() {
-                let Requested { category, project } = cx.remove_global::<Requested>();
+                let Requested { category, page } = cx.remove_global::<Requested>();
                 view.select(category, cx);
-                view.project = project;
+                view.page = page;
             }
+            view.preview_theme(cx);
         });
 
         let viewport = window.viewport_size();

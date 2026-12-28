@@ -6,7 +6,14 @@ license.workspace = true
 
 [dependencies]
 gpui.workspace = true
+paths = { path = "../paths" }
 serde.workspace = true
 settings = { path = "../settings" }
 serde_json.workspace = true
+thiserror.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+settings = { path = "../settings", features = ["test-support"] }
+tempfile.workspace = true

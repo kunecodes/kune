@@ -49,6 +49,7 @@ All paths come from [`paths`](crates/paths.md). The home folder is `~/.kune` (`~
 | File | Owner | Holds |
 | --- | --- | --- |
 | `settings.json` | `settings`: `SyncedSettings` | Preferences that would follow the account |
+| `themes/` | `theme` | The user's own themes, and a `README.md` on their format |
 | `device.json` | `settings`: `DeviceSettings` | This device's window, tabs, layout, CLI paths |
 | `drafts.json` | `thread_view/src/drafts.rs` | Unsent messages |
 | `unsaved.json` | `file_view/src/unsaved.rs` | Edits to files that aren't saved |

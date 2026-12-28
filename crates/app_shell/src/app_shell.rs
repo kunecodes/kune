@@ -3,7 +3,7 @@ use std::time::Duration;
 use client::{Client, ConnectionStatus, HostStoreEvent};
 use command_palette::CommandPalette;
 use gpui::{
-    AppContext, Context, DismissEvent, Entity, FocusHandle, InteractiveElement, IntoElement,
+    App, AppContext, Context, DismissEvent, Entity, FocusHandle, InteractiveElement, IntoElement,
     MouseButton, NavigationDirection, ParentElement, Render, StyleRefinement, Styled, Subscription,
     Window, canvas, div, prelude::FluentBuilder,
 };
@@ -12,9 +12,9 @@ use platform::{TITLE_BAR_HEIGHT, TitleBar};
 use settings::Settings;
 use settings_ui::{FolderBrowser, SettingsModal, folder_browser_modal};
 use sidebar::{NavItem, Sidebar};
-use theme::ActiveTheme;
+use theme::{ActiveTheme, Themes};
 use thread_view::{AddFirstProject, CycleAccess, SetUpDictation};
-use ui::{IconName, Presence, SansFont, Toast, inert};
+use ui::{IconName, Presence, SansFont, Toast, ToastKind, inert};
 use updater::{Baton, Updater};
 use workspace::Workspace;
 
@@ -105,6 +105,8 @@ impl AppShell {
             // A narrower window can hide panels.
             cx.observe_window_bounds(window, Self::keep_focus),
         ];
+        theme::follow_system(window);
+        observers.push(cx.observe_global::<Themes>(|_, cx| announce_themes(cx)));
         // Devices asking to control this one.
         if let Some(devices) = devices::Devices::try_global(cx) {
             observers.push(cx.observe(&devices, |_, _, cx| cx.notify()));
@@ -335,6 +337,45 @@ impl AppShell {
     ) {
         self.settings_open = true;
         cx.notify();
+    }
+
+    // A draft that has the agent write a theme into the themes folder, for the user to finish.
+    fn make_theme(
+        &mut self,
+        _: &settings_ui::MakeTheme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The folder is on this device, so the agent has to be too.
+        let local = Client::local(cx);
+        let selected = (self.sidebar.read(cx).selected_project(cx))
+            .filter(|project| project.host == local.host_id());
+        let first = || Some(local.project_ref(local.host_store().read(cx).projects().first()?.id));
+        let Some(project) = selected.or_else(first) else {
+            Toast::new(ToastKind::Info, "Add a project on this device first").show(cx);
+            return;
+        };
+        let guide = match theme::guide(cx) {
+            Ok(guide) => guide,
+            Err(err) => {
+                tracing::warn!("couldn't write the themes guide: {err}");
+                Toast::new(ToastKind::Error, "Couldn't open the themes folder")
+                    .description(err.to_string())
+                    .show(cx);
+                return;
+            }
+        };
+        let text = format!(
+            "Make a new Kune theme. Read {} for the format, and save it as a file in that folder. \
+             It should look like: ",
+            guide.display()
+        );
+        self.settings_open = false;
+        cx.notify();
+        Workspace::global(cx).update(cx, |workspace, cx| {
+            workspace.new_thread_with_text(project, text.into(), window, cx);
+            workspace.focus_active(window, cx);
+        });
     }
 
     fn toggle_command_palette(
@@ -631,6 +672,7 @@ impl Render for AppShell {
             .on_action(cx.listener(Self::toggle_settings))
             .on_action(cx.listener(Self::show_device_settings))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::make_theme))
             .on_action(cx.listener(|this, _: &SetUpDictation, window, cx| {
                 settings_ui::show_voice(cx);
                 this.open_settings(&settings_ui::OpenSettings, window, cx);
@@ -758,4 +800,22 @@ impl Render for AppShell {
             .children(platform::resize_handles(window))
             .child(sync_pages(busy || open || shown > 0. || waiting))
     }
+}
+
+// Themes an agent made, or that were put into the folder.
+fn announce_themes(cx: &mut App) {
+    let arrived = Themes::take_arrived(cx);
+    let toast = match arrived.as_slice() {
+        [] => return,
+        [id] => {
+            let Some(theme) = theme::custom(cx).iter().find(|theme| theme.id == *id) else {
+                return;
+            };
+            let id = id.clone();
+            Toast::new(ToastKind::Success, format!("“{}” is ready", theme.name()))
+                .action("Use it", move |_, cx| theme::select(&id, cx))
+        }
+        many => Toast::new(ToastKind::Success, format!("{} themes added", many.len())),
+    };
+    toast.show(cx);
 }

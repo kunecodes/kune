@@ -55,6 +55,8 @@ Only `TextInput` is an entity, and `TextSelection` a handle: the view keeps thos
 
 **`Slider`** (`slider.rs`). `on_change` runs while dragging; put what's expensive or audible in `on_release`. No keyboard support. Call site: the notification volume in `categories.rs`.
 
+**`ColorPicker`** (`color_picker.rs`). A trigger that opens a panel with a pad, a hue strip and a hex field, in a `Popover`. `on_change` runs while dragging. It keeps hue and saturation itself (`Hsv::of`), since a gray or black has none to read back. Call site: `picker` in `crates/settings_ui/src/themes.rs`.
+
 **`Select`** (`select.rs`). Generic over the value. As wide as its widest option unless `.full_width`. A value matching no option shows the placeholder. `on_change` also runs for the option already selected.
 
 ```rust

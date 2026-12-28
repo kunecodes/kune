@@ -25,7 +25,7 @@ App:
 Shared UI:
 
 - `ui`: components; look here before building one
-- `theme`, `assets`, `platform`: colors; embedded files; window chrome
+- `theme`, `assets`, `platform`: colors, built-in and custom themes; embedded files; window chrome
 - `markdown`, `diff`: streaming markdown; one file's changes
 - `mermaid`: mermaid source to a picture
 - `link_preview`, `project_icon`: linked pages' titles and icons; projects' icons

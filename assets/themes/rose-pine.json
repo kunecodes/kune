@@ -1,0 +1,50 @@
+{
+  "name": "Rosé Pine",
+  "colors": {
+    "bg": "#191724",
+    "surface": "#1f1d2e",
+    "raised": "#26233a",
+    "hover": "#2f2c44",
+    "border": "#3a3750",
+    "text": "#e0def4",
+    "muted": "#908caa",
+    "accent": "#ebbcba",
+    "accentFg": "#191724",
+    "success": "#95b1ac",
+    "danger": "#eb6f92",
+    "warning": "#f6c177",
+    "info": "#9ccfd8"
+  },
+  "syntax": {
+    "comment": "#6e6a86",
+    "keyword": "#31748f",
+    "string": "#f6c177",
+    "number": "#f6c177",
+    "constant": "#f6c177",
+    "function": "#ebbcba",
+    "type": "#9ccfd8",
+    "tag": "#9ccfd8",
+    "attribute": "#c4a7e7",
+    "property": "#9ccfd8",
+    "inserted": "#95b1ac",
+    "deleted": "#eb6f92"
+  },
+  "terminal": {
+    "black": "#26233a",
+    "red": "#eb6f92",
+    "green": "#31748f",
+    "yellow": "#f6c177",
+    "blue": "#9ccfd8",
+    "magenta": "#c4a7e7",
+    "cyan": "#ebbcba",
+    "white": "#e0def4",
+    "brightBlack": "#6e6a86",
+    "brightRed": "#eb6f92",
+    "brightGreen": "#31748f",
+    "brightYellow": "#f6c177",
+    "brightBlue": "#9ccfd8",
+    "brightMagenta": "#c4a7e7",
+    "brightCyan": "#ebbcba",
+    "brightWhite": "#e0def4"
+  }
+}

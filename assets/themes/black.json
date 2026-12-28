@@ -1,0 +1,50 @@
+{
+  "name": "Kune Black",
+  "colors": {
+    "bg": "#000000",
+    "surface": "#0a0a0b",
+    "raised": "#131315",
+    "hover": "#1b1b1e",
+    "border": "#27272a",
+    "text": "#ededee",
+    "muted": "#8a8a90",
+    "accent": "#e6eeee",
+    "accentFg": "#000000",
+    "success": "#8fd68b",
+    "danger": "#ff6b6b",
+    "warning": "#f5b85c",
+    "info": "#6fb3f2"
+  },
+  "syntax": {
+    "comment": "#6c6c74",
+    "keyword": "#c3a6f2",
+    "string": "#a3d39c",
+    "number": "#f2b279",
+    "constant": "#e8a0bf",
+    "function": "#7fb8f0",
+    "type": "#e5c07b",
+    "tag": "#f08c8c",
+    "attribute": "#e5c07b",
+    "property": "#8cc8dc",
+    "inserted": "#8fd68b",
+    "deleted": "#ff6b6b"
+  },
+  "terminal": {
+    "black": "#1e1e21",
+    "red": "#ff6b6b",
+    "green": "#8fd68b",
+    "yellow": "#f5b85c",
+    "blue": "#6fb3f2",
+    "magenta": "#c3a6f2",
+    "cyan": "#8cc8dc",
+    "white": "#d0d0d4",
+    "brightBlack": "#6c6c74",
+    "brightRed": "#ff8f8f",
+    "brightGreen": "#aee6a9",
+    "brightYellow": "#ffd08a",
+    "brightBlue": "#97caf8",
+    "brightMagenta": "#d9c4fa",
+    "brightCyan": "#aedcec",
+    "brightWhite": "#ffffff"
+  }
+}
