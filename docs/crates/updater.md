@@ -72,6 +72,7 @@ Signed ad hoc, each update also loses the permissions the user gave Kune in macO
 ## Gotchas
 
 - `release.ts` links the C++ runtime into the Windows build (`crt-static`), because a clean Windows doesn't have it. `CARGO_ENCODED_RUSTFLAGS` overrides flags from cargo's config, so they have to be set there.
+- `pack` refuses a build that names the home folder (`namesHome`). Prebuilt libraries made on GitHub's runners name `/Users/runner`, which is also its home there, so a new one can fail only in CI: add its folder to `PREBUILT`.
 - Inno turns on Windows' RedirectionGuard for Setup, and with `PrivilegesRequired=lowest` the Kune it starts inherits it, as does everything Kune starts, a version it updates to included. It blocks junctions made without administrator rights, so Codex (its `bin` is one) wasn't found until Kune was opened again from the Start menu. Hence `RedirectionGuard=no`.
 - Debug builds don't check or update (`UpdateError::Unsupported`).
 - The staging folder (`.kune-update`) is beside the app because putting a version in place has to be a rename, and to find out before downloading that Kune can't write there. Windows can rename a running executable but not delete it, so the new version deletes the old one (`clean_up`).

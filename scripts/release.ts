@@ -41,6 +41,15 @@ function publicHalf(pem: string): string {
   return der.subarray(-32).toString("base64");
 }
 
+// sherpa-onnx's prebuilt macOS libraries name the GitHub runner they were built on, whose home is
+// the same as that of the one packing Kune.
+const PREBUILT = /\/Users\/runner\/work\/(sherpa-onnx|onnxruntime-build)\//g;
+
+function namesHome(binary: Buffer): boolean {
+  const home = Buffer.from(homedir()).toString("latin1");
+  return binary.toString("latin1").replace(PREBUILT, "").includes(home);
+}
+
 async function pack() {
   // Panic messages name source files; keep this machine's folders and user out of them.
   const flags = [homedir(), root].map((folder, i) => `--remap-path-prefix=${folder}=${i ? "kune" : "~"}`);
@@ -51,7 +60,7 @@ async function pack() {
   if (!build.ok) process.exit(1);
   const release = join(root, "target", "release");
   const binary = readFileSync(join(release, process.platform === "win32" ? "kune.exe" : "kune"));
-  if (binary.includes(homedir())) fail(`the build names ${homedir()}`);
+  if (namesHome(binary)) fail(`the build names ${homedir()}`);
   let payload = process.platform === "win32" ? "kune.exe" : "kune";
   if (process.platform === "darwin") {
     if (!build.icns) fail("no icon");
