@@ -222,6 +222,11 @@ pub(crate) struct RevealInTree(pub FilePlace);
 
 impl EventEmitter<RevealInTree> for RightSidebar {}
 
+// Its last tab was closed.
+pub(crate) struct Emptied;
+
+impl EventEmitter<Emptied> for RightSidebar {}
+
 impl Focusable for RightSidebar {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
@@ -630,6 +635,9 @@ impl RightSidebar {
         self.save(cx);
         if focused {
             self.focus_active(window, cx);
+        }
+        if self.tabs.is_empty() {
+            cx.emit(Emptied);
         }
     }
 

@@ -159,6 +159,12 @@ impl Category {
                     rail_usage_row,
                 )
                 .section("Sidebar"),
+                Item::new(
+                    "Close right sidebar when empty",
+                    &["tab", "last", "hide", "panel", "automatic"],
+                    close_empty_right_sidebar_row,
+                )
+                .section("Sidebar"),
             ],
             Category::Notifications => vec![
                 Item::new(
@@ -819,6 +825,16 @@ fn rail_usage_row(cx: &App) -> AnyElement {
         "How much of each agent's limits is gone, above the account button",
         |settings| settings.show_rail_usage,
         |settings, on| settings.show_rail_usage = on,
+        cx,
+    )
+}
+
+fn close_empty_right_sidebar_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Close right sidebar when empty",
+        "Hides it when you close its last tab",
+        |settings| settings.close_empty_right_sidebar,
+        |settings, on| settings.close_empty_right_sidebar = on,
         cx,
     )
 }

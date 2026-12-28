@@ -63,6 +63,8 @@ pub struct SyncedSettings {
     pub show_project_icons: bool,
     // How much of each agent's limits is gone.
     pub show_rail_usage: bool,
+    // Once its last tab is closed.
+    pub close_empty_right_sidebar: bool,
     // Off, a new thread is titled from its first message without asking a model.
     pub generate_titles: bool,
     pub send_key: SendKey,
@@ -335,6 +337,7 @@ impl Default for SyncedSettings {
             terminal_cursor_blink: true,
             show_project_icons: true,
             show_rail_usage: true,
+            close_empty_right_sidebar: true,
             generate_titles: true,
             send_key: SendKey::default(),
             follow_up: FollowUp::default(),

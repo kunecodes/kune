@@ -29,7 +29,7 @@ The dialog is [`settings_ui`](settings_ui.md), a crate of its own because `theme
 - `default_harness` and `default_worktree` are used by [`workspace`](workspace.md) for new threads; the models, access and most chat settings by `crates/thread_view/src/thread_view.rs`.
 - `disabled_harnesses`, read through `harness_enabled`, only hides an agent from the UI's choices (`thread_view`'s pickers, `draft_harness`, text generation, the updates notice). The host never sees it: a turned-off agent's threads still run, and MCP still offers it.
 - The `sidebar_*` keys are set from the sidebar's own menus, and `starred_models` from the model picker, not in the dialog.
-- `show_rail_usage` is read by [`app_shell`](app_shell.md)'s rail.
+- `show_rail_usage` is read by [`app_shell`](app_shell.md)'s rail, and `close_empty_right_sidebar` by its `Workbench`.
 - `auto_cleanup`, `cleanup_days` and the device's `kept_threads` are for the [sidebar](sidebar.md)'s cleanup.
 - `welcomed` (device) keeps [`app_shell`](app_shell.md)'s welcome screen from showing again.
 - `computer_use` (device) lets agents use this device's apps. Off by default and never synced: a yes on one device mustn't open another. `computer_use_asks`, `computer_use_types` and `blocked_apps` limit it, and go to the host with it.

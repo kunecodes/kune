@@ -16,7 +16,7 @@ use crate::{
     Category, RightSidebar,
     file_tree::FileTree,
     layout::{Layout, Panel, Wanted},
-    right_sidebar::{FilePlace, RevealInTree},
+    right_sidebar::{Emptied, FilePlace, RevealInTree},
     transition::{Columns, Fade},
 };
 
@@ -138,6 +138,12 @@ impl Workbench {
                     tree.update(cx, |tree, cx| tree.reveal(place, window, cx));
                 }
             },
+        )
+        .detach();
+        cx.subscribe_in(
+            &right_sidebar,
+            window,
+            |this, _, _: &Emptied, window, cx| this.close_empty_right_sidebar(window, cx),
         )
         .detach();
         // Which file it shows is the file tree's to know too.
@@ -299,6 +305,23 @@ impl Workbench {
             }
         }
         self.save(cx);
+    }
+
+    // Not through `toggle`, which would open one that's hidden for lack of room.
+    fn close_empty_right_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.settings().close_empty_right_sidebar
+            || !self.right_sidebar_open
+            || !self.right_sidebar.read(cx).tabs().is_empty()
+        {
+            return;
+        }
+        let had_focus = self.panel_focused(Panel::RightSidebar, window, cx);
+        self.right_sidebar_open = false;
+        self.right_sidebar_maximized = false;
+        self.save(cx);
+        if had_focus {
+            Workspace::global(cx).update(cx, |workspace, cx| workspace.focus_active(window, cx));
+        }
     }
 
     fn open_file(&mut self, file: OpenFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -533,6 +556,51 @@ mod tests {
             workbench.toggle(panel, window, cx)
         });
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn the_right_sidebar_closes_with_its_last_tab(cx: &mut TestAppContext) {
+        let state = protocol::HostState {
+            projects: vec![fake_host::project()],
+            ..protocol::HostState::default()
+        };
+        let _connections = fake_host::init(Some(state), DeviceSettings::default(), cx);
+        let (workbench, cx) = open_window(1400., cx);
+        let sidebar = workbench.read_with(cx, |workbench, _| workbench.right_sidebar.clone());
+        let close_tabs = |cx: &mut VisualTestContext| {
+            sidebar.update_in(cx, |sidebar, window, cx| {
+                sidebar.show(crate::PanelKind::Changes, window, cx);
+            });
+            cx.run_until_parked();
+            while sidebar.read_with(cx, |sidebar, _| !sidebar.tabs().is_empty()) {
+                assert!(shows(&workbench, cx));
+                sidebar.update_in(cx, |sidebar, window, cx| sidebar.close_active(window, cx));
+                cx.run_until_parked();
+            }
+        };
+        fn shows(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> bool {
+            workbench.update_in(cx, |workbench, window, _| {
+                workbench.shows(Panel::RightSidebar, window)
+            })
+        }
+
+        toggle(&workbench, Panel::RightSidebar, cx);
+        close_tabs(cx);
+        assert!(!shows(&workbench, cx));
+        cx.update(|window, cx| {
+            let workspace = Workspace::global(cx).read(cx);
+            let view = workspace.active_tab().unwrap().view().clone();
+            assert!(view.focus_handle(cx).contains_focused(window, cx));
+        });
+
+        toggle(&workbench, Panel::RightSidebar, cx);
+        assert!(shows(&workbench, cx), "it can be opened empty");
+
+        cx.update(|_, cx| {
+            cx.update_settings(|settings| settings.close_empty_right_sidebar = false);
+        });
+        close_tabs(cx);
+        assert!(shows(&workbench, cx));
     }
 
     #[gpui::test]
