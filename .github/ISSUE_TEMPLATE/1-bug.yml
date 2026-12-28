@@ -48,6 +48,7 @@ body:
       options:
         - Claude Code
         - Codex
+        - Grok
   - type: textarea
     id: log
     attributes:

@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Kune ("together" in Esperanto) is a desktop app for running coding agents (Claude Code, Codex and others) side by side. Rust + GPUI. Default branch: `dev`. https://kune.codes
+Kune ("together" in Esperanto) is a desktop app for running coding agents (Claude Code, Codex and Grok) side by side. Rust + GPUI. Default branch: `dev`. https://kune.codes
 
 ## Crates
 
