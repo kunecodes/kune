@@ -1,4 +1,8 @@
-use std::{ops::Range, sync::LazyLock};
+use std::{
+    collections::BTreeSet,
+    ops::Range,
+    sync::{LazyLock, Mutex, PoisonError},
+};
 
 use gpui::SharedString;
 use syntect::{
@@ -8,6 +12,8 @@ use syntect::{
     },
     parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet},
 };
+
+use crate::samples::SAMPLES;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Token {
@@ -144,6 +150,31 @@ pub fn warm_up() {
         LazyLock::force(&SYNTAXES);
         LazyLock::force(&THEME);
     });
+}
+
+// The languages `load_language` is done with, by their syntax's name.
+static LOADED: Mutex<BTreeSet<&str>> = Mutex::new(BTreeSet::new());
+
+// Whether code in it can be highlighted on the UI thread. One without a syntax needs no loading.
+pub(crate) fn is_loaded(lang: &str) -> bool {
+    let loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    find_syntax(lang).is_none_or(|syntax| loaded.contains(syntax.name.as_str()))
+}
+
+// Blocking: syntect compiles a pattern when it first gets to it, which adds up to half a second
+// for TypeScript. All threads share them. `text` is for what the sample lacks, or a language
+// without one.
+pub fn load_language(lang: &str, text: &str) {
+    let Some(syntax) = find_syntax(lang) else {
+        return;
+    };
+    let is_it = |lang: &str| find_syntax(lang).is_some_and(|other| other.name == syntax.name);
+    if let Some((_, sample)) = SAMPLES.iter().find(|(lang, _)| is_it(lang)) {
+        highlight_code(lang, sample);
+    }
+    highlight_code(lang, text);
+    let mut loaded = LOADED.lock().unwrap_or_else(PoisonError::into_inner);
+    loaded.insert(&syntax.name);
 }
 
 fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
@@ -318,5 +349,12 @@ mod tests {
         }
         let mut once = CodeHighlighter::new(&"python".into()).unwrap();
         assert_eq!(growing.highlight(text), once.highlight(text));
+    }
+
+    #[test]
+    fn every_sample_is_in_a_known_language() {
+        for (lang, code) in SAMPLES {
+            assert!(!highlight_code(lang, code).is_empty(), "{lang}");
+        }
     }
 }

@@ -4,7 +4,7 @@ use gpui::{ScrollHandle, SharedString};
 use ui::TextSelection;
 
 use crate::{
-    highlight::CodeHighlighter,
+    highlight::{CodeHighlighter, is_loaded},
     lines::Scanner,
     parse::{Block, diagrams, inline_codes, parse, web_links},
     repair::repair,
@@ -23,10 +23,14 @@ pub struct Markdown {
     scanner: Scanner,
     // By code block number in the message, for blocks still in the tail.
     highlighters: HashMap<usize, CodeHighlighter>,
+    unloaded: Unloaded,
     selection: TextSelection,
     // By code block number in the message; created as blocks are first rendered.
     code_scrolls: RefCell<Vec<ScrollHandle>>,
 }
+
+// Languages with code that isn't highlighted yet, each with the first of that code.
+type Unloaded = Vec<(SharedString, SharedString)>;
 
 impl Markdown {
     pub fn new(source: &str, streaming: bool) -> Self {
@@ -48,7 +52,8 @@ impl Markdown {
     }
 
     pub fn set_source(&mut self, source: &str, streaming: bool) {
-        if source == self.source && streaming == self.streaming {
+        let loaded = self.unloaded.iter().any(|(lang, _)| is_loaded(lang));
+        if source == self.source && streaming == self.streaming && !loaded {
             return;
         }
         if !source.starts_with(self.source.as_str()) {
@@ -56,6 +61,13 @@ impl Markdown {
             selection.clear();
             *self = Self {
                 selection,
+                ..Self::default()
+            };
+        } else if loaded {
+            // The text stays the same, so what's selected and scrolled does too.
+            *self = Self {
+                selection: std::mem::take(&mut self.selection),
+                code_scrolls: std::mem::take(&mut self.code_scrolls),
                 ..Self::default()
             };
         }
@@ -66,7 +78,13 @@ impl Markdown {
         {
             let mut blocks = parse(&self.source[self.stable_len..boundary]);
             let mut number = self.stable_code_blocks;
-            highlight(&mut blocks, &mut number, &mut self.highlighters, true);
+            highlight(
+                &mut blocks,
+                &mut number,
+                &mut self.highlighters,
+                true,
+                Some(&mut self.unloaded),
+            );
             self.stable_code_blocks = number;
             self.stable.extend(blocks);
             self.stable_len = boundary;
@@ -78,12 +96,24 @@ impl Markdown {
             parse(tail)
         };
         let mut number = self.stable_code_blocks;
-        highlight(&mut blocks, &mut number, &mut self.highlighters, false);
+        highlight(
+            &mut blocks,
+            &mut number,
+            &mut self.highlighters,
+            false,
+            Some(&mut self.unloaded),
+        );
         self.tail = blocks;
     }
 
     pub fn blocks(&self) -> impl Iterator<Item = &Block> {
         self.stable.iter().chain(&self.tail)
+    }
+
+    // What to call `load_language` with, off the UI thread. The next `set_source` after that
+    // highlights the code, even with the same source.
+    pub fn unloaded(&self) -> &[(SharedString, SharedString)] {
+        &self.unloaded
     }
 
     // In what's finished: one still being written may be cut off.
@@ -123,11 +153,14 @@ impl Markdown {
     }
 }
 
+// Leaves code in languages that aren't loaded plain and adds them to `unloaded`. Without it, it
+// highlights everything, however long that takes.
 pub(crate) fn highlight(
     blocks: &mut [Block],
     number: &mut usize,
     highlighters: &mut HashMap<usize, CodeHighlighter>,
     finished: bool,
+    mut unloaded: Option<&mut Unloaded>,
 ) {
     for block in blocks {
         match block {
@@ -142,6 +175,15 @@ pub(crate) fn highlight(
                     highlighters.remove(&ix);
                     continue;
                 };
+                if let Some(unloaded) = unloaded.as_deref_mut()
+                    && !is_loaded(lang)
+                {
+                    // Before there's code, the language may still be half-written.
+                    if !text.is_empty() && !unloaded.iter().any(|(other, _)| other == lang) {
+                        unloaded.push((lang.clone(), text.clone()));
+                    }
+                    continue;
+                }
                 let continues = (highlighters.get(&ix)).is_some_and(|h| h.continues(lang, text));
                 if !continues {
                     match CodeHighlighter::new(lang) {
@@ -161,10 +203,22 @@ pub(crate) fn highlight(
             }
             Block::List { items, .. } => {
                 for item in items {
-                    highlight(&mut item.blocks, number, highlighters, finished);
+                    highlight(
+                        &mut item.blocks,
+                        number,
+                        highlighters,
+                        finished,
+                        unloaded.as_deref_mut(),
+                    );
                 }
             }
-            Block::Quote(blocks) => highlight(blocks, number, highlighters, finished),
+            Block::Quote(blocks) => highlight(
+                blocks,
+                number,
+                highlighters,
+                finished,
+                unloaded.as_deref_mut(),
+            ),
             _ => {}
         }
     }
@@ -181,7 +235,33 @@ mod tests {
         Last [link](https://kune.codes) here.\n";
 
     #[test]
+    fn code_is_plain_until_its_language_is_loaded() {
+        let highlighted = |markdown: &Markdown| match markdown.blocks().next() {
+            Some(Block::Code { highlights, .. }) => !highlights.is_empty(),
+            other => panic!("{other:?}"),
+        };
+        // No other test uses it.
+        assert!(Markdown::new("```lua", true).unloaded().is_empty());
+        let source = "```lua\nlocal a = 1 -- one\n```\n\nText.";
+        let mut markdown = Markdown::new(source, false);
+        assert!(!highlighted(&markdown));
+        let [(lang, text)] = markdown.unloaded() else {
+            panic!("{:?}", markdown.unloaded());
+        };
+        crate::load_language(lang, text);
+        markdown.set_source(source, false);
+        assert!(highlighted(&markdown));
+        assert!(markdown.unloaded().is_empty());
+        assert!(
+            Markdown::new("```nonsense\na\n```", false)
+                .unloaded()
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn streaming_ends_up_the_same_as_parsing_at_once() {
+        crate::load_language("rust", "");
         let mut markdown = Markdown::default();
         for (ix, _) in DOC.char_indices().skip(1) {
             markdown.set_source(&DOC[..ix], true);

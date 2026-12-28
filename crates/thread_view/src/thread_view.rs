@@ -619,6 +619,8 @@ pub struct ThreadView {
     thumbnails: Thumbnails,
     // Of the agent's messages, as their rows show.
     diagrams: Diagrams,
+    // Loaded or loading, to highlight code in messages.
+    languages: HashSet<SharedString>,
     // Of the links in the agent's messages, by URL, as their rows show.
     link_previews: HashMap<SharedString, LinkPreview>,
     pub(crate) code_files: CodeFiles,
@@ -949,6 +951,7 @@ impl ThreadView {
             next_attachment: 0,
             thumbnails: Thumbnails::default(),
             diagrams: Diagrams::default(),
+            languages: HashSet::new(),
             link_previews: HashMap::new(),
             code_files: CodeFiles::default(),
             arrived_previews: Vec::new(),
@@ -4788,6 +4791,11 @@ impl ThreadView {
                 let markdown = self.markdown.entry(item.id).or_default();
                 markdown.set_source(&text, item.status == ItemStatus::InProgress);
                 shows_markdown = true;
+                for (lang, code) in markdown.unloaded() {
+                    if self.languages.insert(lang.clone()) {
+                        load_language(lang.clone(), code.clone(), cx);
+                    }
+                }
             }
         }
         let markdown = match block {
@@ -5742,6 +5750,17 @@ fn centered(content: impl IntoElement) -> AnyElement {
         .p(px(24.))
         .child(content)
         .into_any_element()
+}
+
+// The code shows plain until then; the next render highlights it.
+fn load_language(lang: SharedString, code: SharedString, cx: &Context<ThreadView>) {
+    let loading =
+        cx.background_spawn(async move { markdown::load_language(lang.as_ref(), code.as_ref()) });
+    cx.spawn(async move |this, cx| {
+        loading.await;
+        this.update(cx, |_, cx| cx.notify()).ok();
+    })
+    .detach();
 }
 
 fn default_base(cx: &App) -> WorktreeBase {
