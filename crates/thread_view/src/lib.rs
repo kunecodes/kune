@@ -31,6 +31,7 @@ mod timeline;
 mod title;
 mod titling;
 mod tools;
+mod trail;
 mod updates;
 mod usage_notice;
 

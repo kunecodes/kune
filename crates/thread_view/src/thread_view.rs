@@ -78,7 +78,9 @@ use crate::{
     timeline::{self, MessageKey, Timeline, TurnStatus, Waiting},
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
     titling::Titling,
-    tools, updates, usage_notice,
+    tools,
+    trail::{Stop, Trail},
+    updates, usage_notice,
 };
 
 const SIDE_PADDING: Pixels = px(20.);
@@ -96,6 +98,24 @@ const MENU_GAP: Pixels = px(8.);
 const IDLE: Duration = Duration::from_secs(2);
 // How often writing on keeps the agent started early waiting; the host ends it after 5 minutes.
 const PREPARE_AGAIN: Duration = Duration::from_secs(60);
+
+// How long a call that ended keeps the mark, for the next one to take it over: a status row
+// between two quick calls would only blink.
+const HOLD: Duration = Duration::from_millis(300);
+
+#[derive(Default)]
+enum Wait {
+    #[default]
+    None,
+    On(#[allow(dead_code)] Task<()>),
+    Over,
+}
+
+struct Asking {
+    any: bool,
+    // The calls it's about, where that's known.
+    items: Vec<ItemId>,
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ThreadTarget {
@@ -535,6 +555,10 @@ pub struct ThreadView {
     arrivals: Arrivals,
     heights: Heights,
     turn_status: Option<TurnStatus>,
+    trail: Trail,
+    hold: Wait,
+    // The turn that ran at the last sync.
+    ran: Option<TurnId>,
     // The tail (item count, last item and its status) a running turn went idle at, and when.
     idle: Option<(Tail, Instant)>,
     // Re-renders each second while a turn runs, for its elapsed time.
@@ -888,6 +912,9 @@ impl ThreadView {
             arrivals: Arrivals::default(),
             heights: Heights::default(),
             turn_status: None,
+            trail: Trail::default(),
+            hold: Wait::default(),
+            ran: None,
             idle: None,
             ticker: None,
             copied: None,
@@ -1392,6 +1419,7 @@ impl ThreadView {
                 self.markdown.clear();
                 self.diffs.clear();
                 self.arrivals.clear();
+                self.trail.clear();
                 self.recheck_all_code_files();
                 self.reset = true;
             }
@@ -1481,6 +1509,13 @@ impl ThreadView {
     fn sync_blocks(&mut self, cx: &mut Context<Self>) {
         self.blocks_stale = false;
         let dirty = self.dirty.take();
+        let active = self.active_turn(cx).map(|(turn, _)| turn);
+        if let Some(ended) = std::mem::replace(&mut self.ran, active)
+            && active != Some(ended)
+            && !self.reset
+        {
+            self.fold_work(ended, cx);
+        }
         let mut shown: HashSet<Fold> = self.folds.open_turns().collect();
         shown.extend(
             (self.motion.iter()).filter_map(|(fold, motion)| (!motion.opening).then_some(*fold)),
@@ -1488,7 +1523,6 @@ impl ThreadView {
         let reasoning = cx.settings().show_reasoning;
         let mut blocks = match self.store() {
             Some(store) => {
-                let active = self.active_turn(cx).map(|(turn, _)| turn);
                 let interrupted = match self.subagent_call() {
                     None => Cow::Borrowed(store.read(cx).interrupted_turns()),
                     Some(_) => Cow::Owned(
@@ -1541,10 +1575,7 @@ impl ThreadView {
         if !blocks.is_empty() && self.source(cx).is_some() {
             blocks.insert(0, Block::Source);
         }
-        // The bar under a subagent's timeline says how it's doing.
-        if self.subagent_call().is_some() {
-            blocks.retain(|block| !matches!(block, Block::Status(_)));
-        }
+        self.move_mark(&mut blocks, active, cx);
         let at = self.items(cx).len();
         blocks.extend(
             self.waiting_messages()
@@ -1566,20 +1597,133 @@ impl ThreadView {
         self.blocks = blocks;
     }
 
+    // Which rows the running turn's mark is on. The status row is only there while it's on none.
+    fn move_mark(
+        &mut self,
+        blocks: &mut Vec<Block>,
+        active: Option<TurnId>,
+        cx: &mut Context<Self>,
+    ) {
+        // The bar under a subagent's timeline says how it's doing.
+        if self.subagent_call().is_some() {
+            blocks.retain(|block| !matches!(block, Block::Status(_)));
+            return;
+        }
+        let items = self.items(cx);
+        let subagents = (self.store()).map_or(&[][..], |store| store.read(cx).subagents());
+        let lines: Vec<Range<usize>> = (blocks.iter().rev())
+            .filter(|block| matches!(block, Block::Item(_) | Block::Run { .. }))
+            .filter(|block| active.is_some() && items[block.items().start].turn_id == active)
+            .filter(|block| timeline::is_line(block, items, subagents))
+            .map(Block::items)
+            .collect();
+        let row_of = |id: ItemId| {
+            let index = items.iter().rposition(|item| item.id == id)?;
+            let line = lines.iter().find(|line| line.contains(&index))?;
+            Some(items[line.start].id)
+        };
+        let is_live = |item: &Item| item.status == ItemStatus::InProgress;
+        let mut stops: Vec<Stop> = (lines.iter().rev())
+            .filter(|line| items[(*line).clone()].iter().any(is_live))
+            .map(|line| Stop::Row(items[line.start].id))
+            .collect();
+        let has_status = blocks.iter().any(|b| matches!(b, Block::Status(_)));
+        let asks = self.asking(cx);
+        let mut held = false;
+        if stops.is_empty() && has_status && !asks.any && !items.last().is_some_and(is_live) {
+            // The next call may be about to start.
+            let last: Vec<Stop> = (self.trail.stops())
+                .filter_map(|stop| match stop {
+                    Stop::Row(id) => row_of(id).map(Stop::Row),
+                    _ => None,
+                })
+                .collect();
+            if !last.is_empty() && !matches!(self.hold, Wait::Over) {
+                stops = last;
+                held = true;
+            }
+        }
+        let elsewhere = asks.any
+            && !(asks.items.iter()).any(|id| {
+                row_of(*id)
+                    .map(Stop::Row)
+                    .is_some_and(|row| stops.contains(&row))
+            });
+        let shows_status = has_status && (stops.is_empty() || elsewhere);
+        if shows_status {
+            stops.push(Stop::Status);
+        } else {
+            blocks.retain(|block| !matches!(block, Block::Status(_)));
+        }
+        let rows = lines.iter().map(|line| items[line.start].id).collect();
+        let words = self.turn_status.as_ref().map(|status| status.label.clone());
+        let animate = !self.reset && !cx.reduce_motion();
+        (self.trail).go(active, &stops, rows, row_of, words, animate);
+        self.hold = match (held, std::mem::take(&mut self.hold)) {
+            (false, _) => Wait::None,
+            (true, Wait::On(task)) => Wait::On(task),
+            (true, _) => Wait::On(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(HOLD).await;
+                this.update(cx, |this, cx| {
+                    this.hold = Wait::Over;
+                    this.blocks_stale = true;
+                    cx.notify();
+                })
+                .ok();
+            })),
+        };
+    }
+
+    fn asking(&self, cx: &App) -> Asking {
+        let approvals = (self.store()).map_or(&[][..], |store| store.read(cx).pending_approvals());
+        Asking {
+            any: self.waiting(cx),
+            items: approvals.iter().filter_map(|a| a.item_id).collect(),
+        }
+    }
+
+    fn mark_asks(&mut self, cx: &App) {
+        let asks = self.asking(cx);
+        let items = self.items(cx);
+        let rows: HashSet<ItemId> = (asks.items.iter())
+            .filter_map(|id| items.iter().rposition(|item| item.id == *id))
+            .filter_map(|index| {
+                let block = (self.blocks.iter().rev()).find(|b| b.items().contains(&index))?;
+                Some(items[block.items().start].id)
+            })
+            .collect();
+        self.trail.ask(|stop| match stop {
+            Stop::Row(id) => rows.contains(&id),
+            _ => asks.any,
+        });
+    }
+
+    fn fold_work(&mut self, turn: TurnId, cx: &mut Context<Self>) {
+        let fold = Fold::Turn(turn);
+        if !self.folds.is_open(&fold) {
+            self.move_fold(fold, false, cx);
+        }
+    }
+
+    fn move_fold(&mut self, fold: Fold, opening: bool, cx: &mut Context<Self>) {
+        if cx.reduce_motion() {
+            return;
+        }
+        let now = Instant::now();
+        let motion = Motion::toward(opening, self.motion.get(&fold).copied(), now);
+        self.motion.insert(fold, motion);
+        let remaining = motion.remaining(now);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(remaining).await;
+            this.update(cx, |this, cx| this.settle(fold, motion, cx))
+                .ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn toggle(&mut self, fold: Fold, cx: &mut Context<Self>) {
         let opening = self.folds.toggle(fold);
-        if !cx.reduce_motion() {
-            let now = Instant::now();
-            let motion = Motion::toward(opening, self.motion.get(&fold).copied(), now);
-            self.motion.insert(fold, motion);
-            let remaining = motion.remaining(now);
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(remaining).await;
-                this.update(cx, |this, cx| this.settle(fold, motion, cx))
-                    .ok();
-            })
-            .detach();
-        }
+        self.move_fold(fold, opening, cx);
         self.mark_fold_dirty(fold, cx);
         self.sync_blocks(cx);
         cx.notify();
@@ -1810,7 +1954,12 @@ impl ThreadView {
                 .peekable();
             let is_live = live.peek().is_some();
             let root = self.root(cx);
-            let doing = live.find_map(|item| tools::doing(item, root.as_deref()));
+            // The rows above say it themselves, except a subagent's, which the bar is under.
+            let doing = match self.subagent_call() {
+                Some(_) => live.find_map(|item| tools::doing(item, root.as_deref())),
+                None => (!live.any(|item| !matches!(item.kind, ItemKind::Reasoning { .. })))
+                    .then(|| "Thinking".to_owned()),
+            };
             let tail = (items.len(), items.last().map(|item| (item.id, item.status)));
             (started_at, tail, self.waiting(cx), is_live, doing)
         });
@@ -4621,6 +4770,8 @@ impl ThreadView {
             heights: &self.heights,
             now,
             status: self.turn_status.as_ref(),
+            trail: &self.trail,
+            arrivals: &self.arrivals,
             copied: self.copied,
             hovered: self.hovered.as_ref().map(|(_, key)| *key),
             selection: &self.selection,
@@ -4655,7 +4806,14 @@ impl ThreadView {
             }
             _ => None,
         };
-        let content = match arrived {
+        // Its words fade in, but the mark was there before it.
+        let brought = match block {
+            Block::Item(_) | Block::Run { .. } => {
+                line(block) && (self.trail).brings(Stop::Row(items[block.items().start].id))
+            }
+            _ => false,
+        };
+        let content = match arrived.filter(|_| !brought) {
             Some(_) => arrival::rise(div().child(content), arrived).into_any_element(),
             None => content,
         };
@@ -4798,6 +4956,7 @@ impl ThreadView {
                     .area("timeline-selection", cx, |_| rows)
                     .size_full(),
             )
+            .children(self.trail.overlay())
             .children(fade)
             .child(Scrollbar::vertical(&self.list))
             .when(away_from_end, |this| {
@@ -5340,7 +5499,9 @@ impl Render for ThreadView {
         let now = Instant::now();
         self.update_turn_status(now, cx);
         let arriving = self.arrivals.tick();
-        if arriving || self.motion.values().any(|motion| !motion.done(now)) {
+        self.mark_asks(cx);
+        let running = self.trail.tick() && !cx.reduce_motion();
+        if arriving || running || self.motion.values().any(|motion| !motion.done(now)) {
             window.request_animation_frame();
         }
         let root = div()

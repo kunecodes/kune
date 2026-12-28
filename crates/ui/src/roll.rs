@@ -5,7 +5,7 @@ use gpui::{
     Transformation, Window, div, ease_out_quint, prelude::FluentBuilder, px, size,
 };
 
-use crate::{Icon, animation::running};
+use crate::{Icon, Shimmer, animation::running};
 
 const ROLL: Duration = Duration::from_millis(320);
 const SWAP: Duration = Duration::from_millis(220);
@@ -20,6 +20,7 @@ pub struct Roll {
     text: SharedString,
     rank: usize,
     lead: Pixels,
+    live: bool,
 }
 
 impl Roll {
@@ -29,7 +30,13 @@ impl Roll {
             text: text.into(),
             rank,
             lead: px(0.),
+            live: false,
         }
+    }
+
+    pub fn live(mut self, live: bool) -> Self {
+        self.live = live;
+        self
     }
 
     /// Space before the word that goes when it's empty, unlike the parent's gap.
@@ -71,6 +78,7 @@ impl RollState {
 impl RenderOnce for Roll {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (text, rank, lead) = (self.text, self.rank, self.lead);
+        let shimmer = (self.live).then(|| ElementId::from((self.id.clone(), "live")));
         let width = match text.is_empty() {
             true => px(0.),
             false => lead + text_width(&text, window),
@@ -97,14 +105,18 @@ impl RenderOnce for Roll {
         });
 
         let word = |text: SharedString| div().flex_none().pl(lead).child(text);
+        let current = |text: SharedString| match shimmer {
+            Some(id) => div().flex_none().pl(lead).child(Shimmer::new(id, text)),
+            None => word(text),
+        };
         let root = div().relative().flex_none().flex().whitespace_nowrap();
         match rolling {
-            None => root.when(!text.is_empty(), |this| this.child(word(text))),
+            None => root.when(!text.is_empty(), |this| this.child(current(text))),
             Some((old, width, travel, t)) => root
                 .w(width)
                 .overflow_x_hidden()
                 // Kept in the flow when empty too: it gives the row its height.
-                .child(word(text).relative().top(travel * (1. - t)).opacity(t))
+                .child(current(text).relative().top(travel * (1. - t)).opacity(t))
                 .child(
                     word(old)
                         .absolute()
