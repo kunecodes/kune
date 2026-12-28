@@ -5,7 +5,7 @@ use std::{
 
 use futures::StreamExt;
 use gpui::{App, Context, Task, Window};
-use settings::FollowUp;
+use settings::{FollowUp, Settings as _};
 use ui::{TextInput, Toast, ToastKind};
 use voice::{Heard, Listening, Model, Said, Voice};
 
@@ -104,8 +104,11 @@ impl ThreadView {
         self.dictation.as_ref().is_some_and(|d| d.silent)
     }
 
-    // `None` without anything to dictate with.
+    // `None` without anything to dictate with, or if the user doesn't want the button.
     pub(crate) fn mic_mode(&self, cx: &App) -> Option<MicMode> {
+        if !cx.device_settings().dictation {
+            return None;
+        }
         let model = Voice::try_global(cx)?.read(cx).model();
         Some(match (&self.dictation, model) {
             (Some(dictation), _) => match dictation.finishing {

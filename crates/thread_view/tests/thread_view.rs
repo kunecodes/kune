@@ -3117,3 +3117,17 @@ async fn saying_stop_stops_the_agent_and_sends_nothing(cx: &mut TestAppContext) 
     assert!(!fake.is_listening());
     setup.host.shutdown().await;
 }
+
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn the_mic_button_can_be_turned_off(cx: &mut TestAppContext) {
+    let (setup, _, _, _, cx) = dictating_thread(voice::Model::Ready, cx).await;
+    wait_for_bounds("composer-mic", cx);
+    cx.update(|_, cx| {
+        cx.update_device_settings(|settings| settings.dictation = false);
+        cx.refresh_windows();
+    });
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("composer-mic").is_none());
+    setup.host.shutdown().await;
+}

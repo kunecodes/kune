@@ -6,10 +6,10 @@ use gpui::{
     Window, div, px,
 };
 use settings::{Microphone, Settings};
-use ui::{Button, ButtonVariant, Color, Select, SelectOption};
+use ui::{Button, ButtonVariant, Color, Select, SelectOption, Switch};
 
 use crate::{
-    categories::{CONTROL_WIDTH, Item, row_with_reset, setting_row},
+    categories::{CONTROL_WIDTH, Item, dependent_row, row_with_reset, setting_row},
     updates::{download_fraction, download_size, progress_bar},
 };
 
@@ -18,6 +18,12 @@ const LOOK_EVERY: Duration = Duration::from_secs(2);
 
 pub(crate) fn items() -> Vec<Item> {
     vec![
+        Item::new(
+            "Microphone button",
+            &["voice", "dictate", "dictation", "composer", "hide", "mic"],
+            button_row,
+        )
+        .section("Dictation"),
         Item::new(
             "Speech model",
             &[
@@ -35,10 +41,32 @@ pub(crate) fn items() -> Vec<Item> {
         Item::new(
             "Microphone",
             &["mic", "voice", "dictate", "input", "audio", "headset"],
-            |_| MicrophoneRow.into_any_element(),
+            |cx| {
+                dependent_row(
+                    cx.device_settings().dictation,
+                    MicrophoneRow.into_any_element(),
+                )
+            },
         )
         .section("Dictation"),
     ]
+}
+
+fn button_row(cx: &App) -> AnyElement {
+    let set = |on: bool, cx: &mut App| {
+        cx.update_device_settings(|settings| settings.dictation = on);
+        cx.refresh_windows();
+    };
+    let on = cx.device_settings().dictation;
+    setting_row(
+        "Microphone button",
+        "Next to the send button. Click it to dictate, hold it to talk hands-free",
+        !on,
+        move |cx| set(true, cx),
+        Switch::new("settings-dictation")
+            .checked(on)
+            .on_change(move |on, _, cx| set(on, cx)),
+    )
 }
 
 fn model_row(cx: &App) -> AnyElement {

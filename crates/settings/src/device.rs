@@ -42,6 +42,8 @@ pub struct DeviceSettings {
     // Those agents can't see or use.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub blocked_apps: Vec<BlockedApp>,
+    // Whether the composer has a microphone button.
+    pub dictation: bool,
     // `None` for the system's.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub microphone: Option<Microphone>,
@@ -71,6 +73,7 @@ impl Default for DeviceSettings {
             computer_use_asks: true,
             computer_use_types: true,
             blocked_apps: Vec::new(),
+            dictation: true,
             microphone: None,
         }
     }

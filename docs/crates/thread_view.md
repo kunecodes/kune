@@ -148,7 +148,7 @@ What's said always interrupts a running turn (`send_as(FollowUp::Interrupt)`), w
 - `Dictation::place` is `None` between two messages, so what's typed then doesn't end it, and is sent with the next one.
 - Enter sends what's said so far (`Listening::cut`). A click, escape or leaving the view ends it, and what's not sent stays.
 
-The mic and send buttons always take the same room together, or the composer could change its shape: `takeover` is how far the mic has grown over send. In voice mode it gives that room back while the agent works, for Stop. Without a model the button is dimmed and opens the settings (`SetUpDictation`, handled by the [shell](app_shell.md)). Without a `Voice` global, as in most tests, there's no button.
+The mic and send buttons always take the same room together, or the composer could change its shape: `takeover` is how far the mic has grown over send. In voice mode it gives that room back while the agent works, for Stop. Without a model the button is dimmed and opens the settings (`SetUpDictation`, handled by the [shell](app_shell.md)). There's none with `DeviceSettings::dictation` off, or without a `Voice` global, as in most tests.
 
 ### The composer's place
 
