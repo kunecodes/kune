@@ -46,7 +46,7 @@ fn model_row(cx: &App) -> AnyElement {
         return div().into_any_element();
     };
     let voice = voice.read(cx);
-    let size = format!("{} MB", (SIZE as f64 / 1e6).round());
+    let size = format!("{:.1} GB", SIZE as f64 / 1e9);
     let button =
         |id: &'static str, label: &'static str, act: fn(&mut Voice, &mut Context<Voice>)| {
             Button::new(id).label(label).on_click(move |_, _, cx| {

@@ -59,7 +59,7 @@ All paths come from [`paths`](crates/paths.md). The home folder is `~/.kune` (`~
 | `data/host.db` | `host/src/store.rs` | Projects, threads and every thread event, as JSON rows; samples of how much of the agents' limits is used |
 | `data/attachments/`, `data/secrets/`, `data/worktrees/` | `host` | Files sent to agents; secrets handed to them (cleared at start); worktrees by default |
 | `data/project-secrets/` | `host` | The projects' saved secrets, a folder per project; their names are in the database |
-| `data/speech_models/` | `voice` | The downloaded speech model |
+| `data/speech_models/` | `voice` | The downloaded speech models |
 | `cache/link_previews/` | `link_preview` | Titles and icons of linked pages |
 | `logs/`, `app.lock`, `app.sock` | `logging`; `kune/src/single_instance.rs` | |
 

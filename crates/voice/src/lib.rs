@@ -1,3 +1,4 @@
+mod corrector;
 mod microphone;
 mod model;
 mod pauses;

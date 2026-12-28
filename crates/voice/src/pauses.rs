@@ -13,7 +13,7 @@ const WAIT_FOR_RESUMED: f32 = 0.7;
 // A noise without any words in it.
 const NO_WORDS: f32 = 1.5;
 // What the model still gets of the time before it was loud: words start quietly.
-const KEEP: f32 = 0.5;
+pub(crate) const KEEP: f32 = 0.5;
 // How much louder than the room talking is. Too low only costs work, too high loses words.
 const LOUDER: f32 = 3.;
 const FLOOR: std::ops::Range<f32> = 0.0004..0.004;
@@ -79,6 +79,11 @@ impl Pauses {
         }
     }
 
+    // Whether nothing of what's said next has been heard yet.
+    pub fn is_quiet(&self) -> bool {
+        self.quiet >= KEEP
+    }
+
     pub fn text_changed(&mut self) {
         self.still = 0.;
     }
@@ -102,9 +107,9 @@ impl Pauses {
     // Starts over. What the model gets first, if it's been loud again already.
     pub fn restart(&mut self) -> Vec<f32> {
         self.open = false;
-        match self.quiet < KEEP {
-            true => self.reopen(),
-            false => Vec::new(),
+        match self.is_quiet() {
+            true => Vec::new(),
+            false => self.reopen(),
         }
     }
 

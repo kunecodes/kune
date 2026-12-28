@@ -14,15 +14,19 @@ use ureq::http::StatusCode;
 
 use crate::VoiceError;
 
-// NVIDIA's Nemotron Speech Streaming 0.6B, English, in steps of 160 ms. Another model gets another
-// `NAME`, so what's there of this one doesn't pass for it.
-const NAME: &str = "nemotron-en-0.6b-160ms";
-const URL: &str = "https://huggingface.co/csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25/resolve/237e551abd7a411ef92d3595454d9f6ab5fe7d6c";
+const HUGGING_FACE: &str = "https://huggingface.co";
 
-pub(crate) struct ModelFile {
-    pub name: &'static str,
-    pub size: u64,
-    pub sha256: &'static str,
+pub(crate) struct Model {
+    // Another version gets another folder, so what's there of this one doesn't pass for it.
+    pub folder: &'static str,
+    source: &'static str,
+    files: &'static [ModelFile],
+}
+
+struct ModelFile {
+    name: &'static str,
+    size: u64,
+    sha256: &'static str,
 }
 
 pub(crate) const ENCODER: &str = "encoder.int8.onnx";
@@ -30,34 +34,74 @@ pub(crate) const DECODER: &str = "decoder.int8.onnx";
 pub(crate) const JOINER: &str = "joiner.int8.onnx";
 pub(crate) const TOKENS: &str = "tokens.txt";
 
-const FILES: &[ModelFile] = &[
-    ModelFile {
-        name: TOKENS,
-        size: 8_952,
-        sha256: "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff",
-    },
-    ModelFile {
-        name: JOINER,
-        size: 1_735_862,
-        sha256: "a35eac38a22ebceb04d230ed7afe0d68f446ba6914a036b97f14fece95967e23",
-    },
-    ModelFile {
-        name: DECODER,
-        size: 7_257_753,
-        sha256: "0be9702c2f427a2b6bb241d298e0d3836a558de1f5b9fd3018f1cce6e2b3fa98",
-    },
-    ModelFile {
-        name: ENCODER,
-        size: 652_916_849,
-        sha256: "71111f61b18e1e65e01e369434a5c0434868d2f44892742ae54240600c681209",
-    },
-];
+// NVIDIA's Nemotron Speech Streaming 0.6B, English, in steps of 160 ms: writes along.
+pub(crate) const LIVE: Model = Model {
+    folder: "nemotron-en-0.6b-160ms",
+    source: "csukuangfj2/sherpa-onnx-nemotron-speech-streaming-en-0.6b-160ms-int8-2026-04-25/resolve/237e551abd7a411ef92d3595454d9f6ab5fe7d6c",
+    files: &[
+        ModelFile {
+            name: TOKENS,
+            size: 8_952,
+            sha256: "dc0b4584ab2e4ddbf888425c076c61b736e7356a015250db7d307e6f1a8188ff",
+        },
+        ModelFile {
+            name: JOINER,
+            size: 1_735_862,
+            sha256: "a35eac38a22ebceb04d230ed7afe0d68f446ba6914a036b97f14fece95967e23",
+        },
+        ModelFile {
+            name: DECODER,
+            size: 7_257_753,
+            sha256: "0be9702c2f427a2b6bb241d298e0d3836a558de1f5b9fd3018f1cce6e2b3fa98",
+        },
+        ModelFile {
+            name: ENCODER,
+            size: 652_916_849,
+            sha256: "71111f61b18e1e65e01e369434a5c0434868d2f44892742ae54240600c681209",
+        },
+    ],
+};
 
+// Moondream's Parakeet Ultra, from NVIDIA's Parakeet TDT 0.6B v3: hears all of it, then corrects.
+pub(crate) const CORRECTING: Model = Model {
+    folder: "parakeet-ultra-0.6b",
+    source: "csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-ultra-int8/resolve/4b0343cafa24552cee726dedd0c36d7aaf97d87d",
+    files: &[
+        ModelFile {
+            name: TOKENS,
+            size: 93_939,
+            sha256: "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+        },
+        ModelFile {
+            name: JOINER,
+            size: 6_355_277,
+            sha256: "8a71aaccfdba3d451775507a889afd2257d2e754463fd81095a8c8f290f924c2",
+        },
+        ModelFile {
+            name: DECODER,
+            size: 11_845_274,
+            sha256: "1fab98fe6c12aded87d2da66272cc9e148d0a0044ce3850a12fe56302ec4a922",
+        },
+        ModelFile {
+            name: ENCODER,
+            size: 653_312_951,
+            sha256: "11c856ea0e80397aeff33bdb14ff80e7adf67d331da1797626a9c57b16aa1250",
+        },
+    ],
+};
+
+const MODELS: &[Model] = &[LIVE, CORRECTING];
+
+// Of all of them.
 pub const SIZE: u64 = {
-    let (mut size, mut i) = (0, 0);
-    while i < FILES.len() {
-        size += FILES[i].size;
-        i += 1;
+    let (mut size, mut model) = (0, 0);
+    while model < MODELS.len() {
+        let mut file = 0;
+        while file < MODELS[model].files.len() {
+            size += MODELS[model].files[file].size;
+            file += 1;
+        }
+        model += 1;
     }
     size
 };
@@ -86,54 +130,64 @@ impl Progress {
     }
 }
 
-// Where the model is, and where it comes from. Blocking: use it off the main thread.
+// Where the models are, and where they come from. Blocking: use it off the main thread.
 #[derive(Clone)]
 pub(crate) struct Store {
     dir: PathBuf,
     url: String,
-    files: &'static [ModelFile],
+    models: &'static [Model],
 }
 
 impl Store {
     pub fn new() -> Self {
-        Self::at(paths::speech_models_dir().join(NAME), URL.into(), FILES)
+        Self::at(
+            paths::speech_models_dir().to_owned(),
+            HUGGING_FACE.into(),
+            MODELS,
+        )
     }
 
-    fn at(dir: PathBuf, url: String, files: &'static [ModelFile]) -> Self {
-        Self { dir, url, files }
+    fn at(dir: PathBuf, url: String, models: &'static [Model]) -> Self {
+        Self { dir, url, models }
     }
 
+    // With a folder for each model.
     pub fn dir(&self) -> &Path {
         &self.dir
     }
 
     // A file only gets its name once it's whole and checked.
     pub fn is_installed(&self) -> bool {
-        self.files.iter().all(|file| self.has(file))
+        (self.models.iter()).all(|model| (model.files.iter()).all(|file| self.has(model, file)))
     }
 
-    fn has(&self, file: &ModelFile) -> bool {
-        size(&self.dir.join(file.name)) == Some(file.size)
+    fn has(&self, model: &Model, file: &ModelFile) -> bool {
+        size(&self.dir.join(model.folder).join(file.name)) == Some(file.size)
     }
 
     pub fn remove(&self) -> Result<(), VoiceError> {
-        match fs::remove_dir_all(&self.dir) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(disk(error)),
-            _ => Ok(()),
+        for model in self.models {
+            match fs::remove_dir_all(self.dir.join(model.folder)) {
+                Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(disk(error)),
+                _ => {}
+            }
         }
+        Ok(())
     }
 
     // Goes on where one that failed ended.
     pub fn download(&self, progress: &Progress) -> Result<(), VoiceError> {
-        fs::create_dir_all(&self.dir).map_err(disk)?;
         let agent = agent(self.url.starts_with("https:"));
         let mut before = 0;
-        for file in self.files {
-            if !self.has(file) {
-                self.fetch(&agent, file, before, progress)?;
+        for model in self.models {
+            fs::create_dir_all(self.dir.join(model.folder)).map_err(disk)?;
+            for file in model.files {
+                if !self.has(model, file) {
+                    self.fetch(&agent, model, file, before, progress)?;
+                }
+                before += file.size;
+                progress.received.store(before, Ordering::Relaxed);
             }
-            before += file.size;
-            progress.received.store(before, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -141,18 +195,20 @@ impl Store {
     fn fetch(
         &self,
         agent: &ureq::Agent,
+        model: &Model,
         file: &ModelFile,
         before: u64,
         progress: &Progress,
     ) -> Result<(), VoiceError> {
-        let part = self.dir.join(format!("{}.part", file.name));
+        let dir = self.dir.join(model.folder);
+        let part = dir.join(format!("{}.part", file.name));
         let mut hash = Sha256::new();
         let mut received = match size(&part) {
             Some(size) if size <= file.size => read_into(&part, &mut hash, progress)?,
             _ => 0,
         };
         if received < file.size {
-            let mut request = agent.get(format!("{}/{}", self.url, file.name));
+            let mut request = agent.get(format!("{}/{}/{}", self.url, model.source, file.name));
             if received > 0 {
                 request = request.header("Range", format!("bytes={received}-"));
             }
@@ -196,7 +252,7 @@ impl Store {
             fs::remove_file(&part).map_err(disk)?;
             return Err(VoiceError::Damaged);
         }
-        fs::rename(&part, self.dir.join(file.name)).map_err(disk)
+        fs::rename(&part, dir.join(file.name)).map_err(disk)
     }
 }
 
@@ -260,20 +316,28 @@ mod tests {
 
     use super::*;
 
-    const GOOD: &[ModelFile] = &[
-        ModelFile {
-            name: "a",
-            size: 5,
-            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+    const GOOD: &[Model] = &[
+        Model {
+            folder: "one",
+            source: "x",
+            files: &[ModelFile {
+                name: "a",
+                size: 5,
+                sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+            }],
         },
-        ModelFile {
-            name: "b",
-            size: 5,
-            sha256: "486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7",
+        Model {
+            folder: "two",
+            source: "y",
+            files: &[ModelFile {
+                name: "b",
+                size: 5,
+                sha256: "486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7",
+            }],
         },
     ];
 
-    // Serves "hello" at /a and `b` at /b, and notes what's asked for.
+    // Serves "hello" at /x/a and `b` at /y/b, and notes what's asked for.
     fn serve(b: &'static [u8]) -> (String, Arc<Mutex<Vec<String>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = format!("http://{}", listener.local_addr().unwrap());
@@ -293,7 +357,7 @@ mod tests {
                     let from = range.strip_prefix("range: bytes=")?.strip_suffix('-')?;
                     from.parse::<usize>().ok()
                 });
-                let body = if path == "/a" { b"hello" } else { b };
+                let body = if path == "/x/a" { b"hello" } else { b };
                 let (status, body) = match from {
                     Some(from) => ("206 Partial Content", &body[from..]),
                     None => ("200 OK", body),
@@ -339,19 +403,21 @@ mod tests {
             let result = store.download(&Progress::default());
             assert_eq!(result, Err(VoiceError::Damaged));
             assert!(!store.is_installed());
-            assert!(!store.dir().join("b.part").exists());
+            assert!(!store.dir().join("two/b.part").exists());
         }
     }
 
     #[test]
     fn a_failed_download_goes_on_where_it_ended() {
         let (_dir, store, asked) = store(b"world");
-        fs::create_dir_all(store.dir()).unwrap();
-        fs::write(store.dir().join("a"), "hello").unwrap();
-        fs::write(store.dir().join("b.part"), "wor").unwrap();
+        for folder in ["one", "two"] {
+            fs::create_dir_all(store.dir().join(folder)).unwrap();
+        }
+        fs::write(store.dir().join("one/a"), "hello").unwrap();
+        fs::write(store.dir().join("two/b.part"), "wor").unwrap();
         store.download(&Progress::default()).unwrap();
         assert!(store.is_installed());
-        assert_eq!(*asked.lock().unwrap(), ["/b 3"]);
+        assert_eq!(*asked.lock().unwrap(), ["/y/b 3"]);
     }
 
     #[test]
