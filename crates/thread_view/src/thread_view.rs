@@ -5593,9 +5593,9 @@ fn drop_hint(radius: Pixels, cx: &App) -> impl IntoElement {
         .items_center()
         .justify_center()
         .gap(px(8.))
+        // No border: the composer's own is painted over its children, and one under it shows
+        // through at the corners.
         .rounded(radius)
-        .border_1()
-        .border_color(colors.accent.opacity(0.6))
         .bg(colors.raised)
         .opacity(0.)
         // GPUI only looks at `group_drag_over` on what has a hitbox, which this alone doesn't give.
