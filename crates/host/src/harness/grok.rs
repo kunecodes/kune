@@ -5,6 +5,7 @@ mod generate;
 mod models;
 mod parser;
 mod questions;
+mod recent;
 mod skills;
 mod tools;
 mod usage;
@@ -23,7 +24,7 @@ use protocol::{
 use self::{models::Catalog, parser::Parser};
 use super::{
     GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
-    HarnessSession, SignIn, StartOptions, cli::Binary, process::Process,
+    HarnessSession, RecentUse, SignIn, StartOptions, cli::Binary, process::Process,
 };
 
 // Kune answers what Grok asks (see `gate`). Grok's own auto mode isn't offered: under the gate it
@@ -174,6 +175,18 @@ impl Harness for Grok {
             let usage = usage::read(&binary.ok_or_else(Self::not_installed)?).await?;
             *plan.write().unwrap_or_else(|e| e.into_inner()) = usage.plan;
             Ok(usage.limits)
+        })
+    }
+
+    fn recent_folders(&self, limit: usize) -> HarnessFuture<Vec<RecentUse>> {
+        // Only Kune works in there.
+        let titles = generate::folder(&self.dir);
+        Box::pin(async move {
+            let find = move || recent::home().map(|home| recent::find(&home, limit));
+            let found = tokio::task::spawn_blocking(find).await;
+            let mut found = found.ok().flatten().unwrap_or_default();
+            found.retain(|used| used.folder != titles);
+            found
         })
     }
 

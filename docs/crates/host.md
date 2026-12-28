@@ -89,7 +89,7 @@ Paths are under `crates/host/src`.
 - `cli.rs`: one-off commands: `version`, `account`, `models` (a short-lived agent without a session), `sign_in`, `sign_out`, `update`, `latest_version`.
 - `gate.rs`: `write`, the plugin that makes Grok ask before every tool not in `UNGATED`.
 - `models.rs`: `Catalog::parse` of the models, xAI's own only (`in_plan`); `offer`, what a session's model can be set to.
-- `generate.rs`: `run`, one `grok -p` turn, whose session is deleted afterwards. `usage.rs`: `read`, from `grok usage --json`. `skills.rs`: `find`, from `grok inspect --json` in the project's folder.
+- `generate.rs`: `run`, one `grok -p` turn, whose session is deleted afterwards. `usage.rs`: `read`, from `grok usage --json`. `skills.rs`: `find`, from `grok inspect --json` in the project's folder. `recent.rs`: `find`, the folders Grok was used in.
 - `wire.rs`: JSON-RPC lines, `sign_in_method`, and `prompt`, a message as Grok takes it.
 - `parser.rs`: `Parser`. Startup: `handshake`, `open_session`, `session_open`, `configure`, `prepared`. Turns: `send_prompt`, `send_steers`, `steer_settled`, `interrupt`, `turn_completed`, `finish_turn`. Incoming: `line` dispatches to `reply`, `server_request` and `notification`; updates to `update` and `own_update`.
 - `parser/subagents.rs`: subagents, each a Grok session of its own on the same connection.
@@ -233,7 +233,7 @@ A copy made with `thread/fork` has no goal.
 
 ### Recent folders
 
-`ListRecentFolders` → `recent_folders::list` asks each `Harness::recent_folders`, which reads the folder from the CLI's newest session logs (`projects/*/` for Claude Code, `sessions/<year>/<month>/<day>/` for Codex). `merge` turns them into project roots: a folder in a repo becomes the repo, a worktree the main checkout. It leaves out what's a project already, gone, temporary, named by a UUID (made by a tool), the home folder or a drive.
+`ListRecentFolders` → `recent_folders::list` asks each `Harness::recent_folders`, which reads the folder from the CLI's newest session logs (`projects/*/` for Claude Code, `sessions/<year>/<month>/<day>/` for Codex; for Grok the names of the folders in `sessions/` say it). `merge` turns them into project roots: a folder in a repo becomes the repo, a worktree the main checkout. It leaves out what's a project already, gone, temporary, named by a UUID (made by a tool), the home folder or a drive.
 
 ### Usage and its forecast
 

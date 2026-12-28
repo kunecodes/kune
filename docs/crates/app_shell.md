@@ -64,7 +64,7 @@ Menus: `file_menu` for rows and results, `tree_menu` for the empty space. Add to
 It goes through the `Phase`s: the mark draws itself and says hello (`HELLO` has the timing; any key or click skips it), then a step for the agents and one for the projects, then `Leaving`. `Shown` crossfades them; the first step waits until the mark is out of its way (`Mark::made_room`).
 
 1. `AppShell::decide_welcome` waits for the local host's first snapshot. Until then the window is blank, so neither the shell nor the welcome flashes by.
-2. `Welcome::new` checks the agents and asks for `Client::recent_folders`, where Claude Code and Codex were used before ([`host`](host.md#recent-folders)). `check_unready` checks the ones that aren't ready again whenever the window becomes active, as the user may be back from installing one.
+2. `Welcome::new` checks the agents and asks for `Client::recent_folders`, where the agents were used before ([`host`](host.md#recent-folders)). `check_unready` checks the ones that aren't ready again whenever the window becomes active, as the user may be back from installing one.
 3. Picking a folder, a recent one, one from `choose_folder` or one dropped on the step, only marks it. `start` makes the default agent one that's ready (`use_a_ready_agent`), adds the projects, and `open_added` waits until the store has the first.
 4. `leave` → `WelcomeEvent::Done` → `on_welcome_done` opens a draft in it, still covered. The steps fade while the mark goes to the middle of the window.
 5. `WelcomeEvent::Rested`, once it stands still → `Transition::open` takes over from the same frame and unfolds it into the app. With reduced motion the screen just goes.
