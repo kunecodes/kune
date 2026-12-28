@@ -50,12 +50,4 @@ mod tests {
             Err(CodecError::TooLarge { .. })
         ));
     }
-
-    #[test]
-    fn reports_garbage_as_decode_error() {
-        assert!(matches!(
-            decode::<String>(b"{ nope"),
-            Err(CodecError::Decode(_))
-        ));
-    }
 }

@@ -224,6 +224,20 @@ describe("relay", () => {
         laptop.ws.close();
     });
 
+    test("deleting the account closes all its sockets and no others", async () => {
+        const a = await signIn("gone@example.com", A);
+        const b = await signIn("gone@example.com", B);
+        const other = await signIn("stays@example.com", C);
+        const [laptop, pc, stranger] = [await connect(a.token), await connect(b.token), await connect(other.token)];
+
+        const deleted = await app.request("/api/me", { method: "DELETE", headers: { Authorization: `Bearer ${a.token}` } });
+        expect(deleted.status).toBe(204);
+        expect((await laptop.closed).code).toBe(4401);
+        expect((await pc.closed).code).toBe(4401);
+        await quiet(stranger);
+        stranger.ws.close();
+    });
+
     test("revoked keys come with ready, and a replaced key is announced", async () => {
         const a = await signIn("keys@example.com", A);
         await signIn("keys@example.com", B, { public_key: "03".repeat(32) });
@@ -296,6 +310,28 @@ describe("relay", () => {
         await pc.frame();
         laptop.ws.close();
         pc.ws.close();
+    });
+
+    test("frames to devices that aren't there leave nothing behind and ask no database", async () => {
+        const a = await signIn("absent@example.com", A);
+        await signIn("absent@example.com", B);
+        const laptop = await connect(a.token);
+        const reasons = async (peer: string) => {
+            for (let i = 0; i < 5; i++) laptop.ws.send(frame(peer, { kind: 1 }));
+            const found = new Set<string>();
+            for (let i = 0; i < 5; i++) found.add((await laptop.control("undeliverable")).reason);
+            return [...found];
+        };
+        // Never "busy": no handshakes are counted for them.
+        expect(await reasons("01930000-0000-7000-8000-00000000dead")).toEqual(["unknown_device"]);
+        await sql`delete from devices where id = ${B} and user_id = ${a.userId}`;
+        expect(await reasons(B)).toEqual(["offline"]);
+
+        await signIn("absent@example.com", C, { public_key: "05".repeat(32) });
+        expect(await reasons(C)).toEqual(["offline"]);
+        await app.request(`/api/devices/${C}`, { method: "DELETE", headers: { Authorization: `Bearer ${a.token}` } });
+        expect(await reasons(C)).toEqual(["unknown_device"]);
+        laptop.ws.close();
     });
 
     test("a socket sending too much is closed", async () => {

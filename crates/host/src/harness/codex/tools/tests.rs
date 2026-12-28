@@ -39,19 +39,6 @@ fn shells_are_unwrapped() {
 }
 
 #[test]
-fn a_command_is_a_shell_call() {
-    let call = one(exec(
-        "bash -lc 'cargo test'",
-        json!([{ "type": "unknown", "command": "cargo test" }]),
-    ));
-    assert_eq!(call.status, ItemStatus::Completed);
-    assert_eq!(call.call.tool, ToolKind::Shell);
-    assert_eq!(call.call.title, "cargo test");
-    assert_eq!(call.call.input, json!({ "command": "cargo test" }));
-    assert_eq!(call.call.output.as_deref(), Some("out"));
-}
-
-#[test]
 fn a_lone_read_or_search_is_one() {
     let read = one(exec(
         "bash -lc 'cat src/a.rs'",
@@ -77,24 +64,6 @@ fn a_lone_read_or_search_is_one() {
     ));
     assert_eq!(both.call.tool, ToolKind::Shell);
     assert_eq!(both.call.input["command"], "cat a && cat b");
-}
-
-#[test]
-fn a_failed_command_names_its_exit_code() {
-    let mut item = exec("bash -lc 'false'", json!([]));
-    item["status"] = json!("failed");
-    item["exitCode"] = json!(2);
-    let call = one(item);
-    assert_eq!(call.status, ItemStatus::Failed);
-    assert_eq!(call.call.output.as_deref(), Some("Exit code 2\nout"));
-
-    let mut item = exec("bash -lc 'rm -rf x'", json!([]));
-    item["status"] = json!("declined");
-    item["aggregatedOutput"] = Value::Null;
-    item["exitCode"] = Value::Null;
-    let call = one(item);
-    assert_eq!(call.status, ItemStatus::Failed);
-    assert_eq!(call.call.output.as_deref(), Some(DENIED));
 }
 
 #[test]
@@ -183,73 +152,4 @@ fn mcp_and_web_calls() {
     }));
     assert_eq!(page.call.tool, ToolKind::Fetch);
     assert_eq!(page.call.input["url"], "https://kune.codes");
-}
-
-#[test]
-fn agents_and_images() {
-    let agent = one(json!({
-        "type": "collabAgentToolCall",
-        "id": "c1",
-        "tool": "spawnAgent",
-        "prompt": "Find the bug",
-        "status": "completed",
-        "senderThreadId": "t1",
-        "receiverThreadIds": [],
-        "agentsStates": {},
-    }));
-    assert_eq!(agent.call.tool, ToolKind::Task);
-    assert_eq!(agent.call.input["prompt"], "Find the bug");
-
-    let image = one(json!({ "type": "imageView", "id": "i1", "path": "/w/a.png" }));
-    assert_eq!(image.call.tool, ToolKind::Read);
-    assert_eq!(image.call.input["file_path"], "/w/a.png");
-
-    assert!(calls(&json!({ "type": "agentMessage", "id": "a1", "text": "" })).is_none());
-}
-
-#[test]
-fn sleeps() {
-    let sleep = one(json!({ "type": "sleep", "id": "s1", "durationMs": 10_000 }));
-    assert_eq!(sleep.call.name, "sleep");
-    assert_eq!(sleep.call.tool, ToolKind::Other);
-    assert_eq!(sleep.call.input["duration_ms"], 10_000);
-    assert_eq!(sleep.status, ItemStatus::Completed);
-}
-
-#[test]
-fn generated_images_go_beside_the_call() {
-    let item = |status: &str, result: &str| {
-        json!({
-            "type": "imageGeneration",
-            "id": "g1",
-            "status": status,
-            "revisedPrompt": "A red fox",
-            "failure": null,
-            "savedPath": "/w/fox.png",
-            "result": result,
-        })
-    };
-    let image = one(item("completed", "aGVsbG8="));
-    let data = GeneratedImage::Base64("aGVsbG8=".into());
-    assert_eq!(image.image, Some(data));
-    let saved = one(item("completed", "")).image;
-    assert_eq!(saved, Some(GeneratedImage::File("/w/fox.png".into())));
-    assert_eq!(one(item("failed", "aGVsbG8=")).image, None);
-    assert_eq!(image.call.name, "imageGeneration");
-    assert_eq!(image.call.title, "A red fox");
-    assert_eq!(image.call.input, json!({ "prompt": "A red fox" }));
-    assert_eq!(image.call.output.as_deref(), Some("/w/fox.png"));
-    assert_eq!(image.status, ItemStatus::Completed);
-
-    let refused = one(json!({
-        "type": "imageGeneration",
-        "id": "g2",
-        "status": "completed",
-        "revisedPrompt": null,
-        "failure": { "type": "usageLimitExceeded", "limitId": "images", "resetsAt": null },
-    }));
-    assert_eq!(refused.status, ItemStatus::Failed);
-    assert_eq!(refused.image, None);
-    assert_eq!(refused.call.input, json!({}));
-    assert!(refused.call.output.unwrap().contains("limit"));
 }

@@ -1,12 +1,13 @@
 use std::{
     cell::{Cell, RefCell},
+    ops::Range,
     rc::Rc,
     time::{Duration, Instant},
 };
 
 use gpui::{
     App, Bounds, CursorStyle, DispatchPhase, Element, ElementId, EntityId, GlobalElementId, Hitbox,
-    HitboxBehavior, InspectorElementId, LayoutId, ListOffset, ListState, MouseButton,
+    HitboxBehavior, Hsla, InspectorElementId, LayoutId, ListOffset, ListState, MouseButton,
     MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Position,
     ScrollEvent, ScrollHandle, ScrollSource, Size, Style, Task, Window, fill, point, px, size,
 };
@@ -14,6 +15,8 @@ use theme::ActiveTheme;
 
 const INSET: Pixels = px(2.);
 const MIN_THUMB: Pixels = px(24.);
+const MARK: Pixels = px(2.);
+const MIN_MARK: Pixels = px(4.);
 const HIDE_DELAY: Duration = Duration::from_millis(1000);
 const FADE: Duration = Duration::from_millis(150);
 const MAX_FRAME: Duration = Duration::from_millis(32);
@@ -94,6 +97,56 @@ impl Axis {
 pub enum ScrollTarget {
     Handle(ScrollHandle),
     List(ListState),
+    Area(ScrollArea),
+    Other(Rc<dyn Scrolled>),
+}
+
+// Something else that scrolls, with offsets as a `ScrollHandle` has them.
+pub trait Scrolled {
+    fn bounds(&self) -> Bounds<Pixels>;
+    fn max_offset(&self) -> Point<Pixels>;
+    fn offset(&self) -> Point<Pixels>;
+    fn set_offset(&self, offset: Point<Pixels>);
+}
+
+// Something to find in the content, from where to where in it: 0 is its start and 1 its end.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScrollMark {
+    pub range: Range<f32>,
+    pub color: Hsla,
+}
+
+// For an element that scrolls and draws its content itself, with its end as the fixed point:
+// content added while at the end isn't scrolling. It publishes where it stands with `set` each
+// frame, and reads `from_end` to follow the scrollbar.
+#[derive(Clone, Default)]
+pub struct ScrollArea(Rc<Cell<Area>>);
+
+#[derive(Clone, Copy, Default)]
+struct Area {
+    bounds: Bounds<Pixels>,
+    max: Pixels,
+    from_end: Pixels,
+}
+
+impl ScrollArea {
+    pub fn set(&self, bounds: Bounds<Pixels>, max: Pixels, from_end: Pixels) {
+        self.0.set(Area {
+            bounds,
+            max,
+            from_end,
+        });
+    }
+
+    pub fn from_end(&self) -> Pixels {
+        self.0.get().from_end
+    }
+}
+
+impl From<&ScrollArea> for ScrollTarget {
+    fn from(area: &ScrollArea) -> Self {
+        ScrollTarget::Area(area.clone())
+    }
 }
 
 impl From<&ScrollHandle> for ScrollTarget {
@@ -122,6 +175,8 @@ impl ScrollTarget {
         match self {
             ScrollTarget::Handle(handle) => handle.bounds(),
             ScrollTarget::List(list) => list.viewport_bounds(),
+            ScrollTarget::Area(area) => area.0.get().bounds,
+            ScrollTarget::Other(other) => other.bounds(),
         }
     }
 
@@ -129,6 +184,8 @@ impl ScrollTarget {
         match self {
             ScrollTarget::Handle(handle) => handle.max_offset(),
             ScrollTarget::List(list) => list.max_offset_for_scrollbar(),
+            ScrollTarget::Area(area) => point(px(0.), area.0.get().max),
+            ScrollTarget::Other(other) => other.max_offset(),
         }
     }
 
@@ -141,6 +198,11 @@ impl ScrollTarget {
                 let offset = list.scroll_px_offset_for_scrollbar();
                 point(offset.x, offset.y.max(-list.max_offset_for_scrollbar().y))
             }
+            ScrollTarget::Area(area) => {
+                let area = area.0.get();
+                point(px(0.), area.from_end - area.max)
+            }
+            ScrollTarget::Other(other) => other.offset(),
         }
     }
 
@@ -148,6 +210,20 @@ impl ScrollTarget {
         match self {
             ScrollTarget::Handle(handle) => handle.set_offset(offset),
             ScrollTarget::List(list) => list.set_offset_from_scrollbar(offset),
+            ScrollTarget::Area(area) => {
+                let mut state = area.0.get();
+                state.from_end = state.max + offset.y;
+                area.0.set(state);
+            }
+            ScrollTarget::Other(other) => other.set_offset(offset),
+        }
+    }
+
+    // What changes when it scrolls, and only then.
+    fn position(&self) -> Point<Pixels> {
+        match self {
+            ScrollTarget::Area(area) => point(px(0.), area.from_end()),
+            _ => self.offset(),
         }
     }
 
@@ -155,6 +231,8 @@ impl ScrollTarget {
         match self {
             ScrollTarget::Handle(handle) => Mark::Offset(axis.of_point(handle.offset())),
             ScrollTarget::List(list) => Mark::List(list.logical_scroll_top()),
+            ScrollTarget::Area(area) => Mark::Offset(area.from_end()),
+            ScrollTarget::Other(other) => Mark::Offset(axis.of_point(other.offset())),
         }
     }
 
@@ -186,6 +264,7 @@ pub struct Scrollbar {
     axis: Axis,
     auto_hide: bool,
     size: ScrollbarSize,
+    marks: Vec<ScrollMark>,
 }
 
 impl Scrollbar {
@@ -210,6 +289,7 @@ impl Scrollbar {
             axis,
             auto_hide: true,
             size: ScrollbarSize::default(),
+            marks: Vec::new(),
         }
     }
 
@@ -223,6 +303,12 @@ impl Scrollbar {
 
     pub fn size(mut self, size: ScrollbarSize) -> Self {
         self.size = size;
+        self
+    }
+
+    // In the content's order. They come and go with the scrollbar.
+    pub fn marks(mut self, marks: Vec<ScrollMark>) -> Self {
+        self.marks = marks;
         self
     }
 
@@ -304,6 +390,41 @@ impl Geometry {
             0.
         };
         self.axis.set_offset(target, -self.max * fraction);
+    }
+
+    // In the middle of the track. Ones of a color that would touch become one.
+    fn marks(&self, marks: &[ScrollMark]) -> Vec<(Bounds<Pixels>, Hsla)> {
+        let track_len = self.axis.of_size(self.track.size) - INSET * 2.;
+        let mut placed: Vec<(Range<Pixels>, Hsla)> = Vec::new();
+        for mark in marks {
+            let length = (track_len * (mark.range.end - mark.range.start)).max(MIN_MARK);
+            let start = (track_len * mark.range.start)
+                .min(track_len - length)
+                .max(px(0.));
+            let end = start + length;
+            match placed.last_mut() {
+                Some((last, color)) if *color == mark.color && start <= last.end + px(1.) => {
+                    last.end = last.end.max(end);
+                }
+                _ => placed.push((start..end, mark.color)),
+            }
+        }
+        let bounds = |range: Range<Pixels>| {
+            let (start, length) = (INSET + range.start, range.end - range.start);
+            match self.axis {
+                Axis::Vertical => Bounds::new(
+                    point(self.track.center().x - MARK / 2., self.track.top() + start),
+                    size(MARK, length),
+                ),
+                Axis::Horizontal => Bounds::new(
+                    point(self.track.left() + start, self.track.center().y - MARK / 2.),
+                    size(length, MARK),
+                ),
+            }
+        };
+        (placed.into_iter())
+            .map(|(range, color)| (bounds(range), color))
+            .collect()
     }
 }
 
@@ -395,7 +516,7 @@ struct State {
     grab: Option<Pixels>,
     /// The pointer left the window, so its last known position is stale.
     pointer_gone: bool,
-    last_offset: Option<Point<Pixels>>,
+    last_position: Option<Point<Pixels>>,
     active_until: Option<Instant>,
     hide: Option<Task<()>>,
     /// 0 hidden, 1 shown; eases toward `visible` over [`FADE`].
@@ -523,15 +644,15 @@ impl Element for Scrollbar {
 
         let now = Instant::now();
         let mut s = state.borrow_mut();
-        let offset = self.target.offset();
-        if self.auto_hide && s.last_offset.is_some_and(|last| last != offset) {
+        let position = self.target.position();
+        if self.auto_hide && s.last_position.is_some_and(|last| last != position) {
             s.active_until = Some(now + HIDE_DELAY);
             s.hide = Some(window.spawn(cx, async move |cx| {
                 cx.background_executor().timer(HIDE_DELAY).await;
                 cx.update(|_, cx| cx.notify(view)).ok();
             }));
         }
-        s.last_offset = Some(offset);
+        s.last_position = Some(position);
 
         // GPUI keeps the last position after the pointer leaves the window. Windows and Linux
         // report leaving as hover status, macOS as a `MouseExitEvent`.
@@ -597,6 +718,9 @@ impl Element for Scrollbar {
             window.paint_quad(
                 fill(geometry.thumb, colors.muted.opacity(opacity * fade)).corner_radii(radius),
             );
+            for (bounds, color) in geometry.marks(&self.marks) {
+                window.paint_quad(fill(bounds, color.opacity(fade)).corner_radii(MARK / 2.));
+            }
         }
         window.set_cursor_style(CursorStyle::Arrow, &hitbox);
 
@@ -613,7 +737,8 @@ impl Element for Scrollbar {
                 if phase != DispatchPhase::Capture || !geometry.viewport.contains(&event.position) {
                     return;
                 }
-                if event.source != ScrollSource::Pointer
+                if matches!(target, ScrollTarget::Area(_))
+                    || event.source != ScrollSource::Pointer
                     || event.delta.precise()
                     || cx.reduce_motion()
                 {

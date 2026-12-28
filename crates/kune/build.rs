@@ -35,6 +35,8 @@ fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
 
     if target_os == "windows" {
+        // `sherpa-onnx`'s libraries want the static C runtime, which debug builds don't use.
+        println!("cargo:rustc-link-arg-bins=/IGNORE:4098");
         fs::write(out_dir.join("kune.png"), render(&tree, 256, 0.0)).expect("failed to write icon");
         let ico_path = out_dir.join("kune.ico");
         fs::write(&ico_path, ico(&tree)).expect("failed to write icon");

@@ -4,15 +4,18 @@ use client::{Client, HostStoreEvent, Hosts, ProjectRef, ThreadRef};
 use gpui::{
     App, AppContext, Context, Entity, EntityId, EventEmitter, FocusHandle, Global,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    Window, div, px,
+    Window, div,
 };
 use project_icon::ProjectIcons;
-use protocol::{DeviceId, FileRoot, HarnessId, HostPath, ItemId};
-use settings::{SavedTab, Settings, TabsState};
-use thread_view::{DraftId, DraftKey, Drafts, Kept, ThreadTarget, ThreadView, ThreadViewEvent};
-use ui::{Color, Text, TextSize, Toast, ToastKind};
+use protocol::{DeviceId, FileRoot, ForkedFrom, HarnessId, HostPath, ItemId, LineRange, TurnId};
+use settings::{SavedFile, SavedTab, Settings, TabsState};
+use thread_view::{
+    ComposerPlace, DraftId, DraftKey, Drafts, Kept, ThreadTarget, ThreadView, ThreadViewEvent,
+};
+use ui::{Toast, ToastKind};
 
-const HISTORY_LIMIT: usize = 50;
+use crate::history::{History, Visit};
+
 const CLOSED_LIMIT: usize = 25;
 
 /// What a tab shows.
@@ -20,6 +23,8 @@ const CLOSED_LIMIT: usize = 25;
 pub enum Location {
     Thread(ThreadRef),
     Draft(ProjectRef, DraftId),
+    // The only tab there is while no host has a project. Moves to the first one that comes.
+    NoProject(DeviceId, DraftId),
     // A thread's subagent, by the call that started it.
     Subagent(ThreadRef, ItemId),
 }
@@ -29,6 +34,14 @@ impl Location {
         match self {
             Location::Thread(thread) | Location::Subagent(thread, _) => thread.host,
             Location::Draft(project, _) => project.host,
+            Location::NoProject(host, _) => *host,
+        }
+    }
+
+    fn thread(&self) -> Option<ThreadRef> {
+        match self {
+            Location::Thread(thread) | Location::Subagent(thread, _) => Some(*thread),
+            Location::Draft(..) | Location::NoProject(..) => None,
         }
     }
 }
@@ -43,8 +56,6 @@ pub struct Tab {
     draft: Option<Entity<ThreadView>>,
     // The thread, kept the same way while the tab shows one of its subagents.
     thread: Option<Entity<ThreadView>>,
-    back: Vec<Location>,
-    forward: Vec<Location>,
 }
 
 impl Tab {
@@ -72,30 +83,81 @@ impl Tab {
 
 // Not its view, which would stay subscribed and keep sending its queue.
 struct ClosedTab {
+    id: TabId,
     location: Location,
     ix: usize,
-    back: Vec<Location>,
-    forward: Vec<Location>,
 }
 
 fn location_of(view: &Entity<ThreadView>, cx: &App) -> Location {
     match view.read(cx).target() {
         ThreadTarget::Thread(id) => Location::Thread(id),
         ThreadTarget::Draft(project, id) => Location::Draft(project, id),
+        ThreadTarget::NoProject(host, id) => Location::NoProject(host, id),
         ThreadTarget::Subagent(id, call) => Location::Subagent(id, call),
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// A file to show, beside the tabs.
+#[derive(Clone)]
+pub struct OpenFile {
+    pub client: Client,
+    pub root: FileRoot,
+    /// In the root, with `/` between names.
+    pub path: String,
+    /// To go to, counting from 1.
+    pub line: Option<u32>,
+}
+
+impl OpenFile {
+    // `None` if its device isn't paired anymore, or what's saved makes no sense.
+    pub fn restore(saved: &SavedFile, cx: &App) -> Option<Self> {
+        let client = match &saved.host_id {
+            Some(id) => Client::for_host(id.parse().ok()?, cx)?,
+            None => Client::local(cx),
+        };
+        let thread_id = match &saved.thread_id {
+            Some(id) => Some(id.parse().ok()?),
+            None => None,
+        };
+        let root = FileRoot {
+            project_id: saved.project_id.parse().ok()?,
+            thread_id,
+        };
+        (!saved.path.is_empty()).then(|| Self {
+            client,
+            root,
+            path: saved.path.clone(),
+            line: None,
+        })
+    }
+}
+
+/// A file or folder for the agent to look at.
+#[derive(Clone)]
+pub struct Mention {
+    pub client: Client,
+    pub root: FileRoot,
+    /// In the root, with `/` between names.
+    pub path: String,
+    pub directory: bool,
+    pub lines: Option<LineRange>,
+}
+
+#[derive(Clone)]
 pub enum WorkspaceEvent {
     /// The active tab, or what it shows, changed.
     ActiveTabChanged,
+    /// The workspace doesn't show files itself.
+    OpenFile(OpenFile),
+    OpenPage(html_page::Page),
 }
 
 pub struct Workspace {
     tabs: Vec<Tab>,
     active: Option<TabId>,
+    history: History,
     drafts: Entity<Drafts>,
+    composer_place: ComposerPlace,
     // Closed by the user, the last one to reopen first.
     closed: Vec<ClosedTab>,
     next_id: u64,
@@ -141,7 +203,9 @@ impl Workspace {
         let mut this = Self {
             tabs: Vec::new(),
             active: None,
+            history: History::default(),
             drafts,
+            composer_place: ComposerPlace::default(),
             closed: Vec::new(),
             next_id: 0,
             focus_handle: cx.focus_handle(),
@@ -199,6 +263,11 @@ impl Workspace {
         self.index(self.active?)
     }
 
+    // Whether the tabs from last time are back; until then there are none.
+    pub fn is_restored(&self) -> bool {
+        self.restored
+    }
+
     pub fn active_tab(&self) -> Option<&Tab> {
         self.tabs.get(self.active_index()?)
     }
@@ -211,6 +280,41 @@ impl Workspace {
         Some((view.client().clone(), root, path))
     }
 
+    pub fn open_file(&mut self, file: OpenFile, cx: &mut Context<Self>) {
+        cx.emit(WorkspaceEvent::OpenFile(file));
+    }
+
+    /// Puts it in the active tab's message.
+    pub fn mention(&self, file: &Mention, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(view) = self.active_tab().map(|tab| tab.view.clone()) else {
+            return;
+        };
+        let shown = view.read(cx);
+        let refused = if matches!(shown.target(), ThreadTarget::Subagent(..)) {
+            Some("Subagents don't take messages")
+        } else if shown.client().host_id() != file.client.host_id() {
+            Some("This file is on another device than the chat")
+        } else {
+            None
+        };
+        if let Some(message) = refused {
+            Toast::new(ToastKind::Info, message).show(cx);
+            return;
+        }
+        let store = file.client.host_store();
+        let Some(folder) = store.read(cx).folder(file.root) else {
+            return;
+        };
+        // The agent would look for a path from another folder in its own.
+        let path = match shown.files(cx) {
+            Some((_, own)) if own == *folder => file.path.clone(),
+            _ => folder.join(&file.path),
+        };
+        view.update(cx, |view, cx| {
+            view.mention_path(&path, file.directory, file.lines, window, cx)
+        });
+    }
+
     pub fn active_location(&self, cx: &App) -> Option<Location> {
         Some(self.active_tab()?.location(cx))
     }
@@ -218,32 +322,35 @@ impl Workspace {
     pub fn active_thread(&self, cx: &App) -> Option<ThreadRef> {
         match self.active_location(cx)? {
             Location::Thread(thread) => Some(thread),
-            Location::Draft(..) | Location::Subagent(..) => None,
+            Location::Draft(..) | Location::NoProject(..) | Location::Subagent(..) => None,
         }
     }
 
     // The active tab's draft, once there's something written on it.
     pub fn active_draft(&self, cx: &App) -> Option<DraftId> {
         match self.active_location(cx)? {
-            Location::Draft(_, id) => (self.drafts.read(cx).has(DraftKey::New(id))).then_some(id),
-            Location::Thread(_) | Location::Subagent(..) => None,
+            Location::Draft(_, id) => (self.drafts.read(cx).summary(id)).map(|draft| draft.id),
+            Location::NoProject(..) | Location::Thread(_) | Location::Subagent(..) => None,
         }
     }
 
-    pub fn can_go_back(&self) -> bool {
-        self.active_tab().is_some_and(|tab| !tab.back.is_empty())
+    pub fn can_go_back(&self, cx: &App) -> bool {
+        self.step(true, cx).is_some()
     }
 
-    pub fn can_go_forward(&self) -> bool {
-        self.active_tab().is_some_and(|tab| !tab.forward.is_empty())
+    pub fn can_go_forward(&self, cx: &App) -> bool {
+        self.step(false, cx).is_some()
     }
 
     /// The last tab can't close while it's a draft; that's already the empty state.
     pub fn can_close(&self, id: TabId, cx: &App) -> bool {
         self.tabs.len() > 1
-            || self
-                .tab(id)
-                .is_some_and(|tab| !matches!(tab.location(cx), Location::Draft(..)))
+            || self.tab(id).is_some_and(|tab| {
+                !matches!(
+                    tab.location(cx),
+                    Location::Draft(..) | Location::NoProject(..)
+                )
+            })
     }
 
     /// Activates the thread's tab if one is open, leaving its subagent if it shows one; otherwise shows it in the active tab, or in
@@ -259,18 +366,11 @@ impl Workspace {
         if Client::for_host(thread.host, cx).is_none() {
             return;
         }
-        let shows_subagent =
-            |tab: &Tab| matches!(tab.location(cx), Location::Subagent(of, _) if of == thread);
-        if let Some(ix) = self.index_of(to, cx) {
-            self.activate(ix, window, cx);
-        } else if let Some(ix) = (self.active_index())
-            .filter(|ix| shows_subagent(&self.tabs[*ix]))
-            .or_else(|| self.tabs.iter().position(shows_subagent))
-        {
-            self.activate(ix, window, cx);
-            match self.tabs[ix].back.last() == Some(&to) {
+        if let Some(ix) = self.index_for(to, self.active, cx) {
+            let previous = self.step(true, cx).map(|(_, visit)| visit.location);
+            match self.active_index() == Some(ix) && previous == Some(to) {
                 true => self.go_back(window, cx),
-                false => self.navigate(to, window, cx),
+                false => self.go_to(ix, to, window, cx),
             }
         } else if new_tab || self.active.is_none() {
             self.open_tab(to, window, cx);
@@ -364,6 +464,11 @@ impl Workspace {
         if Client::for_host(project.host, cx).is_none() {
             return;
         }
+        if let Some(view) = self.without_project(cx) {
+            view.update(cx, |view, cx| view.move_draft(project, cx));
+            self.focus_active(window, cx);
+            return;
+        }
         let is_blank = |tab: &Tab| tab.view.read(cx).is_blank(cx);
         let reuse = self
             .active_index()
@@ -372,12 +477,10 @@ impl Workspace {
         match reuse {
             Some(ix) => {
                 let tab = &self.tabs[ix];
-                let is_it = is_blank(tab)
-                    && matches!(tab.location(cx), Location::Draft(of, _) if of == project);
-                self.activate(ix, window, cx);
-                if !is_it {
-                    self.navigate(to, window, cx);
-                }
+                let shown = tab.location(cx);
+                let is_it =
+                    is_blank(tab) && matches!(shown, Location::Draft(of, _) if of == project);
+                self.go_to(ix, if is_it { shown } else { to }, window, cx);
             }
             None => self.open_tab(to, window, cx),
         }
@@ -402,21 +505,63 @@ impl Workspace {
         }
     }
 
+    // A draft in a new tab that goes on from the end of `turn`. Without one, from the last turn
+    // that's over.
+    pub fn continue_thread(
+        &mut self,
+        thread: ThreadRef,
+        turn: Option<TurnId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(client) = Client::for_host(thread.host, cx) else {
+            return;
+        };
+        let Some(turn_id) = turn else {
+            let loaded = client.load_thread(thread.thread, cx);
+            cx.spawn_in(window, async move |this, cx| {
+                let store = match loaded.await {
+                    Ok(store) => store,
+                    Err(err) => {
+                        tracing::warn!(%thread, "couldn't load the thread to continue it: {err}");
+                        return;
+                    }
+                };
+                this.update_in(cx, |this, window, cx| {
+                    let turn = store.read(cx).last_finished_turn();
+                    if turn.is_some() {
+                        this.continue_thread(thread, turn, window, cx);
+                        return;
+                    }
+                    Toast::new(ToastKind::Info, "There's no context to hand off yet").show(cx);
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        };
+        let host = client.host_store();
+        let Some(project_id) = (host.read(cx).thread(thread.thread)).map(|t| t.project_id) else {
+            return;
+        };
+        let to = Location::Draft(client.project_ref(project_id), DraftId::generate());
+        self.open_tab(to, window, cx);
+        let from = ForkedFrom {
+            thread_id: thread.thread,
+            turn_id,
+        };
+        if let Some(tab) = self.active_tab().filter(|tab| tab.location(cx) == to) {
+            (tab.view.clone()).update(cx, |view, cx| view.continue_from(from, cx));
+        }
+        self.focus_active(window, cx);
+    }
+
     /// Makes the tab at `ix` active. Focus follows if it was in the workspace, since the old
     /// tab is leaving the tree; anywhere else (the sidebar) it stays.
     pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.tabs.get(ix).map(Tab::id) else {
-            return;
-        };
-        if self.active == Some(id) {
-            return;
+        if let Some(tab) = self.tabs.get(ix) {
+            self.go_to(ix, tab.location(cx), window, cx);
         }
-        let follow = self.focus_handle.contains_focused(window, cx);
-        self.active = Some(id);
-        if follow {
-            self.tabs[ix].focus(window, cx);
-        }
-        self.changed(true, cx);
     }
 
     /// Activates the tab at `ix`, or the last one when there are fewer.
@@ -472,46 +617,78 @@ impl Workspace {
         self.travel(false, window, cx);
     }
 
-    /// Steps through the active tab's history, dropping entries that no longer exist.
     fn travel(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.active_index() else {
+        let Some((at, visit)) = self.step(back, cx) else {
             return;
         };
-        let here = self.tabs[ix].location(cx);
-        let tab = &mut self.tabs[ix];
-        let (source, target) = if back {
-            (&mut tab.back, &mut tab.forward)
-        } else {
-            (&mut tab.forward, &mut tab.back)
+        let Some(ix) = self.tab_for(visit, cx) else {
+            return;
         };
-        let mut to = None;
-        while let Some(location) = source.pop() {
-            if location != here && exists(location, cx) {
-                to = Some(location);
-                break;
-            }
+        if self.show_in(ix, visit.location, window, cx) {
+            self.history.go_to(at);
+            self.changed(true, cx);
         }
-        if let Some(to) = to {
-            push_limited(target, here);
-            self.show(ix, to, window, cx);
-        }
-        self.changed(to.is_some(), cx);
     }
 
-    /// Shows `to` in the active tab, recording where it was.
-    fn navigate(&mut self, to: Location, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ix) = self.active_index() else {
-            return;
+    fn step(&self, back: bool, cx: &App) -> Option<(usize, Visit)> {
+        (self.history).step(back, |visit| self.tab_for(visit, cx).is_some())
+    }
+
+    // Where going back or forward to the visit shows it: the tab that has it now, else the one
+    // that had it. Nowhere if that one is closed.
+    fn tab_for(&self, visit: Visit, cx: &App) -> Option<usize> {
+        if !exists(visit.location, cx) {
+            return None;
+        }
+        self.index_for(visit.location, Some(visit.tab), cx)
+            .or_else(|| self.index(visit.tab))
+    }
+
+    // The tab showing the location, or else its thread or one of that one's subagents. Of
+    // several, `first` if it's one of them.
+    fn index_for(&self, location: Location, first: Option<TabId>, cx: &App) -> Option<usize> {
+        let first = first.and_then(|id| self.index(id));
+        let find = |shows: &dyn Fn(Location) -> bool| {
+            (first.into_iter().chain(0..self.tabs.len()))
+                .find(|ix| shows(self.tabs[*ix].location(cx)))
         };
-        let from = self.tabs[ix].location(cx);
-        if from == to {
+        let thread = location.thread();
+        find(&|shown| shown == location)
+            .or_else(|| find(&|shown| thread.is_some() && shown.thread() == thread))
+    }
+
+    fn navigate(&mut self, to: Location, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(ix) = self.active_index() {
+            self.go_to(ix, to, window, cx);
+        }
+    }
+
+    fn go_to(&mut self, ix: usize, to: Location, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_index() == Some(ix) && self.tabs[ix].location(cx) == to {
             return;
         }
-        let tab = &mut self.tabs[ix];
-        push_limited(&mut tab.back, from);
-        tab.forward.clear();
-        self.show(ix, to, window, cx);
-        self.changed(true, cx);
+        if self.show_in(ix, to, window, cx) {
+            self.changed(true, cx);
+        }
+    }
+
+    // Callers call `changed`, which puts it in the history.
+    fn show_in(
+        &mut self,
+        ix: usize,
+        to: Location,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let follow = self.focus_handle.contains_focused(window, cx);
+        if self.tabs[ix].location(cx) != to && !self.show(ix, to, window, cx) {
+            return false;
+        }
+        self.active = Some(self.tabs[ix].id);
+        if follow {
+            self.tabs[ix].focus(window, cx);
+        }
+        true
     }
 
     fn open_tab(&mut self, location: Location, window: &mut Window, cx: &mut Context<Self>) {
@@ -535,23 +712,26 @@ impl Workspace {
             view,
             draft: None,
             thread: None,
-            back: Vec::new(),
-            forward: Vec::new(),
         });
         id
     }
 
     /// Swaps the tab's view for one showing `to`, keeping a draft it leaves, or a thread it
     /// leaves for one of its subagents.
-    fn show(&mut self, ix: usize, to: Location, window: &mut Window, cx: &mut Context<Self>) {
-        let follow = self.tabs[ix].has_focus(window, cx);
+    fn show(
+        &mut self,
+        ix: usize,
+        to: Location,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let tab = &mut self.tabs[ix];
         let kept = (tab.thread).take_if(|view| location_of(view, cx) == to);
         let view = match kept {
             Some(view) => view,
             None => match self.view_for(to, window, cx) {
                 Some(view) => view,
-                None => return,
+                None => return false,
             },
         };
         let old = std::mem::replace(&mut self.tabs[ix].view, view);
@@ -570,9 +750,7 @@ impl Workspace {
         for view in left.into_iter().chain(stale) {
             self.release(&view);
         }
-        if follow {
-            self.tabs[ix].focus(window, cx);
-        }
+        true
     }
 
     // The draft's view if some tab still has it, so there's one of each.
@@ -609,16 +787,21 @@ impl Workspace {
             Location::Subagent(thread, call) => {
                 cx.new(|cx| ThreadView::subagent(client, thread.thread, call, window, cx))
             }
-            Location::Draft(project, id) => {
+            Location::Draft(_, id) | Location::NoProject(_, id) => {
+                let project = match location {
+                    Location::Draft(project, _) => Some(project.project),
+                    _ => None,
+                };
                 let settings = cx.settings();
                 let harness = HarnessId::new(settings.default_harness.clone());
                 let worktree = settings.default_worktree;
                 cx.new(|cx| {
-                    let project = project.project;
                     ThreadView::open_draft(client, project, id, harness, worktree, window, cx)
                 })
             }
         };
+        let place = self.composer_place.clone();
+        view.update(cx, |view, _| view.share_composer_place(place));
         let mut subscription = cx.subscribe_in(&view, window, Self::on_view_event);
         // Its title and status come from the view, for the tab bar.
         if let Location::Subagent(..) = location {
@@ -642,13 +825,44 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match *event {
+            ThreadViewEvent::OpenFile { ref path, line } => {
+                let (client, files) = {
+                    let view = view.read(cx);
+                    (view.client().clone(), view.files(cx))
+                };
+                if let Some((root, _)) = files {
+                    let path = path.clone();
+                    let file = OpenFile {
+                        client,
+                        root,
+                        path,
+                        line,
+                    };
+                    self.open_file(file, cx);
+                }
+                return;
+            }
+            ThreadViewEvent::OpenPage(ref page) => {
+                return cx.emit(WorkspaceEvent::OpenPage(page.clone()));
+            }
             ThreadViewEvent::OpenSubagent(thread, call) => {
                 return self.open_subagent(thread, call, window, cx);
             }
             ThreadViewEvent::OpenThread(thread) => {
                 return self.open_thread(thread, false, window, cx);
             }
-            ThreadViewEvent::Created { .. } | ThreadViewEvent::Moved => {}
+            ThreadViewEvent::Continue(thread, turn) => {
+                return self.continue_thread(thread, Some(turn), window, cx);
+            }
+            ThreadViewEvent::Created { draft, thread, .. } => {
+                self.history.replace_draft(draft, Location::Thread(thread));
+            }
+            ThreadViewEvent::Moved => {
+                let location = location_of(view, cx);
+                if let Location::Draft(_, draft) = location {
+                    self.history.replace_draft(draft, location);
+                }
+            }
         }
         let active = self
             .active_tab()
@@ -695,14 +909,13 @@ impl Workspace {
                 continue;
             }
             let location = tab.location(cx);
-            if tab.view.read(cx).is_blank(cx) && tab.back.is_empty() && tab.forward.is_empty() {
+            if tab.view.read(cx).is_blank(cx) && !self.history.showed_more(tab.id, location) {
                 continue;
             }
             self.closed.push(ClosedTab {
+                id: tab.id,
                 location,
                 ix,
-                back: tab.back.clone(),
-                forward: tab.forward.clone(),
             });
         }
         let excess = self.closed.len().saturating_sub(CLOSED_LIMIT);
@@ -730,9 +943,8 @@ impl Workspace {
             return;
         };
         let id = self.push_tab(view);
-        if let Some(mut tab) = self.tabs.pop() {
-            tab.back = closed.back;
-            tab.forward = closed.forward;
+        self.history.replace_tab(closed.id, id);
+        if let Some(tab) = self.tabs.pop() {
             self.tabs.insert(closed.ix.min(self.tabs.len()), tab);
         }
         self.active = Some(id);
@@ -791,8 +1003,14 @@ impl Workspace {
         self.changed(changed, cx);
     }
 
+    fn without_project(&self, cx: &App) -> Option<Entity<ThreadView>> {
+        (self.tabs.iter())
+            .find(|tab| matches!(tab.location(cx), Location::NoProject(..)))
+            .map(|tab| tab.view.clone())
+    }
+
     /// Opens a draft when there are no tabs, for `project` if it still exists or else the
-    /// first project. With no projects there's nothing to open.
+    /// first project. With no projects it has none, and moves to the first that comes.
     // Prefers this device's projects, then the other hosts' in order.
     fn ensure_tab(
         &mut self,
@@ -800,7 +1018,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.tabs.is_empty() || !self.restored {
+        let waiting = self.without_project(cx);
+        if !self.restored || (waiting.is_none() && !self.tabs.is_empty()) {
             return;
         }
         let id = DraftId::generate();
@@ -811,13 +1030,20 @@ impl Workspace {
                 Some(client.project_ref(project))
             })
         };
-        let Some(project) = project
+        let project = project
             .filter(|project| exists(Location::Draft(*project, id), cx))
-            .or_else(first)
-        else {
+            .or_else(first);
+        if let Some(view) = waiting {
+            if let Some(project) = project {
+                view.update(cx, |view, cx| view.move_draft(project, cx));
+            }
             return;
+        }
+        let location = match project {
+            Some(project) => Location::Draft(project, id),
+            None => Location::NoProject(Client::local(cx).host_id(), id),
         };
-        let Some(view) = self.create_view(Location::Draft(project, id), window, cx) else {
+        let Some(view) = self.create_view(location, window, cx) else {
             return;
         };
         self.active = Some(self.push_tab(view));
@@ -827,6 +1053,7 @@ impl Workspace {
     fn project_of(&self, tab: &Tab, cx: &App) -> Option<ProjectRef> {
         match tab.location(cx) {
             Location::Draft(project, _) => Some(project),
+            Location::NoProject(..) => None,
             Location::Thread(thread) | Location::Subagent(thread, _) => {
                 let client = tab.view.read(cx).client();
                 let store = client.host_store().read(cx);
@@ -836,6 +1063,13 @@ impl Workspace {
     }
 
     fn changed(&mut self, active_changed: bool, cx: &mut Context<Self>) {
+        let shown = self.active_tab().map(|tab| Visit {
+            tab: tab.id,
+            location: tab.location(cx),
+        });
+        if let Some(visit) = shown {
+            self.history.record(visit);
+        }
         if active_changed {
             cx.emit(WorkspaceEvent::ActiveTabChanged);
         }
@@ -972,29 +1206,30 @@ impl Workspace {
         }
         let local = Client::local(cx).host_id();
         let host_id = |host: DeviceId| (host != local).then(|| host.to_string());
-        let open = self
+        let open: Vec<SavedTab> = self
             .tabs
             .iter()
-            .map(|tab| match tab.location(cx) {
-                Location::Thread(thread) => SavedTab::Thread {
+            .filter_map(|tab| match tab.location(cx) {
+                Location::Thread(thread) => Some(SavedTab::Thread {
                     thread_id: thread.thread.to_string(),
                     host_id: host_id(thread.host),
-                },
-                Location::Draft(project, id) => SavedTab::Draft {
+                }),
+                Location::Draft(project, id) => Some(SavedTab::Draft {
                     project_id: project.project.to_string(),
                     draft_id: Some(id.to_string()),
                     host_id: host_id(project.host),
-                },
-                Location::Subagent(thread, call) => SavedTab::Subagent {
+                }),
+                Location::Subagent(thread, call) => Some(SavedTab::Subagent {
                     thread_id: thread.thread.to_string(),
                     call_id: call.to_string(),
                     host_id: host_id(thread.host),
-                },
+                }),
+                Location::NoProject(..) => None,
             })
             .collect();
         let state = TabsState {
+            active: self.active_index().filter(|ix| *ix < open.len()),
             open,
-            active: self.active_index(),
         };
         cx.update_device_settings(|settings| settings.tabs = state);
     }
@@ -1015,13 +1250,7 @@ fn exists(location: Location, cx: &App) -> bool {
             store.thread(thread.thread).is_some()
         }
         Location::Draft(project, _) => store.project(project.project).is_some(),
-    }
-}
-
-fn push_limited(stack: &mut Vec<Location>, location: Location) {
-    stack.push(location);
-    if stack.len() > HISTORY_LIMIT {
-        stack.remove(0);
+        Location::NoProject(..) => true,
     }
 }
 
@@ -1029,19 +1258,10 @@ impl Render for Workspace {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let content = match self.active_tab() {
             Some(tab) => tab.view.clone().into_any_element(),
-            None if !self.restored => div().into_any_element(),
-            None => div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .px(px(24.))
-                .child(
-                    Text::new("Add a project to start a thread")
-                        .size(TextSize::Small)
-                        .color(Color::Muted),
-                )
-                .into_any_element(),
+            None => {
+                self.composer_place.clear();
+                div().into_any_element()
+            }
         };
         div()
             .track_focus(&self.focus_handle)

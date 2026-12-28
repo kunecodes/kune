@@ -7,6 +7,11 @@ use super::*;
 pub(super) struct Child {
     subagent: Subagent,
     parser: Parser,
+    label: String,
+    // The turn that set it to work: it's in the background once that's over.
+    turn: Option<TurnId>,
+    // That turn was interrupted, and it with it.
+    stopped: bool,
 }
 
 impl Parser {
@@ -18,9 +23,12 @@ impl Parser {
         let Some(call) = call else {
             return;
         };
+        let label = (tools::calls(item).into_iter().flatten().next())
+            .map(|call| call.call.title)
+            .unwrap_or_default();
         for thread_id in spawned_threads(item) {
             if self.child(thread_id).is_none() {
-                self.adopt(thread_id, call, item["prompt"].as_str(), actions);
+                self.adopt(thread_id, call, &label, item["prompt"].as_str(), actions);
             }
         }
     }
@@ -29,6 +37,7 @@ impl Parser {
         &mut self,
         thread_id: &str,
         call: ItemId,
+        label: &str,
         prompt: Option<&str>,
         actions: &mut Actions,
     ) {
@@ -47,6 +56,9 @@ impl Parser {
         let mut child = Child {
             subagent: Subagent::new(call, self.session_id, turn_id),
             parser,
+            label: label.to_owned(),
+            turn: self.turn.as_ref().map(|turn| turn.id),
+            stopped: false,
         };
         child.report(own, actions);
         self.children.push(child);
@@ -79,21 +91,101 @@ impl Parser {
         params: &Value,
         actions: &mut Actions,
     ) {
+        let turn = self.turn.as_ref().map(|turn| turn.id);
+        let own_child = (self.children.iter())
+            .any(|child| child.parser.thread_id.as_deref() == Some(thread_id));
         let Some(child) = self.child_mut(thread_id) else {
             return;
         };
+        let worked = child.subagent.is_running();
         let mut own = Actions::default();
         match method {
+            // The user can neither see nor clear a goal of its own.
+            "thread/goal/updated" | "thread/goal/cleared" => return,
             "thread/closed" => child
                 .parser
                 .finish_turn(TurnOutcome::Interrupted, None, &mut own),
             _ => child.parser.notification(method, params, &mut own),
         }
         child.report(own, actions);
+        match (worked, child.subagent.is_running()) {
+            (false, true) => {
+                (child.turn, child.stopped) = (turn, false);
+                if own_child && turn.is_none() {
+                    actions.event(child.left());
+                }
+            }
+            (true, false)
+                if own_child && !child.stopped && (turn.is_none() || turn != child.turn) =>
+            {
+                let call = child.subagent.call;
+                actions.event(ThreadEvent::BackgroundFinished { call });
+                let (status, kind) = child.ended();
+                self.report_background(status, kind, actions);
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn children_stopped(&mut self, turn: TurnId) {
+        for child in &mut self.children {
+            child.stopped |= child.turn == Some(turn);
+        }
+    }
+
+    pub(super) fn children_left(&self, turn: TurnId, actions: &mut Actions) {
+        for child in &self.children {
+            if child.turn == Some(turn) && child.subagent.is_running() {
+                actions.event(child.left());
+            }
+        }
+    }
+
+    // Gives back the requests that stop the call's subagents.
+    pub(super) fn stop_children(
+        &mut self,
+        call: ItemId,
+        actions: &mut Actions,
+    ) -> Vec<(&'static str, Value)> {
+        let running = (self.children.iter())
+            .filter(|child| child.subagent.call == call && child.subagent.is_running());
+        let (threads, stops): (Vec<_>, Vec<_>) = running
+            .map(|child| (child.parser.thread_id.clone(), child.parser.stops()))
+            .unzip();
+        let theirs =
+            |pending: &Pending| pending.subagent.is_some() && threads.contains(&pending.subagent);
+        self.withdraw_approvals(theirs, actions);
+        stops.into_iter().flatten().collect()
     }
 }
 
 impl Child {
+    fn left(&self) -> ThreadEvent {
+        ThreadEvent::BackgroundStarted(BackgroundTask {
+            call: self.subagent.call,
+            session_id: self.subagent.session_id,
+            label: self.label.clone(),
+            tool: ToolKind::Task,
+            started_at: self.subagent.started_at,
+        })
+    }
+
+    fn ended(&self) -> (ItemStatus, ItemKind) {
+        let Subagent {
+            status,
+            started_at,
+            completed_at,
+            ..
+        } = self.subagent;
+        let kind = ItemKind::BackgroundEnded(BackgroundEnded {
+            label: self.label.clone(),
+            tool: ToolKind::Task,
+            exit_code: None,
+            duration_ms: completed_at.and_then(|at| (at.0 - started_at.0).try_into().ok()),
+        });
+        (status, kind)
+    }
+
     fn report(&mut self, own: Actions, actions: &mut Actions) {
         let call = self.subagent.call;
         for output in own.outputs {
@@ -105,7 +197,9 @@ impl Child {
                     actions.outputs.push(delta);
                     continue;
                 }
-                HarnessOutput::SessionInfo { .. } | HarnessOutput::Exited(_) => continue,
+                HarnessOutput::SessionInfo { .. }
+                | HarnessOutput::Lost
+                | HarnessOutput::Exited(_) => continue,
             };
             actions.event(match event {
                 ThreadEvent::TurnStarted {

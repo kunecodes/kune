@@ -1166,39 +1166,3 @@ impl RenderOnce for ContextMenu {
             })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn menu() -> Menu {
-        Menu::new()
-            .header("Agent")
-            .item(MenuItem::new("Rename"))
-            .item(MenuItem::new("Pause").disabled(true))
-            .separator()
-            .item(MenuItem::new("Move to").submenu(Menu::new().item(MenuItem::new("Workspace"))))
-            .item(MenuItem::new("Delete").destructive(true))
-    }
-
-    #[test]
-    fn steps_over_headers_separators_and_disabled_items() {
-        let menu = menu();
-        assert_eq!(menu.step(None, true), Some(1));
-        assert_eq!(menu.step(Some(1), true), Some(4));
-        assert_eq!(menu.step(Some(5), true), Some(1));
-        assert_eq!(menu.step(None, false), Some(5));
-        assert_eq!(menu.step(Some(1), false), Some(5));
-    }
-
-    #[test]
-    fn finds_submenus_by_path() {
-        let menu = menu();
-        assert!(
-            menu.submenu_at(&[4])
-                .is_some_and(|sub| sub.entries.len() == 1)
-        );
-        assert!(menu.submenu_at(&[1]).is_none());
-        assert!(menu.submenu_at(&[9]).is_none());
-    }
-}

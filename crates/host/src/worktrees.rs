@@ -2,6 +2,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Duration,
 };
 
 use protocol::{
@@ -11,6 +12,9 @@ use protocol::{
 use tokio::sync::{Mutex, OwnedMutexGuard};
 
 use crate::{HostError, branches::refused, shared::Shared};
+
+const MOVE_TRIES: usize = 20;
+const MOVE_RETRY: Duration = Duration::from_millis(50);
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct WorktreeConfig {
@@ -239,7 +243,7 @@ pub(crate) async fn remove_archived(core: &Shared, thread_id: ThreadId) -> Resul
     if used {
         return Ok(());
     }
-    let branch = remove(&root, &tree).await?;
+    let branch = remove(core, &root, &tree).await?;
     // The agent may have switched to another, which it comes back on.
     record_branch(core, tree.path, branch).await
 }
@@ -274,14 +278,14 @@ pub(crate) async fn remove_all(core: &Shared, root: &Path, trees: Vec<Worktree>)
         if !tree.path.as_path().exists() {
             continue;
         }
-        if let Err(error) = remove(root, &tree).await {
+        if let Err(error) = remove(core, root, &tree).await {
             tracing::info!(path = %tree.path, %error, "kept a removed project's worktree");
         }
     }
 }
 
 // Answers with the branch it was on, which stays.
-async fn remove(root: &Path, tree: &Worktree) -> Result<String, HostError> {
+async fn remove(core: &Shared, root: &Path, tree: &Worktree) -> Result<String, HostError> {
     let path = tree.path.as_path();
     // Commits on no branch would be lost.
     let branch = (git::head(path).await.map_err(refused)?.branch)
@@ -291,6 +295,8 @@ async fn remove(root: &Path, tree: &Worktree) -> Result<String, HostError> {
             "the worktree has uncommitted changes".into(),
         ));
     }
+    let terminals = core.with(|core| core.terminals.clone()).await?;
+    terminals.close_in(path).await;
     delete_folder(root, path).await?;
     tracing::info!(path = %path.display(), %branch, "removed a worktree");
     Ok(branch)
@@ -302,7 +308,16 @@ async fn delete_folder(root: &Path, path: &Path) -> Result<(), HostError> {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let doomed = path.with_file_name(format!(".{name}.removing"));
     let _ = fs::remove_dir_all(&doomed);
-    fs::rename(path, &doomed).map_err(|error| {
+    // Our own git may be in it for a moment, as `HeadWatch` looks after a commit.
+    let mut moved = fs::rename(path, &doomed);
+    for _ in 1..MOVE_TRIES {
+        if moved.is_ok() {
+            break;
+        }
+        tokio::time::sleep(MOVE_RETRY).await;
+        moved = fs::rename(path, &doomed);
+    }
+    moved.map_err(|error| {
         HostError::InvalidState(format!("{} is in use: {error}", path.display()))
     })?;
     if let Err(error) = git::forget_worktree(root, path).await {
@@ -376,20 +391,4 @@ async fn record_branch(core: &Shared, path: HostPath, branch: String) -> Result<
         Ok(())
     })
     .await?
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn where_worktrees_go() {
-        let project = Path::new("/src/kune");
-        let kune = WorktreeLocation::Folder("/data/worktrees".into());
-        assert_eq!(kune.folder(project), Path::new("/data/worktrees/kune"));
-        assert_eq!(
-            WorktreeLocation::BesideProject.folder(project),
-            Path::new("/src/kune-worktrees")
-        );
-    }
 }

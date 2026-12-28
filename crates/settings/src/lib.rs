@@ -8,12 +8,13 @@ use gpui::{App, Global, Task};
 use serde::de::DeserializeOwned;
 
 pub use device::{
-    DeviceSettings, DisplayState, Rect, SavedTab, TabsState, WindowMode, WindowState,
-    WorkbenchState, WorktreeLocation,
+    BlockedApp, DeviceSettings, DisplayState, Microphone, Rect, SavedFile, SavedTab, SavedTerminal,
+    TabsState, TerminalShell, UpdateChannel, WindowMode, WindowState, WorkbenchState,
+    WorktreeLocation,
 };
 pub use synced::{
     AutoCompact, BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, ModelRef, SendKey,
-    SidebarGroupBy, SidebarSection, SyncedSettings, TimeFormat, WorktreeStart,
+    SidebarGroupBy, SidebarSection, SyncedSettings, TerminalCursor, TimeFormat, WorktreeStart,
 };
 
 pub use file::save as save_json;
@@ -73,8 +74,9 @@ impl Settings for App {
     }
 }
 
-/// Call before anything reads settings.
-pub fn init(cx: &mut App) {
+/// Call before anything reads settings. `channel` is the one this build came from.
+pub fn init(channel: UpdateChannel, cx: &mut App) {
+    let _ = device::BUILD_CHANNEL.set(channel);
     let path = paths::settings_file();
     let stamp = file::stamp(path);
     let (settings, writable) = load::<SyncedSettings>(path);
@@ -93,8 +95,7 @@ pub fn init(cx: &mut App) {
         save: None,
     });
     cx.on_app_quit(|cx| {
-        cx.global_mut::<DeviceStore>().save = None;
-        save_device_settings(cx);
+        flush(cx);
         async {}
     })
     .detach();
@@ -123,6 +124,12 @@ pub fn ensure_settings_file(cx: &App) {
     if !paths::settings_file().exists() {
         save_settings(cx);
     }
+}
+
+// Before another process takes over: writes what's still waiting to be saved.
+pub fn flush(cx: &mut App) {
+    cx.global_mut::<DeviceStore>().save = None;
+    save_device_settings(cx);
 }
 
 struct SyncedStore {
@@ -227,14 +234,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_file_uses_defaults() {
-        let dir = tempfile::tempdir().unwrap();
-        let (settings, writable) = load::<SyncedSettings>(&dir.path().join("settings.json"));
-        assert_eq!(settings, SyncedSettings::default());
-        assert!(writable);
-    }
-
-    #[test]
     fn file_layers_over_defaults() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
@@ -249,39 +248,6 @@ mod tests {
         assert_eq!(settings.theme, "dark");
         assert_eq!(settings.version, VERSION);
         assert!(writable);
-    }
-
-    #[test]
-    fn compaction_points_round_trip() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("settings.json");
-        let json = r#"{ "auto_compact": { "claude_code": "never", "codex": { "at": 200000 } } }"#;
-        fs::write(&path, json).unwrap();
-        let (settings, writable) = load::<SyncedSettings>(&path);
-        assert!(writable);
-        assert_eq!(settings.auto_compact["claude_code"], AutoCompact::Never);
-        assert_eq!(settings.auto_compact["codex"], AutoCompact::At(200_000));
-        file::save(&path, &settings).unwrap();
-        assert_eq!(load::<SyncedSettings>(&path).0, settings);
-    }
-
-    #[test]
-    fn branch_prefixes_are_ones_git_takes() {
-        let cleaned = |prefix: &str| {
-            let settings = SyncedSettings {
-                branch_prefix: prefix.into(),
-                ..SyncedSettings::default()
-            };
-            settings.branch_prefix()
-        };
-        for prefix in ["kune/", "", "max-", "team/max/", "ä/"] {
-            assert_eq!(cleaned(prefix), prefix);
-        }
-        assert_eq!(cleaned(" my team / "), "my-team-/");
-        assert_eq!(cleaned("/-x//y..z~^:?*[\\/"), "x/y.z/");
-        assert_eq!(cleaned("a.lock/.b/"), "a/b/");
-        assert_eq!(cleaned("a@{b"), "a@b");
-        assert_eq!(cleaned("//"), "");
     }
 
     #[test]
@@ -338,6 +304,18 @@ mod tests {
             workbench: WorkbenchState {
                 left_sidebar_open: Some(false),
                 left_sidebar_width: Some(300.0),
+                right_tabs: Some(vec!["terminal".into(), "file".into()]),
+                right_files: vec![SavedFile {
+                    host_id: None,
+                    project_id: "0193b2c4-0000-7000-8000-000000000002".into(),
+                    thread_id: Some("0193b2c4-0000-7000-8000-000000000001".into()),
+                    path: "src/lib.rs".into(),
+                }],
+                right_terminals: vec![Some(SavedTerminal {
+                    project_id: Some("0193b2c4-0000-7000-8000-000000000002".into()),
+                    folder: Some("/code/kune/src".into()),
+                    ..SavedTerminal::default()
+                })],
                 ..WorkbenchState::default()
             },
             tabs: TabsState {

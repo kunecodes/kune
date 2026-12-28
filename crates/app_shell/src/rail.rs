@@ -1,18 +1,27 @@
+use std::time::Duration;
+
 use account::{Account, AccountState, CancelSignIn, Profile, SignIn, SignOut};
+use client::Client;
 use gpui::{
     Action, AnyElement, App, Entity, FontWeight, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
 use platform::TITLE_BAR_HEIGHT;
+use protocol::{HarnessId, Timestamp, UsageLimit};
+use settings::Settings;
+use settings_ui::OpenSettings;
 use theme::ActiveTheme;
 use ui::{
-    Align, Avatar, Button, ButtonVariant, Color, DropdownMenu, IconName, IconSize, Menu, MenuItem,
-    Side, Spinner, Text, TextSize, Tooltip, TooltipExt, keys_text,
+    Align, Avatar, Button, ButtonVariant, Color, DropdownMenu, HoverCard, HoverCardExt, IconName,
+    IconSize, Menu, MenuItem, Side, Spinner, Text, TextSize, Tooltip, TooltipExt, harness_icon,
+    keys_text,
 };
+use usage::{UsageMeters, usage_ring};
 
-use crate::{Category, ToggleSettings, tooltip};
+use crate::{Category, ToggleSettings, tooltip, update::update_button};
 
 const MENU_WIDTH: f32 = 200.;
+const USAGE_CARD_DELAY: Duration = Duration::from_millis(250);
 
 pub(crate) fn rail(active: Category, cx: &App) -> impl IntoElement {
     div()
@@ -37,7 +46,82 @@ pub(crate) fn rail(active: Category, cx: &App) -> impl IntoElement {
                         .map(|&category| category_button(category, category == active, cx)),
                 ),
         )
-        .child(account_menu(cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(4.))
+                .children(update_button(cx))
+                .children(usage_rings(cx))
+                .child(account_menu(cx)),
+        )
+}
+
+// This device's agents that have limits, each with the one closest to running out.
+fn usage_rings(cx: &App) -> Vec<AnyElement> {
+    let settings = cx.settings();
+    if !settings.show_rail_usage {
+        return Vec::new();
+    }
+    let host = Client::local(cx).host_store().read(cx);
+    (host.harnesses().iter())
+        .filter(|info| settings.harness_enabled(info.id.as_str()))
+        .filter_map(|info| {
+            let limit = info.status.usage.as_ref()?.tightest(Timestamp::now())?;
+            Some(agent_ring(info.id.clone(), &limit, cx))
+        })
+        .collect()
+}
+
+fn agent_ring(id: HarnessId, limit: &UsageLimit, cx: &App) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let card = HoverCard::new({
+        let id = id.clone();
+        move |_, cx| usage_card(&id, cx)
+    });
+    div()
+        .id(SharedString::from(format!("rail-usage-{id}")))
+        .relative()
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .cursor_pointer()
+        .hover(|style| style.bg(colors.hover))
+        .active(|style| style.bg(colors.border))
+        .child(
+            div()
+                .absolute()
+                .top(px(3.))
+                .left(px(3.))
+                .child(usage_ring(limit).size(px(22.))),
+        )
+        .children(harness_icon(id.as_str()).map(|icon| icon.size(px(10.))))
+        .on_click(move |_, window, cx| {
+            settings_ui::show_usage(cx);
+            window.dispatch_action(OpenSettings.boxed_clone(), cx);
+        })
+        .with_hover_card(card.align(Align::End).delay(USAGE_CARD_DELAY))
+        .into_any_element()
+}
+
+fn usage_card(id: &HarnessId, cx: &App) -> AnyElement {
+    let host = Client::local(cx).host_store().read(cx);
+    let Some((name, usage)) =
+        (host.harness(id)).and_then(|info| Some((info.name.clone(), info.status.usage.clone()?)))
+    else {
+        return div().into_any_element();
+    };
+    div()
+        .p(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(12.))
+        .child(Text::new(name).weight(FontWeight::MEDIUM))
+        .child(UsageMeters::new(usage))
+        .into_any_element()
 }
 
 fn category_button(category: Category, selected: bool, cx: &App) -> Button {
@@ -80,7 +164,7 @@ fn avatar_trigger(profile: &Profile, account: &Entity<Account>, cx: &App) -> Any
         .hover(|style| style.bg(colors.hover))
         .active(|style| style.bg(colors.border))
         .child(
-            Avatar::new(display_name(profile))
+            Avatar::new(profile.display_name().to_owned())
                 .image(account.read(cx).avatar())
                 .size(px(20.)),
         )
@@ -140,7 +224,7 @@ fn action_item(label: &'static str, icon: IconName, action: impl Action) -> Menu
 }
 
 fn profile_card(profile: &Profile, avatar: Option<std::sync::Arc<gpui::Image>>) -> AnyElement {
-    let name = display_name(profile);
+    let name = SharedString::from(profile.display_name().to_owned());
     div()
         .flex()
         .items_center()
@@ -187,13 +271,4 @@ fn error_row(error: SharedString) -> AnyElement {
         .pb(px(6.))
         .child(Text::new(error).size(TextSize::XSmall).color(Color::Danger))
         .into_any_element()
-}
-
-fn display_name(profile: &Profile) -> SharedString {
-    profile
-        .user
-        .name
-        .clone()
-        .unwrap_or_else(|| profile.user.email.clone())
-        .into()
 }

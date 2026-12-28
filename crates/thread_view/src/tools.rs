@@ -1,13 +1,15 @@
 use std::ops::{AddAssign, Range};
 
+use client::under;
 use diff::Diff;
+use html_page::Page;
 use protocol::{
     HarnessId, Item, ItemKind, ItemStatus, SubagentState, ThreadStatus, Timestamp, ToolCall,
     ToolKind,
 };
 use serde_json::Value;
 
-use crate::attachments::ImageRef;
+use crate::{attachments::ImageRef, blocks::is_plumbing, mcp, output};
 
 // Characters of a subagent's preview; wider than a row shows.
 const PREVIEW: usize = 300;
@@ -121,6 +123,15 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
                 .map(|path| split_path(&path, None).1)
                 .unwrap_or_else(|| "an image".into()),
         },
+        // Once it's done, the page's card takes the row's place.
+        "render_html" => Wording {
+            live: "Making",
+            done: "Made",
+            target: (str_field(call, "title").map(str::trim))
+                .filter(|title| !title.is_empty())
+                .unwrap_or("a page")
+                .to_owned(),
+        },
         "request_secret" => Wording {
             live: "Asking for",
             done: "Asked for",
@@ -130,6 +141,43 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
                 .unwrap_or("a secret")
                 .to_owned(),
         },
+        "request_approval" => Wording {
+            live: "Asking for approval",
+            done: "Asked for approval",
+            target: (call.input.get("title").and_then(Value::as_str))
+                .map_or_else(String::new, |title| title.trim().to_owned()),
+        },
+        "list_windows" => Wording {
+            live: "Looking at",
+            done: "Looked at",
+            target: "the open windows".into(),
+        },
+        "open_app" => Wording {
+            live: "Opening",
+            done: "Opened",
+            target: match (&call.output, call.input.get("app").and_then(Value::as_str)) {
+                (None, Some(app)) => app.trim().to_owned(),
+                _ => used_app(call),
+            },
+        },
+        "read_window" => Wording {
+            live: "Reading",
+            done: "Read",
+            target: used_app(call),
+        },
+        "screenshot_window" => Wording {
+            live: "Looking at",
+            done: "Looked at",
+            target: used_app(call),
+        },
+        "use_window" => {
+            let (live, done) = use_verbs(call);
+            Wording {
+                live,
+                done,
+                target: used_app(call),
+            }
+        }
         other => Wording {
             live: "Calling",
             done: "Called",
@@ -169,6 +217,29 @@ pub(crate) fn shown_image(item: &Item) -> Option<ShownImage> {
     })
 }
 
+/// Whether it made a page: a finished `render_html` call.
+pub(crate) fn is_page(item: &Item) -> bool {
+    matches!(&item.kind, ItemKind::ToolCall(call)
+        if item.status == ItemStatus::Completed
+            && call.name.strip_prefix(KUNE_TOOLS) == Some("render_html")
+            && str_field(call, "title").is_some()
+            && str_field(call, "html").is_some())
+}
+
+pub(crate) fn shown_page(item: &Item) -> Option<Page> {
+    let ItemKind::ToolCall(call) = &item.kind else {
+        return None;
+    };
+    if !is_page(item) {
+        return None;
+    }
+    Some(Page {
+        key: item.id.to_string().into(),
+        title: str_field(call, "title")?.trim().to_owned().into(),
+        html: str_field(call, "html")?.to_owned().into(),
+    })
+}
+
 pub(crate) fn is_generation(call: &ToolCall) -> bool {
     call.tool == ToolKind::Other && call.name == "imageGeneration"
 }
@@ -192,6 +263,27 @@ pub(crate) fn codex_step(call: &ToolCall) -> Option<Wording> {
         }),
         _ => None,
     }
+}
+
+// Claude Code's `WebSearch`, or Codex's `webSearch` when it isn't opening or searching a page.
+// By name, since older threads have Claude's as `ToolKind::Other`.
+fn web_query(call: &ToolCall) -> Option<&str> {
+    match call.name.as_str() {
+        "WebSearch" => str_field(call, "query"),
+        "webSearch" if call.tool == ToolKind::Search && call.input.get("path").is_none() => {
+            str_field(call, "pattern")
+        }
+        _ => None,
+    }
+    .filter(|query| !query.trim().is_empty())
+}
+
+pub(crate) fn web_search(call: &ToolCall) -> Option<Wording> {
+    web_query(call).map(|query| Wording {
+        live: "Searching the web for",
+        done: "Searched the web for",
+        target: one_line(query),
+    })
 }
 
 /// What `wait_thread` answered; `None` until it has answered readably.
@@ -532,19 +624,84 @@ pub(crate) fn path_of(call: &ToolCall) -> Option<String> {
 /// A command as its row shows it: its first line, without a leading `cd … &&`.
 pub(crate) fn command(call: &ToolCall) -> String {
     let full = str_field(call, "command").unwrap_or(&call.title);
-    let first = full.lines().next().unwrap_or_default().trim();
-    let first = match first
-        .strip_prefix("cd ")
-        .and_then(|rest| rest.split_once("&&"))
-    {
-        Some((_, rest)) if !rest.trim().is_empty() => rest.trim(),
-        _ => first,
-    };
+    let first = without_cd(full.lines().next().unwrap_or_default());
     let more = full.trim().lines().count().saturating_sub(1);
     match more {
         0 => first.to_owned(),
         _ => format!("{first} +{more} lines"),
     }
+}
+
+fn without_cd(line: &str) -> &str {
+    let line = line.trim();
+    match (line.strip_prefix("cd ")).and_then(|rest| rest.split_once("&&")) {
+        Some((_, rest)) if !rest.trim().is_empty() => rest.trim(),
+        _ => line,
+    }
+}
+
+/// The whole command, for its card.
+pub(crate) fn whole_command(call: &ToolCall) -> &str {
+    str_field(call, "command").unwrap_or(&call.title).trim()
+}
+
+/// What a command is for, in the agent's words. Claude Code sends that with most.
+pub(crate) fn purpose(call: &ToolCall) -> Option<String> {
+    (str_field(call, "description").filter(|_| call.tool == ToolKind::Shell))
+        .map(one_line)
+        .filter(|purpose| !purpose.is_empty())
+}
+
+// Programs that say what they do in their next word.
+const WITH_SUBCOMMANDS: [&str; 17] = [
+    "bun",
+    "cargo",
+    "deno",
+    "docker",
+    "dotnet",
+    "gh",
+    "git",
+    "go",
+    "kubectl",
+    "npm",
+    "npx",
+    "pip",
+    "pnpm",
+    "rustup",
+    "terraform",
+    "uv",
+    "yarn",
+];
+
+/// A command in a word or two: "cargo test", "rg".
+pub(crate) fn program(call: &ToolCall) -> Option<String> {
+    let line = (whole_command(call).lines().map(without_cd))
+        .find(|line| !line.is_empty() && !line.starts_with('#'))?;
+    let is_setting = |word: &str| {
+        word.split_once('=').is_some_and(|(name, _)| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    let mut words = line
+        .split_whitespace()
+        .skip_while(|word| *word == "&" || is_setting(word));
+    let first = words.next()?.trim_matches(['"', '\'', '(', ';']);
+    let name = first.rsplit(['/', '\\']).next()?;
+    let mut program = name.strip_suffix(".exe").unwrap_or(name).to_owned();
+    if WITH_SUBCOMMANDS.contains(&program.as_str()) {
+        let is_plain = |word: &&str| {
+            let word_like = |c: char| c.is_ascii_alphanumeric() || "-_:".contains(c);
+            !word.starts_with('-') && word.chars().all(word_like)
+        };
+        let mut plain = words.take_while(is_plain);
+        let subcommand = plain.next();
+        let script = plain.next().filter(|_| subcommand == Some("run"));
+        for word in subcommand.into_iter().chain(script) {
+            program.push(' ');
+            program.push_str(word);
+        }
+    }
+    (!program.is_empty()).then_some(program)
 }
 
 /// What a row names: the command, pattern, URL or tool.
@@ -566,15 +723,72 @@ pub(crate) fn title(call: &ToolCall) -> String {
     }
 }
 
+pub(crate) fn is_mcp(name: &str) -> bool {
+    name.starts_with("mcp__")
+}
+
+// The server and tool of `mcp__server__tool`.
+pub(crate) fn mcp_name(name: &str) -> Option<(&str, &str)> {
+    name.strip_prefix("mcp__")?.split_once("__")
+}
+
 /// `mcp__server__tool` as "server · tool"; other names as they are.
 fn tool_name(name: &str) -> String {
-    match name
-        .strip_prefix("mcp__")
-        .and_then(|rest| rest.split_once("__"))
-    {
+    match mcp_name(name) {
         Some((server, tool)) => format!("{server} · {tool}"),
         None => name.to_owned(),
     }
+}
+
+// Input fields that say what a call was about, the most telling first.
+const TELLING: [&str; 20] = [
+    "query",
+    "url",
+    "uri",
+    "path",
+    "file_path",
+    "filename",
+    "title",
+    "name",
+    "summary",
+    "description",
+    "element",
+    "command",
+    "text",
+    "message",
+    "prompt",
+    "code",
+    "function",
+    "script",
+    "skill",
+    "key",
+];
+
+/// What a call that's shown by its tool's name was about, from its input. An MCP call without
+/// a telling field gives all its plain ones.
+pub(crate) fn detail(call: &ToolCall) -> Option<String> {
+    if call.tool != ToolKind::Other {
+        return None;
+    }
+    let telling = telling(call);
+    if telling.is_some() || !is_mcp(&call.name) {
+        return telling;
+    }
+    let fields: Vec<String> = (call.input.as_object()?.iter())
+        .filter_map(|(field, value)| match value {
+            Value::String(text) if !text.trim().is_empty() => Some(format!("{field}: {text}")),
+            Value::Number(_) | Value::Bool(_) => Some(format!("{field}: {value}")),
+            _ => None,
+        })
+        .collect();
+    (!fields.is_empty()).then(|| one_line(&fields.join(", ")))
+}
+
+pub(crate) fn telling(call: &ToolCall) -> Option<String> {
+    (TELLING.into_iter())
+        .filter_map(|field| str_field(call, field))
+        .map(one_line)
+        .find(|text| !text.is_empty())
 }
 
 // The last thing a subagent said; while it works, what it does now.
@@ -598,9 +812,41 @@ pub(crate) fn subagent_preview(state: &SubagentState, root: Option<&str>) -> Str
     })
 }
 
+/// The words of a call that doesn't read by its kind.
+pub(crate) fn own_wording(call: &ToolCall) -> Option<Wording> {
+    kune_tool(call)
+        .or_else(|| codex_step(call))
+        .or_else(|| web_search(call))
+}
+
+/// What a running item does, in a few words, for the row under its turn.
+pub(crate) fn doing(item: &Item, root: Option<&str>) -> Option<String> {
+    match &item.kind {
+        ItemKind::Reasoning { .. } => Some("Thinking".to_owned()),
+        ItemKind::ToolCall(call) if !is_plumbing(call) => Some(match program(call) {
+            Some(program) if call.tool == ToolKind::Shell && purpose(call).is_none() => {
+                format!("Running {program}")
+            }
+            _ => step(call, item.status, root),
+        }),
+        _ => None,
+    }
+}
+
 // A call as its row words it, like "Reading main.rs".
 fn step(call: &ToolCall, status: ItemStatus, root: Option<&str>) -> String {
-    let (live, done, target) = match kune_tool(call).or_else(|| codex_step(call)) {
+    if let Some(purpose) = purpose(call) {
+        return plain(&purpose);
+    }
+    if let Some(mcp) = mcp::mcp_call(call).filter(|_| own_wording(call).is_none()) {
+        let verb = match status {
+            ItemStatus::InProgress => mcp.live,
+            _ => mcp.done,
+        };
+        let detail = mcp.detail.unwrap_or_default();
+        return plain(&format!("{verb} {} {detail}", mcp.target));
+    }
+    let (live, done, target) = match own_wording(call) {
         Some(wording) => (wording.live, wording.done, wording.target),
         None => {
             let (live, done) = verbs(call.tool);
@@ -608,7 +854,10 @@ fn step(call: &ToolCall, status: ItemStatus, root: Option<&str>) -> String {
                 (ToolKind::Read | ToolKind::Edit | ToolKind::Write, Some(path)) => {
                     split_path(&path, root).1
                 }
-                _ => title(call),
+                _ => match detail(call) {
+                    Some(detail) => format!("{} {detail}", title(call)),
+                    None => title(call),
+                },
             };
             (live, done, target)
         }
@@ -623,12 +872,19 @@ fn step(call: &ToolCall, status: ItemStatus, root: Option<&str>) -> String {
 // On one line, without the markdown that would show as its marks; only as much as a row fits.
 fn plain(text: &str) -> String {
     let start: String = text.chars().take(PREVIEW).collect();
-    let start = start.replace("**", "").replace('`', "");
+    one_line(&start.replace("**", "").replace('`', ""))
+}
+
+pub(crate) fn one_line(text: &str) -> String {
+    let start: String = text.chars().take(PREVIEW).collect();
     (start.split_whitespace().collect::<Vec<_>>()).join(" ")
 }
 
 /// What a row's copy button copies, with its tooltip.
 pub(crate) fn copy_text(call: &ToolCall) -> Option<(&'static str, String)> {
+    if let Some(query) = web_query(call) {
+        return Some(("Copy query", query.to_owned()));
+    }
     match call.tool {
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
             path_of(call).map(|path| ("Copy path", path))
@@ -642,6 +898,9 @@ pub(crate) fn copy_text(call: &ToolCall) -> Option<(&'static str, String)> {
 
 /// What a call asked for, when its row cut it short.
 pub(crate) fn invocation(call: &ToolCall) -> Option<String> {
+    if let Some(query) = web_query(call) {
+        return Some(query.to_owned());
+    }
     let text = match call.tool {
         ToolKind::Search => {
             let pattern = str_field(call, "pattern")?;
@@ -735,6 +994,11 @@ fn questions(call: &ToolCall) -> Option<String> {
 }
 
 /// "L120–236" for a read of part of a file.
+pub(crate) fn read_start(call: &ToolCall) -> Option<u32> {
+    let offset = call.input.get("offset").and_then(Value::as_u64)?;
+    offset.try_into().ok()
+}
+
 pub(crate) fn read_range(call: &ToolCall) -> Option<String> {
     let offset = call.input.get("offset").and_then(Value::as_u64)?;
     Some(match call.input.get("limit").and_then(Value::as_u64) {
@@ -772,11 +1036,16 @@ pub(crate) fn change(call: &ToolCall) -> Change {
 /// Whether a call's row opens onto its `diff`; a failed one says why instead.
 pub(crate) fn has_diff(item: &Item, call: &ToolCall) -> bool {
     item.status != ItemStatus::Failed
-        && (edits(call).into_iter()).any(|(old, new)| diff::differs(old, new))
+        && (output::has_read_lines(call)
+            || (edits(call).into_iter()).any(|(old, new)| diff::differs(old, new)))
 }
 
+/// What an edit or write changed, or the lines a read gave the agent.
 pub(crate) fn diff(call: &ToolCall) -> Diff {
     let path = path_of(call).unwrap_or_default();
+    if let Some((first, lines)) = output::read_lines(call) {
+        return Diff::excerpt(&path, &lines, first);
+    }
     match call.tool {
         ToolKind::Write => Diff::created(&path, str_field(call, "content").unwrap_or_default()),
         _ => Diff::snippets(&path, edits(call)),
@@ -784,7 +1053,14 @@ pub(crate) fn diff(call: &ToolCall) -> Diff {
 }
 
 /// "3 files", "no matches": what a search found, from its output.
-pub(crate) fn search_hits(output: &str) -> Option<String> {
+pub(crate) fn search_hits(call: &ToolCall) -> Option<String> {
+    let output = call.output.as_deref()?;
+    if web_query(call).is_some() {
+        return web_answer(call).map(|found| plural(found.pages.len(), "result", "results"));
+    }
+    if call.tool != ToolKind::Search {
+        return None;
+    }
     let first = output.lines().next()?.trim();
     if first.starts_with("No ") {
         return Some("no matches".to_owned());
@@ -797,8 +1073,157 @@ pub(crate) fn search_hits(output: &str) -> Option<String> {
     Some(plural(count, "result", "results"))
 }
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct WebPage {
+    pub title: String,
+    pub url: String,
+    pub site: String,
+    // The site's own page. Its icon is loaded from here, so a site isn't told what was found.
+    pub home: String,
+}
+
+/// What a web search found; `None` until it has answered readably.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub(crate) struct WebAnswer {
+    pub pages: Vec<WebPage>,
+    // Markdown.
+    pub summary: Option<String>,
+}
+
+// Claude Code answers with the query, the pages as JSON on a line starting "Links: ", a summary,
+// and a reminder to the agent to name its sources.
+pub(crate) fn web_answer(call: &ToolCall) -> Option<WebAnswer> {
+    web_query(call)?;
+    let output = call.output.as_deref()?;
+    let output = output
+        .rsplit_once("\nREMINDER: ")
+        .map_or(output, |(answer, _)| answer);
+    let mut lists = 0;
+    let mut pages = Vec::new();
+    let mut summary = Vec::new();
+    for line in output.lines() {
+        let list = (line.strip_prefix("Links: "))
+            .and_then(|list| serde_json::from_str::<Vec<Value>>(list.trim()).ok());
+        match list {
+            Some(list) => {
+                lists += 1;
+                pages.extend(list.iter().filter_map(web_page));
+            }
+            None if lists > 0 => summary.push(line),
+            None => {}
+        }
+    }
+    let summary = summary.join("\n").trim().to_owned();
+    (lists > 0).then_some(WebAnswer {
+        pages,
+        summary: (!summary.is_empty()).then_some(summary),
+    })
+}
+
+fn web_page(page: &Value) -> Option<WebPage> {
+    let url = page["url"].as_str()?;
+    let rest = (url.strip_prefix("https://")).or_else(|| url.strip_prefix("http://"))?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    let site = host.strip_prefix("www.").unwrap_or(host);
+    let title = page["title"].as_str().map(one_line).unwrap_or_default();
+    Some(WebPage {
+        title: if title.is_empty() {
+            site.to_owned()
+        } else {
+            title
+        },
+        url: url.to_owned(),
+        site: site.to_owned(),
+        home: format!("https://{host}/"),
+    })
+}
+
+pub(crate) fn uses_apps(call: &ToolCall) -> bool {
+    matches!(
+        call.name.strip_prefix(KUNE_TOOLS),
+        Some("list_windows" | "open_app" | "read_window" | "screenshot_window" | "use_window")
+    )
+}
+
+/// A `use_window` call's steps, and how many of them were done: all, unless its answer says
+/// "Did 1 of 4" (`mcp`'s `computer.rs`).
+fn use_steps(call: &ToolCall) -> Option<(&[Value], usize)> {
+    if call.name.strip_prefix(KUNE_TOOLS) != Some("use_window") {
+        return None;
+    }
+    let steps = call.input["actions"].as_array()?;
+    let done = (call.output.as_deref())
+        .and_then(|output| {
+            let told = output
+                .lines()
+                .take(2)
+                .find_map(|l| l.strip_prefix("Did "))?;
+            told.split_once(" of ")?.0.parse().ok()
+        })
+        .unwrap_or(steps.len());
+    Some((steps, done.min(steps.len())))
+}
+
+/// By what the steps were for: the clicks before typing are only the way there.
+fn use_verbs(call: &ToolCall) -> (&'static str, &'static str) {
+    let (steps, done) = use_steps(call).unwrap_or_default();
+    let steps = &steps[..done];
+    let any = |kinds: &[&str]| {
+        (steps.iter()).any(|step| {
+            step["do"]
+                .as_str()
+                .is_some_and(|kind| kinds.contains(&kind))
+        })
+    };
+    let drags = any(&["drag"]);
+    let types = any(&["type", "set_text"]);
+    if drags && types {
+        ("Using", "Used")
+    } else if drags && steps.iter().any(|step| step["points"].is_array()) {
+        ("Drawing in", "Drew in")
+    } else if drags {
+        ("Dragging in", "Dragged in")
+    } else if types {
+        ("Typing in", "Typed in")
+    } else if any(&["press"]) {
+        ("Pressing keys in", "Pressed keys in")
+    } else if any(&["click", "double_click", "right_click"]) {
+        ("Clicking in", "Clicked in")
+    } else if any(&["scroll"]) {
+        ("Scrolling in", "Scrolled in")
+    } else {
+        ("Using", "Used")
+    }
+}
+
+pub(crate) fn steps_note(call: &ToolCall) -> Option<String> {
+    let (steps, done) = use_steps(call)?;
+    match steps.len() {
+        count if done < count => Some(format!("{done} of {count} done")),
+        count if count > 1 => Some(plural(count, "step", "steps")),
+        _ => None,
+    }
+}
+
+// Answers about an app start with a line naming it (`mcp`'s `computer.rs`).
+fn used_app(call: &ToolCall) -> String {
+    let name = (call.output.as_deref())
+        .and_then(|output| output.lines().next()?.strip_prefix("App: "))
+        .unwrap_or("an app");
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(first) if name != "an app" => first.to_uppercase().chain(chars).collect(),
+        _ => name.to_owned(),
+    }
+}
+
 pub(crate) fn asks_for_secret(call: &ToolCall) -> bool {
     call.name.strip_prefix(KUNE_TOOLS) == Some("request_secret")
+}
+
+pub(crate) fn asks_for_approval(call: &ToolCall) -> bool {
+    call.name.strip_prefix(KUNE_TOOLS) == Some("request_approval")
 }
 
 const DENIALS: [&str; 4] = [
@@ -856,6 +1281,14 @@ pub(crate) fn duration(ms: i64) -> String {
     }
 }
 
+// Without the seconds once it's been a minute, for one that stands beside something running.
+pub(crate) fn rough_duration(ms: i64) -> String {
+    match ms / 60_000 {
+        minutes @ 1..60 => format!("{minutes}m"),
+        _ => duration(ms),
+    }
+}
+
 /// How long a turn ran: from its first item (the user's message) to the last one finishing.
 /// `work` is any range inside the turn.
 pub(crate) fn turn_duration(items: &[Item], work: Range<usize>) -> Option<i64> {
@@ -877,15 +1310,7 @@ pub(crate) fn turn_duration(items: &[Item], work: Range<usize>) -> Option<i64> {
 /// trailing slash) and name.
 pub(crate) fn split_path(path: &str, root: Option<&str>) -> (String, String) {
     let path = path.replace('\\', "/");
-    let relative = root
-        .map(|root| root.replace('\\', "/"))
-        .and_then(|root| {
-            let root = root.trim_end_matches('/');
-            path.strip_prefix(root)?
-                .strip_prefix('/')
-                .map(str::to_owned)
-        })
-        .unwrap_or(path);
+    let relative = root.and_then(|root| under(&path, root)).unwrap_or(path);
     match relative.rsplit_once('/') {
         Some((dir, name)) => (format!("{dir}/"), name.to_owned()),
         None => (String::new(), relative),
@@ -946,67 +1371,38 @@ mod tests {
     }
 
     #[test]
-    fn a_subagents_preview_is_what_it_does_then_what_it_said() {
-        use protocol::{ItemId, SessionId, Subagent, TurnId};
-
-        let session = SessionId::generate();
-        let subagent = Subagent::new(ItemId::generate(), session, TurnId::generate());
-        let mut state = SubagentState {
-            subagent,
-            items: Vec::new(),
+    fn the_status_says_what_a_running_item_does() {
+        let session = protocol::SessionId::generate();
+        let says = |kind| {
+            let item = Item::new(session, None, ItemStatus::InProgress, kind);
+            doing(&item, Some("/repo"))
         };
-        let preview = |state: &SubagentState| subagent_preview(state, Some("/repo"));
-        assert_eq!(preview(&state), "Starting");
-        let add = |state: &mut SubagentState, status, kind| {
-            let item = Item::new(session, Some(subagent.turn_id), status, kind);
-            state.items.push(item);
-        };
-        let text = "**Found** it:\n\n- `main.rs`".into();
-        let said = ItemKind::AssistantMessage { text };
-        add(&mut state, ItemStatus::Completed, said);
-        let read = call(
-            ToolKind::Read,
-            "Read",
-            json!({ "file_path": "/repo/src/main.rs" }),
+        let shell = |input| ItemKind::ToolCall(call(ToolKind::Shell, "Bash", input));
+        assert_eq!(
+            says(ItemKind::Reasoning { text: "Hm".into() }).as_deref(),
+            Some("Thinking")
         );
-        add(&mut state, ItemStatus::InProgress, ItemKind::ToolCall(read));
-        assert_eq!(preview(&state), "Reading main.rs");
-        state.items[1].status = ItemStatus::Completed;
-        assert_eq!(preview(&state), "Read main.rs");
-        state.subagent = subagent.finished(ItemStatus::Completed);
-        assert_eq!(preview(&state), "Found it: - main.rs");
-        state.items.clear();
-        assert_eq!(preview(&state), "Done");
-    }
-
-    #[test]
-    fn questions_show_what_was_picked() {
-        let options = |labels: &[&str]| {
-            let options: Vec<Value> = (labels.iter())
-                .map(|label| json!({ "label": label }))
-                .collect();
-            options
-        };
-        let ask = call(
-            ToolKind::Question,
-            "AskUserQuestion",
-            json!({
-                "questions": [
-                    { "question": "One?", "options": options(&["A", "B, C"]) },
-                    { "question": "Many?", "options": options(&["X", "Y", "Z"]) },
-                    { "question": "Skipped?", "options": options(&["P"]) },
-                ],
-                "answers": { "One?": "B, C", "Many?": "X, Z, my own" },
-            }),
+        assert_eq!(
+            says(shell(json!({ "command": "cargo test -p links --all" }))).as_deref(),
+            Some("Running cargo test")
         );
-        let asked = asked(&ask);
-        let picked = |ix: usize| -> Vec<bool> { asked[ix].options.iter().map(|o| o.1).collect() };
-        assert_eq!(picked(0), [false, true]);
-        assert_eq!(asked[0].own, None);
-        assert_eq!(picked(1), [true, false, true]);
-        assert_eq!(asked[1].own.as_deref(), Some("my own"));
-        assert_eq!(picked(2), [false]);
-        assert_eq!(asked[2].own, None);
+        assert_eq!(
+            says(shell(
+                json!({ "command": "cargo test", "description": "Run the tests" })
+            ))
+            .as_deref(),
+            Some("Run the tests")
+        );
+        assert_eq!(
+            says(ItemKind::ToolCall(call(
+                ToolKind::Read,
+                "Read",
+                json!({ "file_path": "/repo/src/main.rs" }),
+            )))
+            .as_deref(),
+            Some("Reading main.rs")
+        );
+        assert_eq!(says(ItemKind::AssistantMessage { text: "Hi".into() }), None);
     }
 
     #[test]
@@ -1037,52 +1433,111 @@ mod tests {
     }
 
     #[test]
-    fn commands_drop_cd_and_count_extra_lines() {
-        let cd = call(
-            ToolKind::Shell,
-            "Bash",
-            json!({ "command": "cd /repo && cargo test" }),
-        );
-        assert_eq!(command(&cd), "cargo test");
-        let multi = call(
-            ToolKind::Shell,
-            "Bash",
-            json!({ "command": "set -e\nmake\nmake test" }),
-        );
-        assert_eq!(command(&multi), "set -e +2 lines");
+    fn web_searches_read_by_their_query() {
+        let output = "Web search results for query: \"gpui\"\n\n\
+            Links: [{\"title\":\"A\",\"url\":\"https://a\"},{\"title\":\"B\",\"url\":\"https://b\"}]\n\n\
+            Both are about **it**.\nIn two lines.\n\n\n\
+            REMINDER: You MUST include the sources above in your response.";
+        for kind in [ToolKind::Search, ToolKind::Other] {
+            let mut search = call(kind, "WebSearch", json!({ "query": "gpui list" }));
+            assert_eq!(search_hits(&search), None);
+            search.output = Some(output.into());
+            assert_eq!(search_hits(&search).as_deref(), Some("2 results"));
+            let found = web_answer(&search).unwrap();
+            assert_eq!(
+                found.summary.as_deref(),
+                Some("Both are about **it**.\nIn two lines.")
+            );
+            assert_eq!(found.pages[1].title, "B");
+            assert_eq!(invocation(&search).as_deref(), Some("gpui list"));
+            assert_eq!(
+                step(&search, ItemStatus::Completed, None),
+                "Searched the web for gpui list"
+            );
+        }
+        let codex = json!({ "pattern": "gpui list" });
+        assert!(web_search(&call(ToolKind::Search, "webSearch", codex)).is_some());
+        let in_page = json!({ "pattern": "list", "path": "https://a" });
+        assert!(web_search(&call(ToolKind::Search, "webSearch", in_page)).is_none());
+        let grep = json!({ "pattern": "list" });
+        assert!(web_search(&call(ToolKind::Search, "Grep", grep)).is_none());
     }
 
     #[test]
-    fn notes_from_output() {
-        assert_eq!(failure(Some("Exit code 101\nerror: …")), "exit 101");
-        assert_eq!(failure(Some("boom")), "failed");
-        assert!(is_denied(Some("The user denied this.")));
-        assert!(is_denied(Some("The user declined.")));
+    fn found_pages_name_their_site_and_only_lead_to_the_web() {
+        let site = |url: &str| web_page(&json!({ "title": " ", "url": url })).map(|p| p.site);
         assert_eq!(
-            search_hits("Found 3 files\na\nb\nc").as_deref(),
-            Some("3 files")
+            site("https://www.kune.codes/docs?a=b").as_deref(),
+            Some("kune.codes")
         );
-        assert_eq!(search_hits("No files found").as_deref(), Some("no matches"));
-        assert_eq!(search_hits("a.rs\nb.rs\n").as_deref(), Some("2 results"));
-        assert_eq!(tone("test a ... ok"), Some(Tone::Pass));
-        assert_eq!(tone("error[E0425]: cannot find value"), Some(Tone::Fail));
-        assert_eq!(tone("   Compiling ui"), None);
+        assert_eq!(
+            site("https://kune.codes@evil.test/").as_deref(),
+            Some("evil.test")
+        );
+        assert_eq!(site("file:///C:/Windows/System32/calc.exe"), None);
+        let mut search = call(ToolKind::Search, "WebSearch", json!({ "query": "gpui" }));
+        search.output = Some("Something else".into());
+        assert_eq!(web_answer(&search), None);
     }
 
     #[test]
-    fn paths_split_under_the_root() {
+    fn calls_shown_by_name_say_what_they_were_about() {
+        let about = |name: &str, input| detail(&call(ToolKind::Other, name, input));
         assert_eq!(
-            split_path(r"C:\dev\kune\crates\ui\src\lib.rs", Some(r"C:\dev\kune")),
-            ("crates/ui/src/".to_owned(), "lib.rs".to_owned())
+            about(
+                "mcp__playwright__browser_navigate",
+                json!({ "url": "https://kune.codes" })
+            )
+            .as_deref(),
+            Some("https://kune.codes")
         );
         assert_eq!(
-            split_path("/etc/hosts", Some("/home/me/kune")),
-            ("/etc/".to_owned(), "hosts".to_owned())
+            about(
+                "mcp__playwright__browser_evaluate",
+                json!({ "function": "() => {\n  return 1\n}" })
+            )
+            .as_deref(),
+            Some("() => { return 1 }")
         );
         assert_eq!(
-            split_path("README.md", None),
-            (String::new(), "README.md".to_owned())
+            about(
+                "mcp__github__issue_read",
+                json!({ "issue_number": 5, "labels": [], "repo": "kune" })
+            )
+            .as_deref(),
+            Some("issue_number: 5, repo: kune")
         );
+        assert_eq!(about("mcp__github__get_me", json!({})), None);
+        assert_eq!(about("mcp__github__get_me", Value::Null), None);
+        assert_eq!(about("TaskStop", json!({ "task_id": "b1" })), None);
+    }
+
+    #[test]
+    fn commands_in_a_word_or_two() {
+        let shell = |command: &str| call(ToolKind::Shell, "Bash", json!({ "command": command }));
+        for (command, expected) in [
+            ("cd /w && cargo test -p a", "cargo test"),
+            (
+                "# Look\nRUST_LOG=debug ./target/debug/kune.exe --help",
+                "kune",
+            ),
+            ("bun run build", "bun run build"),
+            ("git -C /w status", "git"),
+            ("rg pattern src", "rg"),
+            ("cargo --version", "cargo"),
+        ] {
+            assert_eq!(
+                program(&shell(command)).as_deref(),
+                Some(expected),
+                "{command}"
+            );
+        }
+        assert_eq!(program(&shell("")), None);
+        let mut test = shell("cargo test");
+        assert_eq!(purpose(&test), None);
+        test.input["description"] = json!("Run the\ntests");
+        assert_eq!(purpose(&test).as_deref(), Some("Run the tests"));
+        assert_eq!(step(&test, ItemStatus::InProgress, None), "Run the tests");
     }
 
     #[test]
@@ -1144,6 +1599,53 @@ mod tests {
             (secret.live, secret.target.as_str()),
             ("Asking for", "Stripe API key")
         );
+        let input = json!({ "title": "Drop the table?", "reason": "r", "action": "Drop table" });
+        let approval = call(ToolKind::Other, "mcp__kune__request_approval", input);
+        assert!(asks_for_approval(&approval) && !asks_for_secret(&approval));
+        let approval = kune_tool(&approval).unwrap();
+        assert_eq!(
+            (approval.done, approval.target.as_str()),
+            ("Asked for approval", "Drop the table?")
+        );
+        let mut used = call(ToolKind::Other, "mcp__kune__use_window", json!({}));
+        assert_eq!(kune_tool(&used).unwrap().target, "an app");
+        used.output = Some("App: notepad\nDone.".into());
+        let used = kune_tool(&used).unwrap();
+        assert_eq!((used.done, used.target.as_str()), ("Used", "Notepad"));
+        let used = |steps: Value, output: Option<&str>| {
+            let input = json!({ "actions": steps });
+            let mut used = call(ToolKind::Other, "mcp__kune__use_window", input);
+            used.output = output.map(str::to_owned);
+            (kune_tool(&used).unwrap().done, steps_note(&used))
+        };
+        let click = json!({ "do": "click", "element": "e1" });
+        let write = json!({ "do": "set_text", "element": "e2", "text": "Hi" });
+        let draw = json!({ "do": "drag", "window": 1, "points": [[1, 1], [2, 2]] });
+        assert_eq!(used(json!([click]), None), ("Clicked in", None));
+        assert_eq!(used(json!([draw]), None), ("Drew in", None));
+        let both = json!([click, write]);
+        assert_eq!(
+            used(both.clone(), Some("App: Notepad\nDone.")),
+            ("Typed in", Some("2 steps".into()))
+        );
+        let stopped = "App: Notepad\nDid 1 of 2. Action 2 failed: there's no e2.";
+        assert_eq!(
+            used(both, Some(stopped)),
+            ("Clicked in", Some("1 of 2 done".into()))
+        );
+        let nothing = "Did 0 of 1. Action 1 failed: it shows another page.";
+        assert_eq!(
+            used(json!([click]), Some(nothing)),
+            ("Used", Some("0 of 1 done".into()))
+        );
+        let mut opened = call(
+            ToolKind::Other,
+            "mcp__kune__open_app",
+            json!({ "app": "helium" }),
+        );
+        assert_eq!(kune_tool(&opened).unwrap().target, "helium");
+        opened.output = Some("App: Helium\nIt was open already:".into());
+        assert_eq!(kune_tool(&opened).unwrap().target, "Helium");
         let later = kune_tool(&call(ToolKind::Other, "mcp__kune__later", json!({}))).unwrap();
         assert_eq!((later.done, later.target.as_str()), ("Called", "later"));
         assert_eq!(
@@ -1162,322 +1664,5 @@ mod tests {
             thought_preview("First this. Then that.", false).as_deref(),
             Some("First this.")
         );
-    }
-
-    #[test]
-    fn list_threads_reads_as_rows() {
-        let mut list = call(ToolKind::Other, "mcp__kune__list_threads", json!({}));
-        assert!(listed_threads(&list).is_none(), "no answer yet");
-        let answer = json!({ "threads": [
-            {
-                "title": "Fix the relay",
-                "harness": "Codex",
-                "model": "gpt-6-luna",
-                "status": "waiting",
-                "worktree": { "path": "/src/relay", "branch": "relay" },
-                "updatedAt": "2027-01-15T08:00:00Z",
-                "project": "kune",
-            },
-            { "title": "", "harness": "Other", "status": "idle", "worktree": null },
-        ]});
-        list.output = Some(answer.to_string());
-        let threads = listed_threads(&list).unwrap();
-        assert_eq!(
-            threads[0],
-            ListedThread {
-                title: "Fix the relay".into(),
-                status: ThreadStatus::AwaitingApproval,
-                harness: Some(HarnessId::CODEX),
-                model: Some("gpt-6-luna".into()),
-                branch: Some("relay".into()),
-                project: Some("kune".into()),
-                updated_at: Some(Timestamp(1_800_000_000_000)),
-            }
-        );
-        assert_eq!(threads[1].title, "Untitled");
-        assert_eq!(
-            (threads[1].harness.clone(), threads[1].branch.clone()),
-            (None, None)
-        );
-
-        list.output = Some(json!({ "threads": [] }).to_string());
-        assert_eq!(listed_threads(&list), Some(Vec::new()));
-        list.output = Some("not json".into());
-        assert!(listed_threads(&list).is_none());
-    }
-
-    #[test]
-    fn read_thread_reads_as_a_transcript() {
-        let mut read = call(
-            ToolKind::Other,
-            "mcp__kune__read_thread",
-            json!({ "id": "x" }),
-        );
-        assert!(super::read_thread(&read).is_none(), "no answer yet");
-        let answer = json!({
-            "thread": { "title": "Fix the relay", "harness": "Claude Code" },
-            "earlier": 4,
-            "entries": [
-                { "type": "user", "text": "look at @src/relay.rs" },
-                { "type": "assistant", "text": "On it." },
-                { "type": "edit", "file": "src/relay.rs" },
-                { "type": "tool", "kind": "shell", "name": "Bash", "title": "cargo test", "status": "in_progress" },
-                { "type": "tool", "kind": "later", "name": "mcp__github__get_me", "title": "mcp__github__get_me" },
-                { "type": "error", "message": "Overloaded" },
-                { "type": "later" },
-            ],
-        });
-        read.output = Some(answer.to_string());
-        let read = super::read_thread(&read).unwrap();
-        assert_eq!(read.harness, Some(HarnessId::CLAUDE_CODE));
-        assert_eq!(read.earlier, 4);
-        let kinds: Vec<ReadKind> = read.entries.iter().map(|e| e.kind.clone()).collect();
-        assert_eq!(
-            kinds,
-            [
-                ReadKind::User("look at @src/relay.rs".into()),
-                ReadKind::Assistant("On it.".into()),
-                ReadKind::Edit("src/relay.rs".into()),
-                ReadKind::Tool {
-                    kind: ToolKind::Shell,
-                    name: "Bash".into(),
-                    title: "cargo test".into(),
-                },
-                ReadKind::Tool {
-                    kind: ToolKind::Other,
-                    name: "github · get_me".into(),
-                    title: String::new(),
-                },
-                ReadKind::Error("Overloaded".into()),
-            ]
-        );
-        assert_eq!(read.entries[3].status.as_deref(), Some("in progress"));
-        assert_eq!(read.entries[0].status, None);
-    }
-
-    #[test]
-    fn wait_thread_reads_as_its_answer() {
-        let mut wait = call(
-            ToolKind::Other,
-            "mcp__kune__wait_thread",
-            json!({ "id": "x" }),
-        );
-        assert!(waited(&wait).is_none(), "no answer yet");
-        let answer = json!({
-            "thread": { "title": "Review", "harness": "Codex", "status": "errored" },
-            "answer": "Looks good.",
-            "error": "Overloaded",
-        });
-        wait.output = Some(answer.to_string());
-        assert_eq!(
-            waited(&wait),
-            Some(Waited {
-                harness: Some(HarnessId::CODEX),
-                status: ThreadStatus::Errored,
-                answer: Some("Looks good.".into()),
-                error: Some("Overloaded".into()),
-            })
-        );
-        let running = json!({ "thread": { "status": "running" }, "next": "Still working" });
-        wait.output = Some(running.to_string());
-        let running = waited(&wait).unwrap();
-        assert_eq!(
-            (running.status, running.answer),
-            (ThreadStatus::Running, None)
-        );
-    }
-
-    #[test]
-    fn list_agents_reads_as_agents_and_models() {
-        let mut list = call(ToolKind::Other, "mcp__kune__list_agents", json!({}));
-        assert!(listed_agents(&list).is_none(), "no answer yet");
-        let answer = json!({ "agents": [
-            {
-                "id": "claude_code", "name": "Claude Code", "installed": true,
-                "defaultModel": "opus",
-                "models": [
-                    { "id": "opus", "name": "Opus", "efforts": ["low", "high", "max"] },
-                    { "id": "haiku", "name": "Haiku", "efforts": [] },
-                ],
-            },
-            { "id": "codex", "name": "Codex", "installed": false, "defaultModel": null, "models": [] },
-        ]});
-        list.output = Some(answer.to_string());
-        let model = |name: &str, default, efforts: Option<&str>| ListedModel {
-            name: name.into(),
-            default,
-            efforts: efforts.map(str::to_owned),
-        };
-        assert_eq!(
-            listed_agents(&list).unwrap(),
-            [
-                ListedAgent {
-                    harness: Some(HarnessId::CLAUDE_CODE),
-                    name: "Claude Code".into(),
-                    installed: true,
-                    models: vec![
-                        model("Opus", true, Some("low – max")),
-                        model("Haiku", false, None),
-                    ],
-                },
-                ListedAgent {
-                    harness: Some(HarnessId::CODEX),
-                    name: "Codex".into(),
-                    installed: false,
-                    models: Vec::new(),
-                },
-            ]
-        );
-        list.output = Some("not json".into());
-        assert!(listed_agents(&list).is_none());
-    }
-
-    #[test]
-    fn stop_thread_reads_as_its_outcome() {
-        let mut stop = call(
-            ToolKind::Other,
-            "mcp__kune__stop_thread",
-            json!({ "id": "x" }),
-        );
-        assert!(stopped(&stop).is_none(), "no answer yet");
-        for (result, outcome) in [
-            ("stopped", StopOutcome::Stopped),
-            ("stopping", StopOutcome::Stopping),
-            ("not_working", StopOutcome::NotWorking),
-        ] {
-            let thread = json!({ "harness": "Codex", "model": "gpt-6-luna" });
-            stop.output = Some(json!({ "thread": thread, "result": result }).to_string());
-            assert_eq!(
-                stopped(&stop),
-                Some(Stopped {
-                    harness: Some(HarnessId::CODEX),
-                    agent: Some("Codex · gpt-6-luna".into()),
-                    outcome,
-                })
-            );
-        }
-    }
-
-    #[test]
-    fn sent_messages_read_as_text() {
-        let input = json!({ "harness": "codex", "title": "Review", "prompt": "Review it.\n" });
-        let mut start = call(ToolKind::Other, "mcp__kune__start_thread", input);
-        let started = |agent: &str| Sent {
-            harness: Some(HarnessId::CODEX),
-            agent: Some(agent.into()),
-            text: "Review it.".into(),
-        };
-        assert_eq!(sent(&start), Some(started("Codex")), "no answer yet");
-        let answer = json!({ "thread": { "harness": "Codex", "model": "gpt-6-luna" } });
-        start.output = Some(answer.to_string());
-        assert_eq!(sent(&start), Some(started("Codex · gpt-6-luna")));
-        start.output = Some("The user declined.".into());
-        assert_eq!(sent(&start), Some(started("Codex")));
-
-        let input = json!({ "thread_id": "x", "text": "Ping" });
-        let mut message = call(ToolKind::Other, "mcp__kune__send_message", input);
-        let unanswered = sent(&message).unwrap();
-        assert_eq!((unanswered.agent, unanswered.text), (None, "Ping".into()));
-        message.output = Some(answer.to_string());
-        assert_eq!(sent(&message).unwrap().harness, Some(HarnessId::CODEX));
-
-        let wait = call(ToolKind::Other, "mcp__kune__wait_thread", json!({}));
-        assert!(sent(&wait).is_none());
-    }
-
-    #[test]
-    fn show_image_reads_as_its_image() {
-        let input = json!({ "path": r"shots\home.png" });
-        let call = call(ToolKind::Other, "mcp__kune__show_image", input);
-        assert_eq!(kune_tool(&call).unwrap().target, "home.png");
-        let item = |status, output: Option<Value>| {
-            let call = ToolCall {
-                output: output.map(|output| output.to_string()),
-                ..call.clone()
-            };
-            let session = protocol::SessionId::generate();
-            Item::new(session, None, status, ItemKind::ToolCall(call))
-        };
-        let answer = |width| {
-            json!({
-                "image": { "name": "home.png", "path": "/kept/home.png", "width": width, "height": 480 },
-                "caption": "Home",
-            })
-        };
-        assert_eq!(shown_image(&item(ItemStatus::InProgress, None)), None);
-        assert_eq!(
-            shown_image(&item(ItemStatus::Failed, Some(answer(640)))),
-            None
-        );
-        assert_eq!(
-            shown_image(&item(ItemStatus::Completed, Some(answer(0)))),
-            None
-        );
-        assert_eq!(
-            shown_image(&item(ItemStatus::Completed, Some(answer(640)))),
-            Some(ShownImage {
-                image: ImageRef::Stored("/kept/home.png".into()),
-                name: "home.png".into(),
-                caption: Some("Home".into()),
-                width: 640.,
-                height: 480.,
-            })
-        );
-
-        let mut generated = item(ItemStatus::Completed, Some(answer(640)));
-        let ItemKind::ToolCall(call) = &mut generated.kind else {
-            unreachable!();
-        };
-        call.name = "imageGeneration".into();
-        assert_eq!(shown_image(&generated).unwrap().name, "home.png");
-        let ItemKind::ToolCall(call) = &mut generated.kind else {
-            unreachable!();
-        };
-        call.output = Some("/codex/fox.png".into());
-        assert_eq!(shown_image(&generated), None, "the host has no copy");
-    }
-
-    #[test]
-    fn whoami_reads_as_facts() {
-        let mut whoami = call(ToolKind::Other, "mcp__kune__whoami", json!({}));
-        assert!(whoami_facts(&whoami).is_none(), "no answer yet");
-        let answer = json!({
-            "thread": { "id": "t1", "title": "Fix it", "harness": "Claude Code", "model": "haiku" },
-            "sessionId": "s1",
-            "project": { "id": "p1", "name": "kune", "root": "/src/kune" },
-            "worktree": null,
-            "cwd": "/src/kune",
-            "device": { "id": "d1", "name": "Studio" },
-        });
-        whoami.output = Some(answer.to_string());
-        let found = whoami_facts(&whoami).unwrap();
-        let facts: Vec<(&str, &str)> = (found.iter())
-            .map(|fact| (fact.label, fact.value.as_str()))
-            .collect();
-        assert_eq!(
-            facts,
-            [
-                ("Thread", "Fix it"),
-                ("Agent", "Claude Code · haiku"),
-                ("Project", "kune"),
-                ("Folder", "/src/kune"),
-                ("Device", "Studio"),
-                ("Thread ID", "t1"),
-                ("Session", "s1"),
-            ]
-        );
-        whoami.output = Some("not json".into());
-        assert!(whoami_facts(&whoami).is_none());
-    }
-
-    #[test]
-    fn codex_steps_have_their_own_words() {
-        let sleep = call(ToolKind::Other, "sleep", json!({ "duration_ms": 10_000 }));
-        assert_eq!(codex_step(&sleep).unwrap().target, "10s");
-        let unknown = call(ToolKind::Other, "sleep", json!({}));
-        assert_eq!(codex_step(&unknown), None);
-        let image = call(ToolKind::Other, "imageGeneration", json!({}));
-        assert_eq!(codex_step(&image).unwrap().live, "Generating image");
-        assert_eq!(codex_step(&call(ToolKind::Shell, "sleep", json!({}))), None);
     }
 }

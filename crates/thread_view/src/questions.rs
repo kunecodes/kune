@@ -1,15 +1,15 @@
 use std::collections::BTreeSet;
 
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement, IntoElement,
-    ParentElement, StatefulInteractiveElement, Styled, Subscription, Window, div,
+    App, AppContext, Context, Div, Entity, Focusable, InteractiveElement, IntoElement,
+    ParentElement, Stateful, StatefulInteractiveElement, Styled, Subscription, Window, div,
     prelude::FluentBuilder, px,
 };
 use protocol::{Approval, ApprovalId, Question};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Checkbox, CheckboxSize, Color, IconName, InputSize,
-    ShelfItem, Text, TextInput, TextInputEvent, TextSize,
+    ShelfCard, Text, TextInput, TextInputEvent, TextSize,
 };
 
 use crate::ThreadView;
@@ -19,7 +19,7 @@ use crate::ThreadView;
 pub(crate) struct QuestionForm {
     pub approval_id: ApprovalId,
     questions: Vec<Question>,
-    step: usize,
+    pub step: usize,
     picks: Vec<BTreeSet<usize>>,
     others: Vec<Entity<TextInput>>,
     _subscriptions: Vec<Subscription>,
@@ -31,14 +31,15 @@ impl QuestionForm {
         let mut _subscriptions = Vec::new();
         let others = (questions.iter().enumerate())
             .map(|(ix, question)| {
-                let placeholder = match question.options.is_empty() {
-                    true => "Your answer",
-                    false => "Something else…",
-                };
+                let alone = question.options.is_empty();
                 let input = cx.new(|cx| {
-                    TextInput::new(window, cx)
-                        .size(InputSize::Medium)
-                        .placeholder(placeholder)
+                    let input = TextInput::new(window, cx).size(InputSize::Medium);
+                    match alone {
+                        true => input.placeholder("Your answer"),
+                        // As the last of the options.
+                        false => (input.bordered(false).padding_x(px(0.)).filled(false))
+                            .placeholder("Something else"),
+                    }
                 });
                 _subscriptions.push(cx.subscribe_in(
                     &input,
@@ -121,88 +122,105 @@ impl QuestionForm {
         }
     }
 
-    pub fn card(&self, busy: bool, cx: &mut Context<ThreadView>) -> ShelfItem {
+    pub fn card(&self, busy: bool, cx: &mut Context<ThreadView>) -> ShelfCard {
         let step = self.step;
         let question = &self.questions[step];
         let count = self.questions.len();
-        let title = (question.header.clone()).unwrap_or_else(|| "Question".to_owned());
+        let multi_select = question.multi_select;
         let options: Vec<_> = (question.options.iter().enumerate())
             .map(|(ix, option)| {
                 let picked = self.picks[step].contains(&ix);
-                option_row(
-                    ix,
-                    &option.label,
-                    option.description.as_deref(),
-                    picked,
-                    question.multi_select,
-                    busy,
-                    cx,
-                )
+                let label = div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(Text::new(option.label.clone()))
+                    .children((option.description.clone()).map(|description| {
+                        div().line_height(px(16.)).child(
+                            Text::new(description)
+                                .size(TextSize::Small)
+                                .color(Color::Muted),
+                        )
+                    }));
+                option_row(ix, picked, multi_select, busy, cx)
+                    .when(!busy, |row| {
+                        row.cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| this.pick_option(ix, cx)))
+                    })
+                    .child(label)
             })
             .collect();
+        let other = self.others[step].clone();
+        let answers = match options.is_empty() {
+            true => div().pt(px(6.)).child(other),
+            false => {
+                let written = !self.other(step, cx).is_empty();
+                let input = other.focus_handle(cx);
+                let row = option_row(options.len(), written, multi_select, busy, cx)
+                    .debug_selector(|| "question-other".into())
+                    .cursor_text()
+                    .on_click(move |_, window, cx| window.focus(&input, cx))
+                    .child(
+                        // As tall as an option's text: the input is taller, and would sit lower.
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .child(div().w_full().child(other)),
+                    );
+                div()
+                    .pt(px(7.))
+                    .pb(px(3.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.))
+                    .children(options)
+                    .child(row)
+            }
+        };
         let answered = self.answered(cx);
         let next = match self.is_last() {
             true => "Submit",
             false => "Next",
         };
-        ShelfItem::new(IconName::Question, title)
-            .icon_color(Color::Accent)
-            .when(count > 1, |this| {
-                this.end(
-                    Text::new(format!("{} of {count}", step + 1))
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted),
-                )
+        let button = |id: &'static str, label: &'static str, variant| {
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .label(label)
+                .size(ButtonSize::Small)
+                .variant(variant)
+        };
+        ShelfCard::new(IconName::Question, question.question.clone())
+            .when(count > 1, |card| {
+                card.note(format!("{} of {count}", step + 1))
             })
-            .child(Text::new(question.question.clone()).size(TextSize::Small))
-            .child(
-                div()
-                    .ml(px(-8.))
-                    .pt(px(2.))
-                    .flex()
-                    .flex_col()
-                    .children(options),
-            )
-            .child(div().pt(px(2.)).child(self.others[step].clone()))
+            .child(answers)
             .action(
-                Button::new("question-skip")
-                    .label("Skip")
-                    .size(ButtonSize::Medium)
-                    .variant(ButtonVariant::Ghost)
+                button("question-skip", "Skip", ButtonVariant::Ghost)
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| this.skip_questions(cx))),
             )
-            .when(step > 0, |this| {
-                this.action(
-                    Button::new("question-back")
-                        .label("Back")
-                        .size(ButtonSize::Medium)
-                        .variant(ButtonVariant::Outline)
+            .when(step > 0, |card| {
+                card.action(
+                    button("question-back", "Back", ButtonVariant::Ghost)
                         .disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.previous_question(cx))),
                 )
             })
             .action(
-                Button::new("question-next")
-                    .label(next)
-                    .size(ButtonSize::Medium)
-                    .variant(ButtonVariant::Accent)
+                button("question-next", next, ButtonVariant::Accent)
                     .disabled(busy || !answered)
                     .on_click(cx.listener(|this, _, window, cx| this.next_question(window, cx))),
             )
     }
 }
 
-fn option_row(
-    ix: usize,
-    label: &str,
-    description: Option<&str>,
-    picked: bool,
-    multi_select: bool,
-    busy: bool,
-    cx: &mut Context<ThreadView>,
-) -> AnyElement {
-    let colors = cx.theme().colors.clone();
+fn option_row(ix: usize, picked: bool, multi_select: bool, busy: bool, cx: &App) -> Stateful<Div> {
+    let colors = &cx.theme().colors;
+    let hover = colors.hover;
     let mark = match multi_select {
         true => Checkbox::new(("question-check", ix))
             .checked(picked)
@@ -227,35 +245,19 @@ fn option_row(
     };
     div()
         .id(("question-option", ix))
+        .debug_selector(move || format!("question-option-{ix}"))
         .flex()
         .items_start()
         .gap(px(8.))
-        .px(px(8.))
+        .px(px(10.))
         .py(px(6.))
         .rounded(px(8.))
-        .when(picked, |this| this.bg(colors.hover))
-        .when(!busy, |this| {
-            this.cursor_pointer()
-                .hover(|style| style.bg(colors.hover))
-                .on_click(cx.listener(move |this, _, _, cx| this.pick_option(ix, cx)))
+        .border_1()
+        .border_color(match picked {
+            true => colors.accent.opacity(0.55),
+            false => colors.border,
         })
+        .when(picked, |row| row.bg(colors.surface))
+        .when(!busy, |row| row.hover(move |style| style.bg(hover)))
         .child(div().pt(px(3.)).child(mark))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    Text::new(label.to_owned())
-                        .size(TextSize::Small)
-                        .weight(FontWeight::MEDIUM),
-                )
-                .children(description.map(|description| {
-                    Text::new(description.to_owned())
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted)
-                })),
-        )
-        .into_any_element()
 }

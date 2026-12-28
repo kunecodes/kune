@@ -1,16 +1,16 @@
 # sidebar
 
-Every host's active threads in one list: pinned, the user's own sections, new threads' drafts, then the rest by status, by project or ungrouped, and hidden ones last. Opening goes through [`Workspace`](workspace.md), everything else through the `Client` of the row's host. Archived threads live in the settings, not here.
-
+Every host's threads in one list: pinned, the user's own sections, new threads' drafts, then the rest by status, by project or ungrouped, then hidden ones, and last the done (archived) ones. Opening goes through [`Workspace`](workspace.md), everything else through the `Client` of the row's host.
 ## Map
 
-- `src/lib.rs`: `init` (the list's keys), and `add_project`, the system folder picker for this device.
+- `src/lib.rs`: `init` (the list's keys).
 - `src/model.rs`: which rows show, and what a move does. Pure data: `Model` (hosts, threads, pins, sections, drafts), `View` (what's open, expanded, selected), `Row`, `Group`, `Place`, `Signal`; `Model::rows`, `move_thread`, `move_project`.
 - `src/list.rs`: `ListState`. `sync` animates rows coming and going; `thread_target` and `project_target` find where a drag would drop.
 - `src/row.rs`: `RowView`, a row as plain data, and how each kind is drawn; `DragPreview`.
 - `src/sidebar.rs`: `Sidebar`, which turns hosts and settings into rows: keys, clicks, renaming, dragging, the dialogs, and `render`.
 - `src/sidebar/menus.rs`: every context menu. `src/sidebar/tests.rs`: tests in a window.
-- `src/thread_card.rs`: the hover card. `src/folder_browser.rs`: `FolderBrowser`, which picks a project folder on another device.
+- `src/sidebar/cleanup.rs`: archiving: `mark_done`, the automatic `clean_up`, and the toast that undoes either.
+- `src/thread_card.rs`: the hover card.
 
 ## How it works
 
@@ -21,11 +21,13 @@ Every host's active threads in one list: pinned, the user's own sections, new th
 3. turns each item into a `RowView` with `row_view`, which looks up names, icons and times;
 4. passes them to `ListState::sync`, which returns the slots to draw, and draws each with `slot` and `row` (`group_row`, `host_row`, `project_row`, `thread_row`, `draft_row`).
 
-It re-renders when a host's store or status, the drafts, the project icons, the synced settings or the active tab change, and on a timer for relative times and threads hidden for a while.
+It re-renders when a host's store or status, the drafts, the project icons, the synced settings, the threads being titled or the active tab change, and on a timer for relative times and threads hidden for a while.
 
 **Opening.** A click on a thread goes through `click` and `press`, enter through `confirm`. Both end in `open_thread`, which unhides the thread and calls `Workspace::open_thread`. Ctrl-click (cmd on macOS) and middle-click open a new tab. Clicks keep focus in the sidebar so its keys work, except on a draft; enter also focuses the composer.
 
 **Selection** follows `WorkspaceEvent::ActiveTabChanged`; only the keys select group, host, project and "Show more" rows. `selected_project` decides where a new thread goes.
+
+**Titles.** A thread in `Titling` ([`thread_view`](thread_view.md)) shimmers, and its new title wipes over the old one (`ui`'s `Wipe`, in `thread_row`). A name the user gives shows at once: `finish_rename` calls `Titling::stop`.
 
 **Saving a change.** `apply` takes a change to the `Model`, compares before and after, and saves the difference: pins through `Client::pin_thread`, the order and sections through `update_settings`. Pinning and moving to a section, from a menu or a button, go through `move_thread`. `pending_pins` holds what was asked until the host's store agrees, so rows don't jump back.
 
@@ -38,9 +40,11 @@ It re-renders when a host's store or status, the drafts, the project icons, the 
 
 Threads drop into the pins, a section or back home (`Target`). Projects reorder within their host.
 
-**Menus.** `row_menu` picks by row: `thread_menu` (with `sections_menu` and `hide_menu`), `draft_menu`, `project_menu`, `host_menu`, `section_menu`, else `view_menu`, which the empty space has too. `quick_actions` are the buttons on a hovered thread.
+**Menus.** `row_menu` picks by row: `thread_menu` (with `sections_menu` and `hide_menu`; "Continue in a new thread" is `Workspace::continue_thread`), `draft_menu`, `project_menu`, `host_menu`, `section_menu`, else `view_menu`, which the empty space has too; its "New thread" goes to `selected_project`, its "Add project…" to this device. `quick_actions` are the buttons on a hovered thread.
 
-**Adding and removing projects.** `add_project_on` uses `add_project` for this device and the `FolderBrowser` for others. `remove_project` deletes the project with its threads, or only hides it (`Client::hide_project`), depending on the setting `delete_threads_with_project`.
+**Archiving.** "Mark as done" archives the thread (`mark_done`). With `auto_cleanup` on, every tick runs `clean_up`, which archives the threads nothing has happened in for `cleanup_days`. `Model::is_kept` says which stay whatever their age; the one on screen does too. Once the host has answered, both show a toast with Undo. An archived thread goes to the Done group, closed until the user opens it, and the [command palette](command_palette.md) still finds it. Opening one only shows it; `reopen`, or a message sent to it (in [`host`](host.md)), brings it back.
+
+**Adding and removing projects.** The work is [`settings_ui`](settings_ui.md)'s, shared with its Projects page. `add_project_on` opens its `FolderBrowser`; `close_folder_browser` is for the shell, before it opens its own. `remove_dialog` confirms a removal, with `removal_note` and `remove_project`.
 
 ## Changing things
 
@@ -53,7 +57,7 @@ Threads drop into the pins, a section or back home (`Target`). Projects reorder 
 
 ## Gotchas
 
-- A thread shows in one place: hidden beats pinned beats section. Busy, unread, open or drafted ones show even past a group's limit (`Rows::threads`).
+- A thread shows in one place: done beats hidden beats pinned beats section. Done ones keep their pin and section for when they're reopened, and show no signal. Busy, unread, open or drafted ones show even past a group's limit (`Rows::threads`).
 - Pins live on the host. Their order, the projects' order and the sections are synced settings, which may name threads of hosts that aren't here: keep those.
 - A row's identity is its `Key`, the place and the row together. A thread changing groups leaves one slot and enters another.
 - `RowView::height` has to be exact: drop targets and animations are worked out without measuring.
@@ -61,11 +65,14 @@ Threads drop into the pins, a section or back home (`Target`). Projects reorder 
 - A new section (`NewSection`) is saved only once it has a name.
 - The sidebar is a cached view, so anything new it shows needs an observer in `Sidebar::new` or `sync_hosts`.
 - A row's buttons must sit inside `controls`, or the row takes the press as its own.
+- `clean_up` only touches this device's threads: drafts and sections are kept per device, so another device's can't be known here.
+- Reading or unpinning a thread leaves its `updated_at` alone. `kept_threads` in the device settings notes when `clean_up` last saw a reason to keep each one, and its days count from then, or an old reply would go right after it's read.
+- `clean_up` waits for a setting to last a whole tick, so going through the options archives nothing.
+- A working thread has no "Mark as done" button, since archiving stops its agent; the menu still offers it.
 - An offline host's rows stay readable, but what needs the host is disabled. `online` is always true for this device.
-- `FolderBrowser` joins paths in the host's style: a backslash in one means Windows.
 - "Copy session ID" is the harness's own ID (for `claude --resume`), not Kune's.
 - Failures are only logged, except in the folder browser.
 
 ## Tests
 
-`cargo test -p sidebar`. Grouping and moves are tested in `model.rs`, animation and drop targets in `list.rs`, without a window. `src/sidebar/tests.rs` drives a real sidebar and an in-process host with mouse and keys; a row's debug selector is its `Row` in debug format.
+`cargo test -p sidebar`. Grouping and moves are tested in `model.rs`, drop targets in `list.rs`, without a window. `src/sidebar/tests.rs` drives a real sidebar and an in-process host with mouse and keys; a row's debug selector is its `Row` in debug format.

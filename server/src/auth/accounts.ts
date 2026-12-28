@@ -4,6 +4,9 @@ import { daysFromNow, hashToken, minutesFromNow, pkceChallenge, randomToken } fr
 export const ACCESS_TTL_MINUTES = 60;
 export const REFRESH_TTL_DAYS = 60;
 const AUTH_CODE_TTL_MINUTES = 5;
+// Longer than the app waits for a reply and between two tries.
+const REFRESH_GRACE_MINUTES = 2;
+const SIGN_IN_KEPT_DAYS = 1;
 
 export interface User {
     id: string;
@@ -81,6 +84,20 @@ export async function upsertUser(
     });
 }
 
+// Everything else about the user goes with their row; sign-in emails are only tied to the address.
+export async function deleteUser(sql: Db, user: User): Promise<void> {
+    await sql.begin(async (tx) => {
+        await tx`delete from email_tokens where email = ${user.email}`;
+        await tx`delete from users where id = ${user.id}`;
+    });
+}
+
+// Their emails' addresses go with them: whoever never finished signing in has no account to delete.
+// Kept longer than the limits on emails look back.
+export async function deleteOldSignIns(sql: Db): Promise<void> {
+    await sql`delete from auth_requests where created_at < ${daysFromNow(-SIGN_IN_KEPT_DAYS)}`;
+}
+
 export async function completeRequest(sql: Db, requestId: string, userId: string): Promise<string> {
     const [request] = await sql`
         update auth_requests set completed_at = now()
@@ -154,39 +171,55 @@ export async function exchangeCode(
 
 export async function refresh(sql: Db, refreshToken: string): Promise<TokenResponse> {
     const hash = hashToken(refreshToken);
-    const [session] = await sql`
-        select s.id, s.user_id, s.device_id, s.revoked_at, s.refresh_expires_at, d.name as device_name,
-               d.revoked_at as device_revoked_at
-        from sessions s join devices d on d.user_id = s.user_id and d.id = s.device_id
-        where s.refresh_hash = ${hash}`;
+    // Not thrown inside: that would undo ending the session.
+    const tokens = await sql.begin((tx) => rotate(tx, hash));
+    if (!tokens) throw new AuthError("invalid_grant", "The session has ended.");
+    return tokens;
+}
+
+async function rotate(tx: Db, hash: string): Promise<TokenResponse | null> {
+    let [session] = await tx`select * from sessions where refresh_hash = ${hash} for update`;
     if (!session) {
-        // A rotated-out token coming back means it leaked: end the session it belonged to.
-        await sql`update sessions set revoked_at = now() where previous_refresh_hash = ${hash} and revoked_at is null`;
-        throw new AuthError("invalid_grant", "The refresh token is invalid.");
+        // A replaced token. The app sends one again when the reply with the new one got lost;
+        // anything but the last one, soon after, means it leaked and ends the session. That
+        // includes a new one given up for a retry: then two are using the session.
+        [session] = await tx`
+            select * from sessions
+            where previous_refresh_hash = ${hash}
+               or id = (select session_id from retired_refresh_tokens where token_hash = ${hash})
+            for update`;
+        if (!session) return null;
+        const [lost] = await tx`
+            select 1 from retired_refresh_tokens
+            where token_hash = ${hash} and retired_at > ${minutesFromNow(-REFRESH_GRACE_MINUTES)}`;
+        if (!lost || session.previous_refresh_hash !== hash) {
+            await revokeSession(tx, session.id);
+            return null;
+        }
     }
-    if (session.revoked_at || session.device_revoked_at || session.refresh_expires_at <= new Date()) {
-        throw new AuthError("invalid_grant", "The session has ended.");
-    }
+    const [device] = await tx`
+        select name, revoked_at from devices where user_id = ${session.user_id} and id = ${session.device_id}`;
+    if (session.revoked_at || device.revoked_at || session.refresh_expires_at <= new Date()) return null;
     const access = randomToken();
     const next = randomToken();
-    const rotated = await sql`
+    await tx`insert into retired_refresh_tokens (token_hash, session_id) values (${session.refresh_hash}, ${session.id})`;
+    await tx`delete from retired_refresh_tokens where retired_at < ${daysFromNow(-REFRESH_TTL_DAYS)}`;
+    await tx`
         update sessions set
             access_hash = ${hashToken(access)},
             access_expires_at = ${minutesFromNow(ACCESS_TTL_MINUTES)},
-            previous_refresh_hash = refresh_hash,
+            previous_refresh_hash = ${hash},
             refresh_hash = ${hashToken(next)},
             refresh_expires_at = ${daysFromNow(REFRESH_TTL_DAYS)}
-        where id = ${session.id} and refresh_hash = ${hash}
-        returning id`;
-    if (rotated.length === 0) throw new AuthError("invalid_grant", "The refresh token is invalid.");
-    await sql`update devices set last_seen_at = now() where user_id = ${session.user_id} and id = ${session.device_id}`;
-    const [user] = await sql`select id, email, name, avatar_url from users where id = ${session.user_id}`;
+        where id = ${session.id}`;
+    await tx`update devices set last_seen_at = now() where user_id = ${session.user_id} and id = ${session.device_id}`;
+    const [user] = await tx`select id, email, name, avatar_url from users where id = ${session.user_id}`;
     return {
         access_token: access,
         expires_in: ACCESS_TTL_MINUTES * 60,
         refresh_token: next,
         user: user as User,
-        device: { id: session.device_id, name: session.device_name },
+        device: { id: session.device_id, name: device.name },
     };
 }
 

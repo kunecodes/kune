@@ -28,5 +28,23 @@
     "property": "#007386",
     "inserted": "#03812d",
     "deleted": "#cc272e"
+  },
+  "terminal": {
+    "black": "#1b1b1f",
+    "red": "#cc272e",
+    "green": "#03812d",
+    "yellow": "#8b6001",
+    "blue": "#1870c2",
+    "magenta": "#7242ba",
+    "cyan": "#007386",
+    "white": "#55555d",
+    "brightBlack": "#6e6e76",
+    "brightRed": "#e0454c",
+    "brightGreen": "#2f9a4e",
+    "brightYellow": "#b07a10",
+    "brightBlue": "#3a8ddc",
+    "brightMagenta": "#8d5fd3",
+    "brightCyan": "#1a8da1",
+    "brightWhite": "#8e8e96"
   }
 }

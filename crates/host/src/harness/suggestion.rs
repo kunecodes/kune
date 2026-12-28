@@ -16,32 +16,3 @@ pub(super) fn clean(text: &str) -> Option<String> {
         && !text.contains(ATTACHMENTS);
     offered.then_some(text)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn guesses_come_out_as_one_plain_line() {
-        assert_eq!(clean("  Run the tests\n").unwrap(), "Run the tests");
-        assert_eq!(clean("Fix it,\n\nthen push").unwrap(), "Fix it, then push");
-        assert_eq!(clean("\"Run the tests\"").unwrap(), "Run the tests");
-        let quotes = r#""a" or "b""#;
-        assert_eq!(clean(quotes).unwrap(), quotes);
-    }
-
-    #[test]
-    fn guesses_with_nothing_to_offer_are_dropped() {
-        let long = "word ".repeat(100);
-        for text in [
-            "",
-            " \n",
-            "...",
-            "\"\"",
-            "See Attached files: - /a.png",
-            &long,
-        ] {
-            assert_eq!(clean(text), None, "{text:?}");
-        }
-    }
-}

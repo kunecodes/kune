@@ -4,6 +4,7 @@ use protocol::{DeviceId, Hidden, Timestamp};
 use settings::{Settings, SidebarGroupBy, SyncedSettings};
 use thread_view::DraftId;
 use ui::{IconName, Menu, MenuItem};
+use workspace::Workspace;
 
 use super::{Sidebar, online};
 use crate::model::{Group, Row, SectionId, Target};
@@ -21,7 +22,7 @@ const SHOW: [Toggle; 3] = [
 const ACTIONS: [Toggle; 3] = [
     ("Pin", |s| &mut s.sidebar_pin_action),
     ("Mark as read", |s| &mut s.sidebar_read_action),
-    ("Archive", |s| &mut s.sidebar_archive_action),
+    ("Mark as done", |s| &mut s.sidebar_done_action),
 ];
 
 const GROUPINGS: [(&str, SidebarGroupBy); 3] = [
@@ -79,7 +80,26 @@ impl Sidebar {
         let current = (GROUPINGS.iter())
             .find(|(_, to)| *to == group_by)
             .map_or("", |(label, _)| *label);
+        let project = self.selected_project(cx).filter(|project| {
+            Client::for_host(project.host, cx).is_some_and(|client| online(&client, cx))
+        });
+        let local = Client::local(cx).host_id();
         Menu::new()
+            .item(
+                MenuItem::new("New thread")
+                    .disabled(project.is_none())
+                    .on_click(Self::act(cx, move |this, window, cx| {
+                        if let Some(project) = project {
+                            this.new_thread(project, window, cx)
+                        }
+                    })),
+            )
+            .item(
+                MenuItem::new("Add project…").on_click(Self::act(cx, move |this, window, cx| {
+                    this.add_project_on(local, window, cx)
+                })),
+            )
+            .separator()
             .item(
                 MenuItem::new("Group by")
                     .keybinding(current)
@@ -122,6 +142,16 @@ impl Sidebar {
                         this.new_thread(project, window, cx)
                     })),
             )
+            .item(
+                item("Continue in a new thread".into(), IconName::Continue).on_click(Self::act(
+                    cx,
+                    move |_, window, cx| {
+                        Workspace::global(cx).update(cx, |workspace, cx| {
+                            workspace.continue_thread(id, None, window, cx)
+                        });
+                    },
+                )),
+            )
             .separator()
             .item(
                 item("Rename".into(), IconName::Pen)
@@ -131,16 +161,23 @@ impl Sidebar {
             )
             .item(
                 item("Generate new title".into(), IconName::MagicStick)
-                    .on_click(Self::act(cx, move |this, _, cx| {
-                        this.generate_title(id, cx)
-                    })),
+                    .on_click(move |_, cx| thread_view::generate_title(id, cx)),
             )
             .item(
                 MenuItem::new("Copy session ID")
                     .icon(IconName::Copy)
                     .on_click(move |_, cx| copy_session_id(id, cx)),
             )
-            .separator()
+            .separator();
+        if thread.archived {
+            return Some(
+                menu.item(
+                    item("Reopen".into(), IconName::Reset)
+                        .on_click(Self::act(cx, move |this, _, cx| this.reopen(id, cx))),
+                ),
+            );
+        }
+        let menu = menu
             .item({
                 let target = match pinned {
                     true => Target::Home,
@@ -164,7 +201,7 @@ impl Sidebar {
                     }
                     .into(),
                     if unread {
-                        IconName::Check
+                        IconName::LetterOpened
                     } else {
                         IconName::Letter
                     },
@@ -194,8 +231,8 @@ impl Sidebar {
         };
         Some(
             menu.separator().item(
-                item("Archive".into(), IconName::Archive)
-                    .on_click(Self::act(cx, move |this, _, cx| this.archive(id, cx))),
+                item("Mark as done".into(), IconName::Check)
+                    .on_click(Self::act(cx, move |this, _, cx| this.mark_done(id, cx))),
             ),
         )
     }

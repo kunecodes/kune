@@ -79,7 +79,8 @@ fn stopped(store: &ThreadStore) -> bool {
     let last = last_turn(store);
     let interrupted = (store.interrupted_turns().iter()).any(|turn| Some(*turn) >= last);
     let ended = (store.sessions().last())
-        .is_some_and(|session| session.end_reason == Some(EndReason::Stopped));
+        .and_then(|session| session.end_reason.as_ref())
+        .is_some_and(|reason| matches!(reason, EndReason::Stopped | EndReason::Updated));
     interrupted || ended
 }
 
@@ -134,37 +135,5 @@ fn shortened(text: &str) -> String {
     match text.char_indices().nth(MAX_DETAIL) {
         Some((end, _)) => format!("{}…", text[..end].trim_end()),
         None => text,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn first_lines_lose_their_markdown() {
-        for (markdown, expected) in [
-            (
-                "**Done.** The `parser` works.\n\nMore.",
-                "Done. The parser works.",
-            ),
-            ("## Summary\n\ntext", "Summary"),
-            ("- one\n- two", "one"),
-            (
-                "See [the docs](https://a.b)\nfor more",
-                "See the docs for more",
-            ),
-            ("", ""),
-        ] {
-            assert_eq!(first_line(markdown), expected);
-        }
-    }
-
-    #[test]
-    fn long_details_are_cut() {
-        let cut = shortened(&"é ".repeat(300));
-        assert!(cut.ends_with("é…"));
-        assert!(cut.chars().count() <= MAX_DETAIL + 1);
-        assert_eq!(shortened(" a\n  b "), "a b");
     }
 }

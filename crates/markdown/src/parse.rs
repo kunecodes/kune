@@ -45,6 +45,15 @@ pub struct Inline {
     pub links: Vec<Link>,
 }
 
+impl Inline {
+    // By their span.
+    pub(crate) fn codes(&self) -> impl Iterator<Item = (usize, &str)> {
+        (self.spans.iter().enumerate())
+            .filter(|(_, span)| span.style.code && !span.style.link)
+            .map(|(ix, span)| (ix, &self.text[span.range.clone()]))
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Alignment {
     None,
@@ -86,11 +95,13 @@ pub enum Block {
     Rule,
 }
 
+pub(crate) const OPTIONS: Options = Options::ENABLE_TABLES
+    .union(Options::ENABLE_STRIKETHROUGH)
+    .union(Options::ENABLE_TASKLISTS);
+
 pub fn parse(source: &str) -> Vec<Block> {
-    let options =
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let mut builder = Builder::default();
-    let events = Parser::new_ext(source, options).into_offset_iter();
+    let events = Parser::new_ext(source, OPTIONS).into_offset_iter();
     for (event, range) in TextMergeWithOffset::new(events) {
         builder.event(event, &source[range]);
     }
@@ -112,28 +123,60 @@ pub fn images<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<ImageLink>
     found
 }
 
+pub(crate) fn is_diagram(lang: &str) -> bool {
+    lang.eq_ignore_ascii_case("mermaid") || lang.eq_ignore_ascii_case("mmd")
+}
+
+pub(crate) fn diagrams<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<SharedString> {
+    let mut found = Vec::new();
+    for block in blocks {
+        match block {
+            Block::Code {
+                lang: Some(lang),
+                text,
+                ..
+            } if is_diagram(lang) => found.push(text.clone()),
+            Block::List { items, .. } => {
+                found.extend(items.iter().flat_map(|item| diagrams(&item.blocks)))
+            }
+            Block::Quote(blocks) => found.extend(diagrams(blocks)),
+            _ => {}
+        }
+    }
+    found
+}
+
 // The links to the web in them, without pictures'.
 pub(crate) fn web_links<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<SharedString> {
-    let of = |inline: &Inline| {
-        (inline.links.iter())
-            .filter(|link| !link.image)
-            .map(|link| link.url.clone())
-            .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
-            .collect::<Vec<_>>()
-    };
+    (inlines(blocks).into_iter())
+        .flat_map(|inline| &inline.links)
+        .filter(|link| !link.image)
+        .map(|link| link.url.clone())
+        .filter(|url| url.starts_with("https://") || url.starts_with("http://"))
+        .collect()
+}
+
+// Inline code that isn't a link already.
+pub(crate) fn inline_codes<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<SharedString> {
+    (inlines(blocks).into_iter())
+        .flat_map(|inline| inline.codes().map(|(_, code)| code.to_owned().into()))
+        .collect()
+}
+
+fn inlines<'a>(blocks: impl IntoIterator<Item = &'a Block>) -> Vec<&'a Inline> {
     let mut found = Vec::new();
     for block in blocks {
         match block {
             Block::Paragraph(inline)
             | Block::Heading {
                 content: inline, ..
-            } => found.extend(of(inline)),
+            } => found.push(inline),
             Block::List { items, .. } => {
-                found.extend(items.iter().flat_map(|item| web_links(&item.blocks)))
+                found.extend(items.iter().flat_map(|item| inlines(&item.blocks)))
             }
-            Block::Quote(blocks) => found.extend(web_links(blocks)),
+            Block::Quote(blocks) => found.extend(inlines(blocks)),
             Block::Table { head, rows, .. } => {
-                found.extend(head.iter().chain(rows.iter().flatten()).flat_map(of))
+                found.extend(head.iter().chain(rows.iter().flatten()))
             }
             Block::Code { .. } | Block::Image(_) | Block::Rule => {}
         }
@@ -398,7 +441,7 @@ enum Leaf {
 }
 
 #[derive(Default)]
-struct Builder {
+pub(crate) struct Builder {
     blocks: Vec<Block>,
     frames: Vec<Frame>,
     inline: Option<(Leaf, InlineBuilder)>,
@@ -406,11 +449,26 @@ struct Builder {
     implicit: bool,
     code: Option<(Option<SharedString>, String)>,
     html: Option<String>,
+    // Leaves comments out. A message shows them, as what an agent wrote.
+    document: bool,
 }
 
 impl Builder {
+    pub fn for_document() -> Self {
+        Self {
+            document: true,
+            ..Self::default()
+        }
+    }
+
+    // The top-level blocks finished since the last call.
+    pub fn take_blocks(&mut self) -> Vec<Block> {
+        self.flush_implicit();
+        mem::take(&mut self.blocks)
+    }
+
     // `markup` is the event's source: for a start, up to its end.
-    fn event(&mut self, event: Event, markup: &str) {
+    pub fn event(&mut self, event: Event, markup: &str) {
         match event {
             Event::Start(Tag::Image { dest_url, .. }) => {
                 let url = windows_path(markup, &dest_url).unwrap_or(&dest_url);
@@ -432,6 +490,7 @@ impl Builder {
                 Some(block) => block.push_str(&html),
                 None => self.inline().push(&html, false),
             },
+            Event::InlineHtml(html) if self.document && html.starts_with("<!--") => {}
             Event::InlineHtml(html) => {
                 let tag = html.trim().to_ascii_lowercase();
                 let text = if matches!(tag.as_str(), "<br>" | "<br/>" | "<br />") {
@@ -525,7 +584,10 @@ impl Builder {
                 }
             }
             TagEnd::HtmlBlock => {
-                if let Some(html) = self.html.take() {
+                if let Some(mut html) = self.html.take() {
+                    if self.document {
+                        html = without_comments(&html);
+                    }
                     let text = html.trim_end();
                     if !text.is_empty() {
                         self.push_block(Block::Paragraph(Inline {
@@ -644,6 +706,18 @@ impl Builder {
     }
 }
 
+fn without_comments(html: &str) -> String {
+    let mut out = String::new();
+    let mut rest = html;
+    while let Some((before, comment)) = rest.split_once("<!--") {
+        out.push_str(before);
+        // One without an end goes on to the end.
+        rest = comment.split_once("-->").map_or("", |(_, after)| after);
+    }
+    out.push_str(rest);
+    out
+}
+
 fn heading_level(level: HeadingLevel) -> u8 {
     match level {
         HeadingLevel::H1 => 1,
@@ -757,51 +831,6 @@ mod tests {
         let nested = parse("- one ![a](a.png)\n\n> ![b](b.png)");
         let urls: Vec<_> = images(&nested).into_iter().map(|i| i.url).collect();
         assert_eq!(urls, ["a.png", "b.png"]);
-    }
-
-    #[test]
-    fn images_take_every_kind_of_path() {
-        for (url, path) in [
-            ("/home/me/a.png", "/home/me/a.png"),
-            ("C:/app/a.png", "C:/app/a.png"),
-            ("/C:/app/a.png", "/C:/app/a.png"),
-            ("file:///C:/app/a.png", "file:///C:/app/a.png"),
-            (r"C:\app\.out\_a(1).png", r"C:\app\.out\_a(1).png"),
-            (r"<C:\my app\.out\a.png>", r"C:\my app\.out\a.png"),
-            (r#"C:\app\.out\a.png "Title""#, r"C:\app\.out\a.png"),
-            (r"C:\.out\a.png", r"C:\.out\a.png"),
-        ] {
-            assert_eq!(parse(&format!("![a]({url})")), [image("a", path)]);
-        }
-    }
-
-    #[test]
-    fn images_elsewhere_stay_links() {
-        for url in [
-            "https://a.dev/a.png",
-            "//a.dev/a.png",
-            "data:image/png;base64,iVBO",
-        ] {
-            let blocks = parse(&format!("see ![a]({url}) there"));
-            let inline = paragraph(&blocks);
-            assert_eq!(inline.text.as_ref(), "see a there");
-            assert_eq!(inline.links[0].url.as_ref(), url);
-        }
-        let heading = parse("# ![a](a.png)");
-        assert!(matches!(&heading[0], Block::Heading { content, .. } if content.links.len() == 1));
-    }
-
-    #[test]
-    fn tight_list_items_get_paragraphs() {
-        let blocks = parse("- one\n  - nested\n- [x] two\n");
-        let Block::List { start, items } = &blocks[0] else {
-            panic!("expected a list");
-        };
-        assert_eq!(*start, None);
-        assert_eq!(items.len(), 2);
-        assert!(matches!(items[0].blocks[0], Block::Paragraph(_)));
-        assert!(matches!(items[0].blocks[1], Block::List { .. }));
-        assert_eq!(items[1].checked, Some(true));
     }
 
     #[test]

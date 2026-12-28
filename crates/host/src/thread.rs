@@ -1,15 +1,14 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    sync::Arc,
     time::Duration,
 };
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessId,
-    HostMessage, Item, ItemId, ItemKind, ItemStatus, ProjectId, RunConfig, Secret, SecretRequest,
-    Seq, Session, SessionId, ThreadDelta, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
-    Timestamp, TurnId, TurnOutcome,
+    Access, ActionRequest, Approval, ApprovalDecision, ApprovalId, ContentBlock, EndReason,
+    Handoff, HandoffReason, HarnessInfo, HostMessage, Item, ItemId, ItemKind, ItemStatus,
+    ProjectId, RunConfig, Secret, SecretRequest, Seq, Session, SessionId, ThreadDelta, ThreadEvent,
+    ThreadId, ThreadState, ThreadStatus, Timestamp, TurnId, TurnOutcome,
 };
 use tokio::{
     sync::{broadcast, mpsc, oneshot},
@@ -18,10 +17,12 @@ use tokio::{
 
 use crate::{
     HostError,
-    harness::{AutoCompact, GeneratedImage, Harness, HarnessInput, HarnessOutput},
+    checkpoints::Checkpoints,
+    handoff::{self, Agent, Inherited},
+    harness::{AutoCompact, GeneratedImage, HarnessInput, HarnessOutput},
     images,
     secrets::{SecretFile, Secrets},
-    shared::Shared,
+    shared::{Setup, Shared},
     subagent,
     warm::{self, LaunchSpec},
 };
@@ -46,6 +47,13 @@ pub(crate) enum ThreadCommand {
     Interrupt {
         take_back: bool,
     },
+    Withdraw {
+        message_id: ItemId,
+    },
+    StopBackground {
+        call: ItemId,
+    },
+    ClearGoal,
     ResolveApproval {
         approval_id: ApprovalId,
         decision: ApprovalDecision,
@@ -53,7 +61,7 @@ pub(crate) enum ThreadCommand {
     },
     ProvideSecret {
         approval_id: ApprovalId,
-        secret: Secret,
+        secret: SecretAnswer,
     },
     // A message is being written: have a session waiting for it.
     Prepare {
@@ -61,6 +69,13 @@ pub(crate) enum ThreadCommand {
     },
     // The thread's access changed: pass it on to the live session, if there is one.
     SyncAccess,
+}
+
+#[derive(Debug)]
+pub(crate) enum SecretAnswer {
+    Value(Secret),
+    // The file of one the project has.
+    Saved(PathBuf),
 }
 
 // One of Kune's own tools asking the user, on the approval card of the session that called it.
@@ -71,6 +86,10 @@ pub(crate) struct Ask {
     pub tool: &'static str,
     pub title: String,
     pub detail: Option<String>,
+    // Set for what the agent itself wants a yes to, which is always asked.
+    pub action: Option<ActionRequest>,
+    // Whether to use the device's apps, which clients ask in their own way.
+    pub computer_use: bool,
 }
 
 #[derive(Debug)]
@@ -128,6 +147,10 @@ enum Msg {
     Stop {
         reply: Reply,
     },
+    // Ends the session without waiting for the harness, which goes with the host.
+    StopForUpdate {
+        reply: oneshot::Sender<bool>,
+    },
     State {
         reply: oneshot::Sender<ThreadState>,
     },
@@ -156,8 +179,6 @@ pub(crate) struct ThreadHandle {
 pub(crate) struct OwnerSpec {
     pub thread_id: ThreadId,
     pub project_id: ProjectId,
-    pub harness_id: HarnessId,
-    pub harness: Option<Arc<dyn Harness>>,
     pub cwd: PathBuf,
     pub attachments_dir: PathBuf,
     pub secrets: Secrets,
@@ -175,8 +196,7 @@ impl ThreadHandle {
         let owner = Owner {
             thread_id,
             project_id: spec.project_id,
-            harness_id: spec.harness_id,
-            harness: spec.harness,
+            checkpoints: Checkpoints::new(thread_id, spec.cwd.clone()),
             cwd: spec.cwd,
             attachments_dir: spec.attachments_dir,
             secrets: spec.secrets,
@@ -198,6 +218,10 @@ impl ThreadHandle {
             mcp: spec.mcp,
             idle_compaction: None,
             idle_checked: None,
+            lost: HashSet::new(),
+            inherited: None,
+            outgoing: None,
+            resending: false,
         };
         tokio::spawn(owner.run(rx));
         Self { thread_id, tx }
@@ -219,6 +243,13 @@ impl ThreadHandle {
         let (reply, rx) = oneshot::channel();
         self.send(Msg::Stop { reply })?;
         rx.await.map_err(|_| self.gone())?
+    }
+
+    // Whether it was working.
+    pub async fn stop_for_update(&self) -> Result<bool, HostError> {
+        let (reply, rx) = oneshot::channel();
+        self.send(Msg::StopForUpdate { reply })?;
+        rx.await.map_err(|_| self.gone())
     }
 
     // Flushed first, so it has the text streamed so far.
@@ -289,20 +320,36 @@ struct Running {
     config: RunConfig,
     suggest: bool,
     auto_compact: AutoCompact,
+    computer_use: bool,
+    // The conversation it was started to resume or copy.
+    continues: Option<String>,
+    // It's in a copy of the conversation this thread continues, so it knows all of it.
+    copied: bool,
     input: mpsc::Sender<HarnessInput>,
     output: mpsc::Receiver<HarnessOutput>,
     // The agent's way into Kune's MCP server, revoked with the session.
-    _mcp: Option<mcp::Grant>,
+    mcp: Option<mcp::Grant>,
     // What the user gave its agent, deleted with the session.
     secrets: Vec<SecretFile>,
 }
 
 impl Running {
-    fn needs_restart(&self, config: &RunConfig, suggest: bool, auto_compact: AutoCompact) -> bool {
-        self.suggest != suggest
-            || self.auto_compact != auto_compact
-            || self.config.needs_restart(config)
+    fn needs_restart(&self, setup: &Setup, suggest: bool) -> bool {
+        self.session.harness != setup.harness_id
+            || self.suggest != suggest
+            || self.auto_compact != setup.auto_compact
+            || self.computer_use != setup.computer_use
+            || self.config.needs_restart(&setup.config)
     }
+}
+
+// A message on its way to an agent that may turn out to have lost its conversation, to send again
+// then, with the ones sent into its turn since.
+struct Outgoing {
+    id: ItemId,
+    content: Vec<ContentBlock>,
+    suggest: bool,
+    steers: Vec<(ItemId, Vec<ContentBlock>)>,
 }
 
 // The only writer of its thread's events: everything that changes the thread's state comes
@@ -310,9 +357,8 @@ impl Running {
 struct Owner {
     thread_id: ThreadId,
     project_id: ProjectId,
-    harness_id: HarnessId,
-    harness: Option<Arc<dyn Harness>>,
     cwd: PathBuf,
+    checkpoints: Checkpoints,
     attachments_dir: PathBuf,
     secrets: Secrets,
     shared: Shared,
@@ -346,6 +392,13 @@ struct Owner {
     idle_compaction: Option<ItemId>,
     // The cache expiry already acted on, so each gets one try.
     idle_checked: Option<Timestamp>,
+    // The harnesses' conversations that turned out to be gone.
+    lost: HashSet<String>,
+    // What the thread continues, once looked up; kept until its agent has been told.
+    inherited: Option<Option<Inherited>>,
+    outgoing: Option<Outgoing>,
+    // `outgoing` goes to a new session next. The thread counts as running meanwhile.
+    resending: bool,
 }
 
 // The session was asked to stop and has until `deadline` to exit; then it's dropped.
@@ -390,6 +443,9 @@ impl Owner {
                     let _ = reply.send(self.command(command).await);
                 }
                 Next::Msg(Some(Msg::Stop { reply })) => self.stop(reply).await,
+                Next::Msg(Some(Msg::StopForUpdate { reply })) => {
+                    let _ = reply.send(self.stop_for_update().await);
+                }
                 Next::Msg(Some(Msg::State { reply })) => {
                     self.flush();
                     let _ = reply.send(self.state.clone());
@@ -408,6 +464,10 @@ impl Owner {
                     self.answer_ask(approval_id, ApprovalDecision::Deny).await;
                 }
                 Next::Msg(None) => break,
+                // The runtime took the session, which isn't a crash. The next start ends it.
+                Next::Output(None | Some(HarnessOutput::Exited(_))) if self.shared.is_closing() => {
+                    break;
+                }
                 Next::Output(output) => self.on_output(output).await,
                 Next::Flush => self.flush(),
                 Next::CacheExpiring(expiry) => self.compact_idle(expiry).await,
@@ -416,8 +476,12 @@ impl Owner {
                     self.end_session(EndReason::Stopped).await;
                 }
             }
+            if self.resending {
+                self.resend().await;
+            }
         }
         self.flush();
+        self.shared.computer.forget(self.thread_id);
         if let Some(running) = self.session.take() {
             let _ = running.input.try_send(HarnessInput::Stop);
         }
@@ -450,17 +514,25 @@ impl Owner {
             return;
         }
         // The cache is the running session's; another model's would read it all anew.
-        let Ok((config, _)) = self.run_config().await else {
+        let Ok(setup) = self.setup().await else {
             return;
         };
-        if (self.session.as_ref()).is_none_or(|running| running.config.needs_restart(&config)) {
+        if (self.session.as_ref()).is_none_or(|running| {
+            running.session.harness != setup.harness_id
+                || running.config.needs_restart(&setup.config)
+        }) {
             return;
         }
         let id = ItemId::generate();
         let content = vec![ContentBlock::Text {
             text: "/compact".into(),
         }];
-        match self.send_input(HarnessInput::UserMessage { id, content }) {
+        let message = HarnessInput::UserMessage {
+            id,
+            content,
+            history: None,
+        };
+        match self.send_input(message) {
             Ok(()) => {
                 tracing::info!(%thread_id, "compacting an idle thread");
                 self.idle_compaction = Some(id);
@@ -541,13 +613,16 @@ impl Owner {
         if self.stopping.is_some() {
             return match command {
                 ThreadCommand::Interrupt { .. }
+                | ThreadCommand::Withdraw { .. }
+                | ThreadCommand::StopBackground { .. }
+                | ThreadCommand::ClearGoal
                 | ThreadCommand::SyncAccess
                 | ThreadCommand::Prepare { .. } => Ok(()),
                 _ => Err(HostError::InvalidState("the session is stopping".into())),
             };
         }
         let turn_running = self.state.active_turn.is_some() || self.turn_requested;
-        let input = match command {
+        let (approval_id, input) = match command {
             ThreadCommand::SendMessage {
                 message_id,
                 content,
@@ -563,7 +638,11 @@ impl Owner {
                 }
                 let id = message_id.unwrap_or_else(ItemId::generate);
                 if turn_running && steer && self.session.is_some() {
+                    let again = self.outgoing.is_some().then(|| content.clone());
                     self.send_input(HarnessInput::Steer { id, content })?;
+                    if let (Some(outgoing), Some(content)) = (&mut self.outgoing, again) {
+                        outgoing.steers.push((id, content));
+                    }
                     self.sent = Some(id);
                     self.take_back = false;
                     self.idle_compaction = None;
@@ -573,18 +652,7 @@ impl Owner {
                 if turn_running {
                     return Err(HostError::InvalidState("a turn is already running".into()));
                 }
-                let (config, auto_compact) = self.run_config().await?;
-                if (self.session.as_ref())
-                    .is_some_and(|running| running.needs_restart(&config, suggest, auto_compact))
-                {
-                    self.end_idle_session().await;
-                }
-                let access = config.access;
-                if self.session.is_none() {
-                    self.start_session(config, suggest, auto_compact).await?;
-                }
-                self.set_access(access)?;
-                HarnessInput::UserMessage { id, content }
+                return self.send_message(id, content, suggest).await;
             }
             ThreadCommand::Prepare { suggest } => {
                 if !turn_running {
@@ -594,8 +662,12 @@ impl Owner {
             }
             ThreadCommand::SyncAccess => {
                 if self.session.is_some() {
-                    let access = self.run_config().await?.0.access;
-                    self.set_access(access)?;
+                    let setup = self.setup().await?;
+                    if (self.session.as_ref())
+                        .is_some_and(|running| running.session.harness == setup.harness_id)
+                    {
+                        self.set_access(setup.config.access)?;
+                    }
                 }
                 return Ok(());
             }
@@ -603,10 +675,32 @@ impl Owner {
                 if !turn_running || self.session.is_none() {
                     return Err(HostError::InvalidState("no turn is running".into()));
                 }
+                self.shared.computer.halt(self.thread_id);
                 self.send_input(HarnessInput::Interrupt)?;
+                self.outgoing = None;
                 self.take_back = take_back;
                 return Ok(());
             }
+            ThreadCommand::Withdraw { message_id } => {
+                if let Some(outgoing) = &mut self.outgoing {
+                    outgoing.steers.retain(|(id, _)| *id != message_id);
+                }
+                let read = (self.state.items.iter()).any(|item| item.id == message_id);
+                if !read && self.session.is_some() {
+                    self.send_input(HarnessInput::Withdraw {
+                        message: message_id,
+                    })?;
+                }
+                return Ok(());
+            }
+            ThreadCommand::StopBackground { call } => {
+                // One that just ended needs no stopping.
+                if (self.state.background.iter()).any(|task| task.call == call) {
+                    self.send_input(HarnessInput::StopBackground { call })?;
+                }
+                return Ok(());
+            }
+            ThreadCommand::ClearGoal => return self.clear_goal().await,
             ThreadCommand::ResolveApproval {
                 approval_id,
                 decision,
@@ -642,38 +736,258 @@ impl Owner {
                         "approval {approval_id} is already answered"
                     )));
                 }
-                HarnessInput::ResolveApproval {
+                let input = HarnessInput::ResolveApproval {
                     approval_id,
                     decision,
                     answers,
-                }
+                };
+                (approval_id, input)
             }
         };
-        let answering = match &input {
-            HarnessInput::ResolveApproval { approval_id, .. } => Some(*approval_id),
-            _ => None,
-        };
-        let message = match &input {
-            HarnessInput::UserMessage { id, .. } => Some(*id),
-            _ => None,
-        };
         self.send_input(input)?;
-        if let Some(approval_id) = answering {
-            self.answered.insert(approval_id);
+        self.answered.insert(approval_id);
+        Ok(())
+    }
+
+    // It's part of the harness's conversation, so clearing it takes a session with that.
+    async fn clear_goal(&mut self) -> Result<(), HostError> {
+        if self.state.goal.is_none() {
+            return Ok(());
         }
-        if let Some(id) = message {
-            self.sent = Some(id);
-            self.turn_requested = true;
-            self.sync_status().await;
+        if self.session.is_none() {
+            let setup = self.setup().await?;
+            let agent = setup.agent();
+            let last = self.state.sessions.last();
+            if !last.is_some_and(|last| last.is_with(&agent.harness, agent.model.as_deref())) {
+                let Some(session_id) = last.map(|last| last.id) else {
+                    return Ok(());
+                };
+                let goal = None;
+                return (self.emit(ThreadEvent::GoalUpdated { session_id, goal })).await;
+            }
+            self.start_session(&setup, false).await?;
+        }
+        self.send_input(HarnessInput::ClearGoal)
+    }
+
+    async fn send_message(
+        &mut self,
+        id: ItemId,
+        content: Vec<ContentBlock>,
+        suggest: bool,
+    ) -> Result<(), HostError> {
+        let setup = self.setup().await?;
+        if (self.session.as_ref()).is_some_and(|running| running.needs_restart(&setup, suggest)) {
+            self.end_idle_session().await;
+        }
+        // Each round without a session has found one more conversation gone.
+        while self.session.is_none() {
+            let lost = self.lost.len();
+            self.start_session(&setup, suggest).await?;
+            if self.lost.len() == lost {
+                break;
+            }
+        }
+        self.set_access(setup.config.access)?;
+        let history = self.hand_off(&setup).await?;
+        let resumes = (self.session.as_ref()).is_some_and(|running| running.continues.is_some());
+        let outgoing = resumes.then(|| Outgoing {
+            id,
+            content: content.clone(),
+            suggest,
+            steers: Vec::new(),
+        });
+        self.checkpoints.before_message().await;
+        self.send_input(HarnessInput::UserMessage {
+            id,
+            content,
+            history,
+        })?;
+        self.outgoing = outgoing;
+        self.sent = Some(id);
+        self.turn_requested = true;
+        self.sync_status().await;
+        Ok(())
+    }
+
+    // What the agent about to get a message missed, with its line in the timeline.
+    async fn hand_off(&mut self, setup: &Setup) -> Result<Option<String>, HostError> {
+        let Some(running) = &self.session else {
+            return Ok(None);
+        };
+        let session_id = running.session.id;
+        let (copied, lookup) = (running.copied, running.mcp.is_some());
+        let conversation = running.session.harness_session_id.clone();
+        let to = setup.agent();
+        let own = |session: &Session| {
+            session.id == session_id
+                || (conversation.is_some()
+                    && session.harness == to.harness
+                    && session.harness_session_id == conversation)
+        };
+        if copied || handoff::knows_any(&self.state, own) {
+            self.inherited = None;
+        } else {
+            self.look_up_inherited().await?;
+        }
+        let inherited = self.inherited.as_ref().and_then(Option::as_ref);
+        let Some(missed) = handoff::missed(&self.state, own, inherited) else {
+            return Ok(None);
+        };
+        let from = missed.from.clone();
+        let stayed = from.is(&to);
+        let name = match stayed {
+            true => None,
+            false => {
+                let id = from.harness.clone();
+                let info = (self.shared).with(move |core| core.harness(&id).map(|h| h.info()));
+                Some(agent_name(&from, info.await?.as_ref()))
+            }
+        };
+        let Some(told) = handoff::tell(&missed, name.as_deref(), lookup) else {
+            return Ok(None);
+        };
+        if !stayed || missed.shows() {
+            let reason = match missed.inherited {
+                true => HandoffReason::Forked,
+                false if !stayed => HandoffReason::Switched,
+                false => HandoffReason::Lost,
+            };
+            self.emit_handoff(Handoff {
+                reason,
+                from: from.harness,
+                from_model: from.model,
+                to: to.harness,
+                to_model: to.model,
+                native: false,
+                omitted: told.omitted,
+            })
+            .await?;
+        }
+        Ok(Some(told.text))
+    }
+
+    // Takes the place of one whose message came to nothing. It has a turn to itself, so it can be
+    // withdrawn.
+    async fn emit_handoff(&mut self, handoff: Handoff) -> Result<(), HostError> {
+        let Some(running) = &self.session else {
+            return Ok(());
+        };
+        let mut item = Item::new(
+            running.session.id,
+            Some(TurnId::generate()),
+            ItemStatus::Completed,
+            ItemKind::Handoff(handoff),
+        );
+        if let Some(unused) = handoff::unused(&self.state) {
+            item.id = unused.id;
+            item.turn_id = unused.turn_id;
+        }
+        self.emit(ThreadEvent::ItemCompleted(item)).await
+    }
+
+    async fn look_up_inherited(&mut self) -> Result<(), HostError> {
+        if self.inherited.is_none() {
+            let thread_id = self.thread_id;
+            let inherited = (self.shared)
+                .with(move |core| core.inherited(thread_id))
+                .await??;
+            self.inherited = Some(inherited);
         }
         Ok(())
     }
 
+    // The message it was sent goes to a new session, which is told what the lost one knew.
+    async fn conversation_lost(&mut self) {
+        let Some(running) = &self.session else {
+            return;
+        };
+        tracing::warn!(
+            thread_id = %self.thread_id,
+            conversation = running.continues.as_deref(),
+            "the harness no longer has the conversation"
+        );
+        self.lost.extend(running.continues.clone());
+        self.resending = self.outgoing.is_some() && self.stopping.is_none();
+        if let Some(turn) = self.state.active_turn
+            && (self.resending || self.take_back)
+        {
+            let turn_id = turn.turn_id;
+            self.emit_logged(ThreadEvent::TurnWithdrawn { turn_id })
+                .await;
+            self.checkpoints.forget().await;
+        }
+        self.end_session(EndReason::Stopped).await;
+    }
+
+    async fn resend(&mut self) {
+        let Some(outgoing) = self.outgoing.take() else {
+            self.resending = false;
+            return;
+        };
+        let Outgoing {
+            id,
+            content,
+            suggest,
+            steers,
+        } = outgoing;
+        let sent = self.send_message(id, content.clone(), suggest).await;
+        self.resending = false;
+        if let Err(error) = sent {
+            tracing::error!(thread_id = %self.thread_id, %error, "couldn't send a message again");
+            return self.unsent(id, content, steers, error).await;
+        }
+        for (id, content) in steers {
+            let again = self.outgoing.is_some().then(|| content.clone());
+            match self.send_input(HarnessInput::Steer { id, content }) {
+                Ok(()) => {
+                    if let (Some(outgoing), Some(content)) = (&mut self.outgoing, again) {
+                        outgoing.steers.push((id, content));
+                    }
+                }
+                Err(error) => {
+                    tracing::error!(thread_id = %self.thread_id, %error, "couldn't send a message again");
+                }
+            }
+        }
+    }
+
+    // Its turn was withdrawn, so without this the messages would be gone.
+    async fn unsent(
+        &mut self,
+        id: ItemId,
+        content: Vec<ContentBlock>,
+        steers: Vec<(ItemId, Vec<ContentBlock>)>,
+        error: HostError,
+    ) {
+        let Some(session_id) = self.state.sessions.last().map(|session| session.id) else {
+            return;
+        };
+        let turn_id = Some(TurnId::generate());
+        let item = |kind| Item::new(session_id, turn_id, ItemStatus::Completed, kind);
+        let mut items: Vec<Item> = (std::iter::once((id, content)).chain(steers))
+            .map(|(id, content)| Item {
+                id,
+                ..item(ItemKind::UserMessage { content })
+            })
+            .collect();
+        items.push(item(ItemKind::Error {
+            message: error.to_string(),
+        }));
+        for item in items {
+            self.emit_logged(ThreadEvent::ItemCompleted(item)).await;
+        }
+        self.errored = true;
+        self.sync_status().await;
+    }
+
     // Only the running session's agent can ask, during one of its turns. Full access, or the
-    // tool allowed for the session, goes ahead without asking.
+    // tool allowed for the session, goes ahead without asking, unless the agent asks by itself.
     async fn ask(&mut self, ask: Ask) -> Result<Asked, HostError> {
         let running = self.asking_session(&ask)?;
-        if running.config.access == Some(Access::FullAccess) || self.allowed.contains(ask.tool) {
+        let allowed =
+            running.config.access == Some(Access::FullAccess) || self.allowed.contains(ask.tool);
+        if allowed && ask.action.is_none() {
             return Ok(Asked::Allowed);
         }
         let (reply, answer) = oneshot::channel();
@@ -733,6 +1047,10 @@ impl Owner {
             requested_at: Timestamp::now(),
             questions: Vec::new(),
             secret,
+            action: ask.action,
+            reason: None,
+            once: false,
+            computer_use: ask.computer_use,
         };
         let approval_id = approval.id;
         self.asks.insert(approval_id, waiter);
@@ -748,7 +1066,7 @@ impl Owner {
     async fn provide_secret(
         &mut self,
         approval_id: ApprovalId,
-        secret: Secret,
+        secret: SecretAnswer,
     ) -> Result<(), HostError> {
         match self.asks.get(&approval_id) {
             Some(Waiter::Secret(reply)) if reply.is_closed() => {
@@ -767,14 +1085,20 @@ impl Owner {
                 ));
             }
         }
-        let secrets = self.secrets.clone();
-        let file = tokio::task::spawn_blocking(move || secrets.store(&secret))
-            .await
-            .map_err(|_| HostError::Stopped)?
-            .map_err(HostError::Secret)
-            .inspect_err(|error| {
-                tracing::warn!(thread_id = %self.thread_id, error = ?error, "couldn't save a secret");
-            })?;
+        let (path, file) = match secret {
+            SecretAnswer::Saved(path) => (path, None),
+            SecretAnswer::Value(secret) => {
+                let secrets = self.secrets.clone();
+                let file = tokio::task::spawn_blocking(move || secrets.store(&secret))
+                    .await
+                    .map_err(|_| HostError::Stopped)?
+                    .map_err(HostError::Secret)
+                    .inspect_err(|error| {
+                        tracing::warn!(thread_id = %self.thread_id, error = ?error, "couldn't save a secret");
+                    })?;
+                (file.path().to_owned(), Some(file))
+            }
+        };
         self.emit(ThreadEvent::ApprovalResolved {
             approval_id,
             decision: ApprovalDecision::Allow,
@@ -783,9 +1107,9 @@ impl Owner {
         .await?;
         if let Some(Waiter::Secret(reply)) = self.asks.remove(&approval_id)
             && let Some(running) = &mut self.session
-            && reply.send(file.path().to_owned()).is_ok()
+            && reply.send(path).is_ok()
         {
-            running.secrets.push(file);
+            running.secrets.extend(file);
         }
         Ok(())
     }
@@ -827,6 +1151,7 @@ impl Owner {
             stopping.waiting.push(reply);
             return;
         }
+        self.shared.computer.halt(self.thread_id);
         let sent = running.input.try_send(HarnessInput::Stop);
         self.stopping = Some(Stopping {
             deadline: Instant::now() + self.stop_grace,
@@ -835,6 +1160,32 @@ impl Owner {
         if let Err(mpsc::error::TrySendError::Closed(_)) = sent {
             self.end_session(EndReason::Stopped).await;
         }
+    }
+
+    async fn stop_for_update(&mut self) -> bool {
+        self.flush();
+        let working = matches!(
+            self.current_status(),
+            ThreadStatus::Running | ThreadStatus::AwaitingApproval
+        );
+        if let Some(running) = &self.session {
+            let _ = running.input.try_send(HarnessInput::Stop);
+        }
+        // Streamed text isn't stored until its item is whole, and nobody will finish these.
+        let unfinished = (self.state.items.iter())
+            .filter(|item| item.status == ItemStatus::InProgress)
+            .cloned()
+            .collect::<Vec<_>>();
+        for mut item in unfinished {
+            item.status = ItemStatus::Interrupted;
+            self.emit_logged(ThreadEvent::ItemCompleted(item)).await;
+        }
+        self.end_session(match working {
+            true => EndReason::Updated,
+            false => EndReason::Stopped,
+        })
+        .await;
+        working
     }
 
     // `try_send`: waiting here while the harness waits for us to read its output would hang
@@ -867,16 +1218,10 @@ impl Owner {
         Ok(())
     }
 
-    async fn run_config(&self) -> Result<(RunConfig, AutoCompact), HostError> {
+    // Looked up for each message: the thread may have gone to another model since the last.
+    async fn setup(&self) -> Result<Setup, HostError> {
         let thread_id = self.thread_id;
-        let harness_id = self.harness_id.clone();
-        (self
-            .shared
-            .with(move |core| {
-                let config = core.run_config(thread_id)?;
-                Some((config, core.auto_compact(&harness_id)))
-            })
-            .await?)
+        (self.shared.with(move |core| core.setup(thread_id)).await?)
             .ok_or_else(|| HostError::NotFound(format!("thread {thread_id}")))
     }
 
@@ -901,57 +1246,71 @@ impl Owner {
     // A session up on an old config goes now rather than at the message, unless something in
     // it still waits for the user.
     async fn prepare(&mut self, suggest: bool) -> Result<(), HostError> {
-        let (config, auto_compact) = self.run_config().await?;
+        let setup = self.setup().await?;
         if let Some(running) = &self.session {
-            if !running.needs_restart(&config, suggest, auto_compact)
-                || !self.state.pending_approvals.is_empty()
-            {
+            if !running.needs_restart(&setup, suggest) || !self.state.pending_approvals.is_empty() {
                 return Ok(());
             }
             self.end_idle_session().await;
         }
-        let spec = self.launch_spec(config, suggest, auto_compact)?;
+        let spec = self.launch_spec(&setup, suggest).await?;
         warm::prepare(&self.shared, spec, false).await
     }
 
-    fn launch_spec(
-        &self,
-        config: RunConfig,
-        suggest: bool,
-        auto_compact: AutoCompact,
-    ) -> Result<LaunchSpec, HostError> {
-        let Some(harness) = self.harness.clone() else {
+    async fn launch_spec(&mut self, setup: &Setup, suggest: bool) -> Result<LaunchSpec, HostError> {
+        let Some(harness) = setup.harness.clone() else {
             return Err(HostError::InvalidState(format!(
                 "harness {} is not available",
-                self.harness_id
+                setup.harness_id
             )));
         };
+        let (resume, fork) = self.conversation(&setup.agent()).await?;
         Ok(LaunchSpec {
             thread_id: self.thread_id,
             project_id: self.project_id,
-            harness_id: self.harness_id.clone(),
+            harness_id: setup.harness_id.clone(),
             harness,
             cwd: self.cwd.clone(),
             attachments_dir: self.attachments_dir.clone(),
-            resume: (self.state.sessions.iter().rev()).find_map(|s| s.harness_session_id.clone()),
-            config,
+            resume,
+            fork,
+            config: setup.config.clone(),
             mcp: self.mcp.clone(),
             suggest,
-            auto_compact,
+            auto_compact: setup.auto_compact,
+            computer_use: setup.computer_use,
         })
     }
 
-    async fn start_session(
-        &mut self,
-        config: RunConfig,
-        suggest: bool,
-        auto_compact: AutoCompact,
-    ) -> Result<(), HostError> {
-        let spec = self.launch_spec(config, suggest, auto_compact)?;
+    // The model's conversation to go on with, and whether in a copy of it: its last one here, or
+    // the one this thread continues if nothing has been said here yet.
+    async fn conversation(&mut self, agent: &Agent) -> Result<(Option<String>, bool), HostError> {
+        let last = (self.state.sessions.iter().rev())
+            .filter(|session| session.is_with(&agent.harness, agent.model.as_deref()))
+            .filter_map(|session| session.harness_session_id.as_ref())
+            .find(|id| !self.lost.contains(*id));
+        if let Some(last) = last {
+            return Ok((Some(last.clone()), false));
+        }
+        if handoff::started(&self.state) {
+            return Ok((None, false));
+        }
+        self.look_up_inherited().await?;
+        let native = (self.inherited.as_ref().and_then(Option::as_ref))
+            .filter(|inherited| inherited.agent.is(agent))
+            .and_then(|inherited| inherited.native.clone())
+            .filter(|id| !self.lost.contains(id));
+        let fork = native.is_some();
+        Ok((native, fork))
+    }
+
+    async fn start_session(&mut self, setup: &Setup, suggest: bool) -> Result<(), HostError> {
+        let spec = self.launch_spec(setup, suggest).await?;
+        let (continues, copied) = (spec.resume.clone(), spec.fork);
         let (launched, early) = warm::take_or_launch(&self.shared, spec).await?;
         tracing::info!(
             thread_id = %self.thread_id,
-            harness = %self.harness_id,
+            harness = %setup.harness_id,
             early_ms = early.then(|| launched.at.elapsed().as_millis() as u64),
             "session started"
         );
@@ -959,9 +1318,10 @@ impl Owner {
         let mut session = Session {
             id: launched.session_id,
             thread_id: self.thread_id,
-            harness: self.harness_id.clone(),
+            harness: setup.harness_id.clone(),
             harness_session_id: None,
             model: None,
+            picked_model: launched.config.model.clone(),
             started_at: Timestamp::now(),
             ended_at: None,
             end_reason: None,
@@ -987,13 +1347,29 @@ impl Owner {
             config: launched.config,
             suggest: launched.suggest,
             auto_compact: launched.auto_compact,
+            computer_use: launched.computer_use,
+            continues,
+            copied,
             input: launched.input,
             output,
-            _mcp: launched.grant,
+            mcp: launched.grant,
             secrets: Vec::new(),
         });
         for output in later {
             self.on_output(Some(output)).await;
+        }
+        if copied && self.session.is_some() {
+            let Agent { harness, model } = setup.agent();
+            self.emit_handoff(Handoff {
+                reason: HandoffReason::Forked,
+                from: harness.clone(),
+                from_model: model.clone(),
+                to: harness,
+                to_model: model,
+                native: true,
+                omitted: 0,
+            })
+            .await?;
         }
         Ok(())
     }
@@ -1007,6 +1383,14 @@ impl Owner {
             }
             Some(HarnessOutput::Event(ThreadEvent::ItemCompleted(item)))
                 if self.idle_compaction == Some(item.id) => {}
+            Some(HarnessOutput::Event(event @ ThreadEvent::TurnStarted { turn_id, .. })) => {
+                self.shared.computer.begin_turn(self.thread_id);
+                self.emit_logged(event).await;
+                // Nobody sent the message of an idle compaction, and it changes no files.
+                if self.idle_compaction.is_none() {
+                    self.checkpoints.start(turn_id).await;
+                }
+            }
             Some(HarnessOutput::Event(event)) => {
                 let ThreadEvent::TurnCompleted {
                     turn_id, outcome, ..
@@ -1014,11 +1398,17 @@ impl Owner {
                 else {
                     return self.emit_logged(event).await;
                 };
+                self.shared.computer.end_turn(self.thread_id);
                 let take_back = std::mem::take(&mut self.take_back);
                 let withdrawn = match outcome {
                     TurnOutcome::Interrupted if take_back => self.withdraw(turn_id).await,
                     _ => None,
                 };
+                // Before the event, so whoever sees the turn end finds both, and what changed.
+                match withdrawn {
+                    Some(_) => self.checkpoints.forget().await,
+                    None => self.end_checkpoints().await,
+                }
                 self.emit_logged(event).await;
                 self.deny_asks().await;
                 if let Some(message) = withdrawn
@@ -1046,6 +1436,7 @@ impl Owner {
                     self.emit_logged(ThreadEvent::SessionStarted(session)).await;
                 }
             }
+            Some(HarnessOutput::Lost) => self.conversation_lost().await,
             Some(HarnessOutput::Exited(reason)) => self.end_session(reason).await,
             None => {
                 let reason = EndReason::Crashed {
@@ -1054,6 +1445,13 @@ impl Owner {
                 };
                 self.end_session(reason).await;
             }
+        }
+    }
+
+    async fn end_checkpoints(&mut self) {
+        if let Some((turn_id, changes)) = self.checkpoints.end().await {
+            self.emit_logged(ThreadEvent::TurnChanged { turn_id, changes })
+                .await;
         }
     }
 
@@ -1068,6 +1466,17 @@ impl Owner {
                 tracing::error!(thread_id = %self.thread_id, %error, "couldn't withdraw a turn");
             })
             .ok()?;
+        // Its message is gone, so the next one hands over anew.
+        if let Some(Item {
+            turn_id: Some(turn_id),
+            kind: ItemKind::Handoff(Handoff { native: false, .. }),
+            ..
+        }) = self.state.items.last()
+        {
+            let turn_id = *turn_id;
+            self.emit_logged(ThreadEvent::TurnWithdrawn { turn_id })
+                .await;
+        }
         Some(message)
     }
 
@@ -1094,10 +1503,15 @@ impl Owner {
         let Some(running) = self.session.take() else {
             return;
         };
+        self.shared.computer.end_session(self.thread_id);
         // The reducer drops the session's approvals; their waiters get no answer, a denial.
         self.asks.clear();
         self.allowed.clear();
         self.take_back = false;
+        if !self.resending {
+            self.outgoing = None;
+        }
+        self.end_checkpoints().await;
         let event = ThreadEvent::SessionEnded {
             session_id: running.session.id,
             reason,
@@ -1174,6 +1588,7 @@ impl Owner {
             }
             ThreadEvent::TurnCompleted { outcome, .. } => {
                 self.turn_requested = false;
+                self.outgoing = None;
                 let unasked = self.idle_compaction.take().is_some();
                 self.errored = *outcome == TurnOutcome::Failed && !unasked;
             }
@@ -1200,7 +1615,7 @@ impl Owner {
         if !self.state.pending_approvals.is_empty() {
             ThreadStatus::AwaitingApproval
         } else if self.idle_compaction.is_none()
-            && (self.state.active_turn.is_some() || self.turn_requested)
+            && (self.state.active_turn.is_some() || self.turn_requested || self.resending)
         {
             ThreadStatus::Running
         } else if self.errored {
@@ -1254,6 +1669,17 @@ async fn next_output(session: &mut Option<Running>) -> Option<HarnessOutput> {
         Some(running) => running.output.recv().await,
         None => std::future::pending().await,
     }
+}
+
+// As "Opus 5.5 (Claude Code)".
+fn agent_name(agent: &Agent, info: Option<&HarnessInfo>) -> String {
+    let harness = info.map_or_else(|| agent.harness.to_string(), |info| info.name.clone());
+    let Some(id) = &agent.model else {
+        return harness;
+    };
+    let model = info.and_then(|info| info.models.iter().find(|model| model.id == *id));
+    let label = model.map_or(id, |model| &model.label);
+    format!("{label} ({harness})")
 }
 
 fn merge_info(session: &mut Session, harness_session_id: Option<String>, model: Option<String>) {

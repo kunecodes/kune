@@ -4,7 +4,7 @@ The global color theme. Read it with `cx.theme()` (the `ActiveTheme` trait); in 
 
 ## Map
 
-- `src/lib.rs`: `Theme`, `ThemeColors` (the UI), `SyntaxColors` (code in [`markdown`](markdown.md) and [`diff`](diff.md)), the `THEMES` table, `init`, `resolve`, and in debug builds `watch`.
+- `src/lib.rs`: `Theme`, `ThemeColors` (the UI), `SyntaxColors` (code in [`markdown`](markdown.md) and [`diff`](diff.md)), `TerminalColors` (the 16 colors of a [`terminal`](terminal.md)), the `THEMES` table, `init`, `resolve`, and in debug builds `watch`.
 - `assets/themes/*.json`: the themes, embedded through `THEMES`.
 
 ## How it works
@@ -15,7 +15,7 @@ Pick a color by its role: `bg` is the window, `surface` panels and cards, `raise
 
 ## Changing things
 
-- **A color**: a field in `ThemeColors` or `SyntaxColors`, and its camelCase key in every theme file. If `Text` and `Icon` should take it, also a role in `Color` (`crates/ui/src/color.rs`).
+- **A color**: a field in `ThemeColors`, `SyntaxColors` or `TerminalColors`, and its camelCase key in every theme file. If `Text` and `Icon` should take it, also a role in `Color` (`crates/ui/src/color.rs`).
 - **A theme**: a JSON file and its `THEMES` entry. The picker in the settings lists it by itself.
 
 ## Gotchas

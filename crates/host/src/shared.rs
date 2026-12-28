@@ -2,27 +2,55 @@ use std::{
     collections::HashMap,
     panic,
     path::PathBuf,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use protocol::{
-    HarnessId, HarnessInfo, HarnessStatus, Hidden, HostEvent, HostState, NewSession, RunConfig,
-    Thread, ThreadId, ThreadStatus, Timestamp,
+    EndReason, HarnessId, HarnessInfo, HarnessStatus, Hidden, HostEvent, HostState, NewSession,
+    RunConfig, Thread, ThreadId, ThreadStatus, Timestamp,
 };
 use tokio::sync::broadcast;
 
 use crate::{
     HostError, Store, StoreError,
-    harness::{AutoCompact, Harness},
+    computer::Computer,
+    handoff::{Agent, Inherited},
+    harness::{AutoCompact, ENDED_BY_WINDOWS, Harness},
     providers::ActiveSignIn,
     secrets::Secrets,
+    terminals::{Shell, Terminals},
     thread::{OwnerSpec, ThreadHandle},
     warm::{self, LaunchSpec},
     worktrees::{WorktreeConfig, WorktreeLock},
 };
 
 const EVENT_CAPACITY: usize = 256;
+// How many threads back one continued from another, and so on, is told of.
+const MAX_INHERITED: usize = 8;
+
+// What a thread's next message runs on.
+pub(crate) struct Setup {
+    pub harness_id: HarnessId,
+    pub harness: Option<Arc<dyn Harness>>,
+    // Fitted to the harness.
+    pub config: RunConfig,
+    pub auto_compact: AutoCompact,
+    // Whether its agent has the tools to use this device's apps.
+    pub computer_use: bool,
+}
+
+impl Setup {
+    pub fn agent(&self) -> Agent {
+        Agent {
+            harness: self.harness_id.clone(),
+            model: self.config.model.clone(),
+        }
+    }
+}
 
 pub(crate) struct Core {
     pub store: Store,
@@ -32,8 +60,14 @@ pub(crate) struct Core {
     statuses: HashMap<HarnessId, HarnessStatus>,
     pub sign_ins: HashMap<HarnessId, ActiveSignIn>,
     next_sign_in: u64,
+    // When each harness was last asked for its usage, answered or not.
+    pub usage_checks: HashMap<HarnessId, Timestamp>,
     owners: HashMap<ThreadId, ThreadHandle>,
     pub warm: warm::Pool,
+    pub terminals: Terminals,
+    pub computer: Computer,
+    // What terminals run; `None` is this device's usual one.
+    pub shell: Option<Shell>,
     pub attachments_dir: PathBuf,
     pub secrets: Secrets,
     pub worktrees: WorktreeConfig,
@@ -74,10 +108,14 @@ impl Core {
             statuses: HashMap::new(),
             sign_ins: HashMap::new(),
             next_sign_in: 0,
+            usage_checks: HashMap::new(),
             owners: HashMap::new(),
             auto_compact: HashMap::new(),
             compact_idle: false,
             warm: warm::Pool::default(),
+            terminals: Terminals::default(),
+            computer: Computer::default(),
+            shell: None,
             attachments_dir,
             secrets,
             worktrees,
@@ -100,12 +138,49 @@ impl Core {
         }
     }
 
-    pub fn run_config(&self, thread_id: ThreadId) -> Option<RunConfig> {
-        let thread = self.state.threads.iter().find(|t| t.id == thread_id)?;
-        Some(match self.harnesses.get(&thread.harness) {
-            Some(harness) => harness.info().fit(&thread.config),
-            None => thread.config.clone(),
+    pub fn thread(&self, thread_id: ThreadId) -> Option<&Thread> {
+        self.state.threads.iter().find(|t| t.id == thread_id)
+    }
+
+    pub fn setup(&self, thread_id: ThreadId) -> Option<Setup> {
+        let thread = self.thread(thread_id)?;
+        let harness = self.harness(&thread.harness);
+        Some(Setup {
+            config: match &harness {
+                Some(harness) => harness.info().fit(&thread.config),
+                None => thread.config.clone(),
+            },
+            harness,
+            harness_id: thread.harness.clone(),
+            auto_compact: self.auto_compact(&thread.harness),
+            computer_use: self.computer.is_on(),
         })
+    }
+
+    // What a thread made with `ForkThread` continues, as far as it's still there.
+    pub fn inherited(&self, thread_id: ThreadId) -> Result<Option<Inherited>, StoreError> {
+        let mut chain = Vec::new();
+        let mut next = self.thread(thread_id);
+        while let Some(thread) = next
+            && let Some(from) = thread.forked_from
+            && let Some(source) = self.thread(from.thread_id)
+            && chain.len() < MAX_INHERITED
+        {
+            chain.push((thread, from.turn_id, source));
+            next = Some(source);
+        }
+        let mut inherited: Option<Inherited> = None;
+        for (thread, turn, source) in chain.into_iter().rev() {
+            let folder = |thread: &Thread| thread.worktree.as_ref().map(|tree| tree.path.clone());
+            inherited = Some(Inherited::new(
+                inherited.map_or_else(Vec::new, |earlier| earlier.parts),
+                self.store.thread_state(source.id)?,
+                turn,
+                source.harness.clone(),
+                folder(thread) == folder(source),
+            ));
+        }
+        Ok(inherited)
     }
 
     /// Call once the change is in the store, so no client sees what a crash would lose.
@@ -207,6 +282,7 @@ impl Core {
         })?;
         Ok(LaunchSpec {
             auto_compact: self.auto_compact(&new.harness),
+            computer_use: self.computer.is_on(),
             thread_id,
             project_id: new.project_id,
             harness_id: new.harness,
@@ -215,6 +291,7 @@ impl Core {
             cwd: project.root.as_path().to_owned(),
             attachments_dir: self.attachments_dir.clone(),
             resume: None,
+            fork: false,
             mcp: self.mcp.clone(),
             suggest,
         })
@@ -245,8 +322,6 @@ impl Core {
         let spec = OwnerSpec {
             thread_id,
             project_id: thread.project_id,
-            harness_id: thread.harness.clone(),
-            harness: self.harnesses.get(&thread.harness).cloned(),
             cwd,
             status: thread.status,
             attachments_dir: self.attachments_dir.clone(),
@@ -295,10 +370,12 @@ impl Core {
 // approval is idle now.
 pub(crate) fn set_idle(store: &Store, threads: &mut [Thread]) -> Result<(), StoreError> {
     for thread in threads {
-        if matches!(
-            thread.status,
-            ThreadStatus::Running | ThreadStatus::AwaitingApproval
-        ) {
+        let idle = match thread.status {
+            ThreadStatus::Running | ThreadStatus::AwaitingApproval => true,
+            ThreadStatus::Errored => ended_by_windows(store, thread.id),
+            _ => false,
+        };
+        if idle {
             thread.status = ThreadStatus::Idle;
             store.put_thread(thread)?;
         }
@@ -306,19 +383,47 @@ pub(crate) fn set_idle(store: &Store, threads: &mut [Thread]) -> Result<(), Stor
     Ok(())
 }
 
+// Up to 0.1.0-preview.1, a Windows shutdown was stored as a crash.
+fn ended_by_windows(store: &Store, thread_id: ThreadId) -> bool {
+    let Ok(state) = store.thread_state(thread_id) else {
+        return false;
+    };
+    let reason = state.sessions.last().and_then(|s| s.end_reason.as_ref());
+    matches!(reason, Some(EndReason::Crashed { code, .. }) if *code == Some(ENDED_BY_WINDOWS))
+}
+
 #[derive(Clone)]
-pub(crate) struct Shared(Arc<Mutex<Core>>);
+pub(crate) struct Shared {
+    core: Arc<Mutex<Core>>,
+    pub computer: Computer,
+    // Outside the lock: threads read it while the runtime goes down.
+    closing: Arc<AtomicBool>,
+}
 
 impl Shared {
     pub fn new(core: Core) -> Self {
-        Self(Arc::new(Mutex::new(core)))
+        Self {
+            computer: core.computer.clone(),
+            core: Arc::new(Mutex::new(core)),
+            closing: Arc::default(),
+        }
+    }
+
+    // Before the runtime goes, and the sessions' tasks with it, in any order.
+    pub fn close(&self) {
+        self.closing.store(true, Ordering::Release);
+        self.computer.set(None);
+    }
+
+    pub fn is_closing(&self) -> bool {
+        self.closing.load(Ordering::Acquire)
     }
 
     pub async fn with<R: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Core) -> R + Send + 'static,
     ) -> Result<R, HostError> {
-        let core = self.0.clone();
+        let core = self.core.clone();
         let task = tokio::task::spawn_blocking(move || {
             f(&mut core.lock().unwrap_or_else(PoisonError::into_inner))
         });
@@ -334,14 +439,26 @@ impl Shared {
         self.with(move |core| core.owner(thread_id, shared)).await?
     }
 
+    pub fn close_terminals(&self) {
+        let core = self.core.lock().unwrap_or_else(PoisonError::into_inner);
+        let terminals = core.terminals.clone();
+        drop(core);
+        terminals.close_all();
+    }
+
     /// Skipped if a task that outlived the runtime still holds the lock.
-    pub fn checkpoint(&self) {
-        let Ok(core) = self.0.try_lock() else {
-            tracing::warn!("store busy at shutdown, skipping the WAL checkpoint");
+    pub fn close_store(&self) {
+        let Ok(mut core) = self.core.try_lock() else {
+            tracing::warn!("store busy at shutdown, leaving it open");
             return;
         };
         if let Err(error) = core.store.checkpoint() {
             tracing::error!(%error, "failed to checkpoint the store");
+        }
+        // The core outlives the host's thread, and an open file couldn't be replaced on Windows.
+        match Store::open_in_memory() {
+            Ok(empty) => core.store = empty,
+            Err(error) => tracing::error!(%error, "failed to close the store"),
         }
     }
 }

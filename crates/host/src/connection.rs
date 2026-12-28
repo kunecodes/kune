@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use identity::Identity;
 use protocol::{
     ClientMessage, Command, ErrorCode, FileRoot, HostEvent, HostMessage, ProtocolError,
-    ProtocolVersion, Seq, Stream, ThreadId,
+    ProtocolVersion, Seq, Stream, TerminalId, ThreadId,
 };
 use tokio::{
     sync::{
@@ -89,8 +89,12 @@ pub(crate) async fn serve(peer: Peer, caller: Caller, identity: Arc<Identity>, c
         "client connected"
     );
 
+    let Ok(terminals) = core.with(|core| core.terminals.clone()).await else {
+        return;
+    };
     let mut host_events = None;
     let mut threads: HashMap<ThreadId, Forward> = HashMap::new();
+    let mut terminal_output: HashMap<TerminalId, Forward> = HashMap::new();
     let mut watches: HashMap<FileRoot, Watch> = HashMap::new();
     let mut heads: HashMap<FileRoot, HeadWatch> = HashMap::new();
     loop {
@@ -99,10 +103,18 @@ pub(crate) async fn serve(peer: Peer, caller: Caller, identity: Arc<Identity>, c
                 let Some(message) = message else { break };
                 match message {
                     ClientMessage::Request { id, command } => {
-                        if let Command::ListDirectory { root, path } = &command
-                            && let Some(watch) = watches.get_mut(root)
-                        {
-                            watch.listed(path);
+                        match &command {
+                            Command::ListDirectory { root, path } => {
+                                if let Some(watch) = watches.get_mut(root) {
+                                    watch.listed(path);
+                                }
+                            }
+                            Command::ReadFile { root, path } => {
+                                if let Some(watch) = watches.get_mut(root) {
+                                    watch.listed(path.rsplit_once('/').map_or("", |(dir, _)| dir));
+                                }
+                            }
+                            _ => {}
                         }
                         let (tx, core) = (tx.clone(), core.clone());
                         tokio::spawn(async move {
@@ -159,6 +171,23 @@ pub(crate) async fn serve(peer: Peer, caller: Caller, identity: Arc<Identity>, c
                     }
                     ClientMessage::Unsubscribe { stream: Stream::Git { root } } => {
                         heads.remove(&root);
+                        None
+                    }
+                    ClientMessage::Subscribe { stream: Stream::Terminal { terminal_id }, since } => {
+                        let forward = terminals.clone().forward(terminal_id, since, tx.clone());
+                        terminal_output.insert(terminal_id, Forward(tokio::spawn(forward)));
+                        None
+                    }
+                    ClientMessage::Unsubscribe { stream: Stream::Terminal { terminal_id } } => {
+                        terminal_output.remove(&terminal_id);
+                        None
+                    }
+                    ClientMessage::TerminalInput { terminal_id, data } => {
+                        terminals.input(terminal_id, data);
+                        None
+                    }
+                    ClientMessage::ResizeTerminal { terminal_id, size } => {
+                        terminals.resize(terminal_id, size);
                         None
                     }
                     ClientMessage::Subscribe { .. } | ClientMessage::Unsubscribe { .. } => None,

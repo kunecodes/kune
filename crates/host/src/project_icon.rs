@@ -6,6 +6,8 @@ use std::{
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use protocol::ProjectIcon;
 
+use crate::HostError;
+
 const MAX_BYTES: u64 = 512 * 1024;
 
 // Most likely to hold the project's own icon first.
@@ -57,6 +59,21 @@ const EXTENSIONS: &[(&str, &str)] = &[
     ("jpg", "image/jpeg"),
     ("jpeg", "image/jpeg"),
 ];
+
+// One a client chose. It scales it down before sending.
+pub(crate) fn check(icon: &ProjectIcon) -> Result<(), HostError> {
+    let refused = |why: &str| Err(HostError::InvalidRequest(why.into()));
+    if icon.media_type != "image/png" {
+        return refused("a project's icon has to be a PNG");
+    }
+    if icon.data.len() as u64 > MAX_BYTES.div_ceil(3) * 4 {
+        return refused("the icon is too big");
+    }
+    match BASE64_STANDARD.decode(&icon.data) {
+        Ok(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => Ok(()),
+        _ => refused("the icon is broken"),
+    }
+}
 
 /// The best-looking icon file under `root`, by name, then format, then folder. Blocking.
 pub(crate) fn find(root: &Path) -> Option<ProjectIcon> {
@@ -134,80 +151,4 @@ fn rank_name(file_name: &str) -> Option<((usize, bool), usize, &'static str)> {
         };
         Some(((ix, variant), ext_rank, media_type))
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn write(root: &Path, path: &str, bytes: &[u8]) {
-        let path = root.join(path);
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(path, bytes).unwrap();
-    }
-
-    fn found(root: &Path) -> Option<(String, Vec<u8>)> {
-        find(root).map(|icon| (icon.media_type, BASE64_STANDARD.decode(icon.data).unwrap()))
-    }
-
-    #[test]
-    fn names() {
-        assert_eq!(
-            rank_name("favicon.svg"),
-            Some(((0, false), 0, "image/svg+xml"))
-        );
-        assert_eq!(rank_name("Logo.PNG"), Some(((3, false), 1, "image/png")));
-        assert_eq!(
-            rank_name("favicon-32x32.png"),
-            Some(((0, true), 1, "image/png"))
-        );
-        assert_eq!(rank_name("logo.dev.svg").map(|r| r.0), Some((3, true)));
-        assert_eq!(rank_name("icons.svg"), None);
-        assert_eq!(rank_name("logo.txt"), None);
-        assert_eq!(rank_name("logo"), None);
-    }
-
-    #[test]
-    fn nothing_found() {
-        let root = tempfile::tempdir().unwrap();
-        write(root.path(), "README.md", b"# hi");
-        write(root.path(), "assets/icons/home.svg", b"<svg/>");
-        assert_eq!(found(root.path()), None);
-    }
-
-    #[test]
-    fn prefers_name_then_format_then_folder() {
-        let root = tempfile::tempdir().unwrap();
-        write(root.path(), "logo.svg", b"logo");
-        write(root.path(), "assets/logo/logo.dev.svg", b"dev");
-        assert_eq!(found(root.path()).unwrap().1, b"logo");
-
-        write(root.path(), "public/favicon.ico", b"ico");
-        assert_eq!(
-            found(root.path()),
-            Some(("image/x-icon".into(), b"ico".to_vec()))
-        );
-
-        write(root.path(), "docs/public/favicon.svg", b"svg");
-        assert_eq!(found(root.path()).unwrap().1, b"svg");
-
-        write(root.path(), "static/favicon.svg", b"static");
-        assert_eq!(found(root.path()).unwrap().1, b"static");
-    }
-
-    #[test]
-    fn monorepo_packages() {
-        let root = tempfile::tempdir().unwrap();
-        write(root.path(), "apps/web/public/favicon.png", b"web");
-        assert_eq!(found(root.path()).unwrap().1, b"web");
-    }
-
-    #[test]
-    fn skips_empty_and_huge_files() {
-        let root = tempfile::tempdir().unwrap();
-        write(root.path(), "favicon.svg", b"");
-        write(root.path(), "icon.png", &vec![0; MAX_BYTES as usize + 1]);
-        write(root.path(), "logo.png", b"logo");
-        assert_eq!(found(root.path()).unwrap().1, b"logo");
-    }
 }

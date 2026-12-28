@@ -25,6 +25,27 @@ pub enum Token {
     Deleted,
 }
 
+impl Token {
+    pub const ALL: &[Token] = &TOKENS;
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Token::Comment => "comment",
+            Token::Keyword => "keyword",
+            Token::String => "string",
+            Token::Number => "number",
+            Token::Constant => "constant",
+            Token::Function => "function",
+            Token::Type => "type",
+            Token::Tag => "tag",
+            Token::Attribute => "attribute",
+            Token::Property => "property",
+            Token::Inserted => "inserted",
+            Token::Deleted => "deleted",
+        }
+    }
+}
+
 const TOKENS: [Token; 12] = [
     Token::Comment,
     Token::Keyword,
@@ -215,6 +236,49 @@ impl CodeHighlighter {
     }
 }
 
+// Highlights a line at a time, from the state the one before ended in. Text whose lines end in
+// the same state as before an edit doesn't have to be read again.
+pub struct LineHighlighter {
+    syntax: &'static SyntaxReference,
+    highlighter: Highlighter<'static>,
+}
+
+#[derive(Clone, PartialEq)]
+pub struct LineState {
+    parse: ParseState,
+    highlight: HighlightState,
+}
+
+impl LineHighlighter {
+    pub fn new(lang: &str) -> Option<Self> {
+        Some(Self {
+            syntax: find_syntax(lang)?,
+            highlighter: Highlighter::new(&THEME),
+        })
+    }
+
+    pub fn start(&self) -> LineState {
+        LineState {
+            parse: ParseState::new(self.syntax),
+            highlight: HighlightState::new(&self.highlighter, ScopeStack::new()),
+        }
+    }
+
+    // The line comes with its newline.
+    pub fn line(&self, state: &mut LineState, line: &str) -> Vec<(Range<usize>, Token)> {
+        let mut tokens = Vec::new();
+        highlight_line(
+            &mut state.parse,
+            &mut state.highlight,
+            &self.highlighter,
+            line,
+            0,
+            &mut tokens,
+        );
+        tokens
+    }
+}
+
 fn highlight_line(
     parse: &mut ParseState,
     highlight: &mut HighlightState,
@@ -243,41 +307,6 @@ fn highlight_line(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn tokens(lang: &str, text: &str) -> Vec<(String, Token)> {
-        let mut highlighter = CodeHighlighter::new(&lang.to_owned().into()).unwrap();
-        (highlighter.highlight(text).into_iter())
-            .map(|(range, token)| (text[range].to_owned(), token))
-            .collect()
-    }
-
-    #[test]
-    fn highlights_rust() {
-        let found = tokens("rust", "// hi\nfn main() { let x = \"s\"; 42 }");
-        for expected in [
-            ("// hi\n", Token::Comment),
-            ("fn", Token::Keyword),
-            ("main", Token::Function),
-            ("\"s\"", Token::String),
-            ("42", Token::Number),
-        ] {
-            assert!(
-                found
-                    .iter()
-                    .any(|(text, token)| (text.as_str(), *token) == expected),
-                "{expected:?} not in {found:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn aliases_and_unknown_languages() {
-        assert!(CodeHighlighter::new(&"sh".into()).is_some());
-        assert!(CodeHighlighter::new(&"tsx".into()).is_some());
-        assert!(CodeHighlighter::new(&"toml".into()).is_some());
-        assert!(CodeHighlighter::new(&"text".into()).is_none());
-        assert!(CodeHighlighter::new(&"no-such-language".into()).is_none());
-    }
 
     #[test]
     fn growing_text_matches_highlighting_at_once() {

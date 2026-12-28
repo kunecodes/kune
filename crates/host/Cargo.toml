@@ -2,21 +2,26 @@
 name = "host"
 version = "0.1.0"
 edition.workspace = true
+license.workspace = true
 
 [dependencies]
 base64.workspace = true
+computer_use = { path = "../computer_use" }
 file_search = { path = "../file_search" }
 git = { path = "../git" }
 identity = { path = "../identity" }
 imagesize.workspace = true
+jiff.workspace = true
 mcp = { path = "../mcp" }
 notify.workspace = true
 percent-encoding.workspace = true
+portable-pty.workspace = true
 protocol = { path = "../protocol" }
 rusqlite.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "sync", "macros", "process", "io-util", "time"] }
@@ -26,6 +31,9 @@ ureq.workspace = true
 usvg.workspace = true
 uuid.workspace = true
 which.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_System_Threading"] }

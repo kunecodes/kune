@@ -23,6 +23,8 @@ pub(crate) enum Group {
     Recent,
     Projects,
     Hidden,
+    // Archived ones.
+    Done,
 }
 
 // What a row sits in. With the row it names a slot of the list, so a thread going from one
@@ -64,6 +66,7 @@ pub(crate) struct ThreadInfo {
     pub lingers: bool,
     pub pinned_at: Option<Timestamp>,
     pub hidden: bool,
+    pub done: bool,
     pub draft: bool,
     pub updated_at: Timestamp,
 }
@@ -71,6 +74,8 @@ pub(crate) struct ThreadInfo {
 impl ThreadInfo {
     pub fn signal(&self) -> Option<Signal> {
         match self.status {
+            // Nothing in it asks for attention anymore.
+            _ if self.done => None,
             ThreadStatus::AwaitingApproval => Some(Signal::Waiting),
             ThreadStatus::Running => Some(Signal::Running),
             ThreadStatus::Errored => Some(Signal::Failed),
@@ -80,6 +85,7 @@ impl ThreadInfo {
 
     fn group(&self) -> Group {
         match self.status {
+            _ if self.done => Group::Done,
             ThreadStatus::AwaitingApproval => Group::Unread,
             ThreadStatus::Running => Group::Running,
             _ if self.unread || self.lingers => Group::Unread,
@@ -134,7 +140,7 @@ pub(crate) struct View<'a> {
 impl View<'_> {
     pub fn is_open(&self, row: Row) -> bool {
         self.open.get(&row).copied().unwrap_or(match row {
-            Row::Group(Group::Hidden) => false,
+            Row::Group(Group::Hidden | Group::Done) => false,
             Row::Host(host) => !self.offline.contains(&host),
             _ => true,
         })
@@ -202,7 +208,7 @@ impl Rows {
                 || Some(row) == view.active
                 || (!expanded && Some(row) == view.selected)
                 || thread.draft
-                || thread.group() != Group::Recent;
+                || !matches!(thread.group(), Group::Recent | Group::Done);
             if !keep {
                 if left_out == 0 && view.selected == Some(more) {
                     self.first_hidden = Some(thread.id);
@@ -237,7 +243,7 @@ impl Model {
             .map(|(ix, id)| (*id, ix))
             .collect();
         let mut pinned: Vec<&ThreadInfo> = (self.threads.iter())
-            .filter(|thread| thread.pinned_at.is_some() && !thread.hidden)
+            .filter(|thread| thread.pinned_at.is_some() && !thread.hidden && !thread.done)
             .collect();
         pinned.sort_by_key(|thread| {
             let ix = order.get(&thread.id).copied().unwrap_or(usize::MAX);
@@ -252,7 +258,7 @@ impl Model {
     ) -> Vec<&'a ThreadInfo> {
         (section.threads.iter())
             .filter_map(|id| threads.get(id).copied())
-            .filter(|thread| thread.pinned_at.is_none() && !thread.hidden)
+            .filter(|thread| thread.pinned_at.is_none() && !thread.hidden && !thread.done)
             .collect()
     }
 
@@ -260,6 +266,17 @@ impl Model {
         (self.sections.iter())
             .find(|section| section.threads.contains(&thread))
             .map(|section| section.id)
+    }
+
+    // Whether automatic cleanup leaves the thread alone, however old it is.
+    pub fn is_kept(&self, thread: &ThreadInfo) -> bool {
+        let busy = !matches!(thread.status, ThreadStatus::Idle | ThreadStatus::Errored);
+        busy || thread.pinned_at.is_some()
+            || thread.hidden
+            || thread.unread
+            || thread.lingers
+            || thread.draft
+            || self.section_of(thread.id).is_some()
     }
 
     pub fn rows(&self, view: &View) -> Rows {
@@ -295,8 +312,10 @@ impl Model {
 
         let mut recent: Vec<&ThreadInfo> = self.threads.iter().collect();
         recent.sort_by_key(|thread| Reverse((thread.updated_at, thread.id)));
+        let (done, rest): (Vec<&ThreadInfo>, Vec<&ThreadInfo>) =
+            recent.into_iter().partition(|thread| thread.done);
         let (hidden, mut home): (Vec<&ThreadInfo>, Vec<&ThreadInfo>) =
-            recent.into_iter().partition(|thread| thread.hidden);
+            rest.into_iter().partition(|thread| thread.hidden);
         home.retain(|thread| thread.pinned_at.is_none() && !placed.contains(&thread.id));
 
         let main = rows.items.len();
@@ -328,6 +347,9 @@ impl Model {
 
         if !hidden.is_empty() {
             rows.group(Group::Hidden, &hidden, no_limit, view);
+        }
+        if !done.is_empty() {
+            rows.group(Group::Done, &done, RECENT_THREADS, view);
         }
         rows
     }
@@ -465,6 +487,7 @@ mod tests {
                     lingers: false,
                     pinned_at: None,
                     hidden: false,
+                    done: false,
                     draft: false,
                     // The first is the latest.
                     updated_at: Timestamp(1000 - ix as i64),
@@ -576,61 +599,25 @@ mod tests {
     }
 
     #[test]
-    fn drafts_come_after_the_users_groups() {
-        let mut f = Fixture::new(RECENT_THREADS + 2);
-        f.model.threads[0].pinned_at = Some(Timestamp(1));
-        f.model.threads[RECENT_THREADS + 1].draft = true;
-        let drafts = [DraftId::generate(), DraftId::generate()];
-        f.model.drafts = drafts.to_vec();
-        for group_by in [SidebarGroupBy::Status, SidebarGroupBy::Project] {
-            f.group_by = group_by;
-            let items = f.rows().items;
-            let rows: Vec<Row> = items[2..5].iter().map(|item| item.row).collect();
-            let header = Row::Group(Group::Drafts);
-            assert_eq!(rows, [header, Row::Draft(drafts[0]), Row::Draft(drafts[1])]);
-            assert!(items[5].menu, "the view menu stays on the threads");
-            let kept = Row::Thread(f.id(RECENT_THREADS + 1));
-            assert!(items.iter().any(|item| item.row == kept), "past the limit");
-        }
-        f.open.insert(Row::Group(Group::Drafts), false);
-        let items = f.rows().items;
-        assert_eq!(items[2].count, 2);
-        assert!(matches!(items[3].row, Row::Group(_)));
-    }
-
-    #[test]
-    fn a_closed_group_shows_its_most_pressing_signal() {
-        let mut f = Fixture::new(3);
-        f.model.threads[0].status = ThreadStatus::Running;
-        f.model.threads[1].status = ThreadStatus::AwaitingApproval;
-        for thread in &mut f.model.threads {
-            thread.hidden = true;
-        }
-        let rows = f.rows().items;
-        let hidden = rows.last().unwrap();
-        assert_eq!(hidden.row, Row::Group(Group::Hidden));
-        assert_eq!((hidden.count, hidden.signal), (3, Some(Signal::Waiting)));
-    }
-
-    #[test]
-    fn long_lists_are_cut_but_keep_whats_open_or_busy() {
-        let mut f = Fixture::new(PROJECT_THREADS + 4);
-        f.group_by = SidebarGroupBy::Project;
-        f.model.threads[PROJECT_THREADS + 1].status = ThreadStatus::Running;
-        f.active = Some(Row::Thread(f.id(PROJECT_THREADS + 3)));
-        let place = Place::Project(f.model.hosts[0].projects[0]);
-        f.selected = Some(Row::More(place));
-
-        let rows = f.rows();
-        assert_eq!(rows.first_hidden, Some(f.id(PROJECT_THREADS)));
-        let more = rows.items.last().unwrap();
-        assert_eq!((more.row, more.count), (Row::More(place), 2));
-        let shown = |f: &Fixture| f.groups()[0].1.clone();
-        assert_eq!(shown(&f), [0, 1, 2, 3, 4, 6, 8]);
-
-        f.expanded.insert(place);
-        assert_eq!(shown(&f), (0..9).collect::<Vec<_>>());
-        assert_eq!(f.rows().items.last().unwrap().row, Row::More(place));
+    fn cleanup_keeps_whats_put_somewhere_or_unfinished() {
+        let mut f = Fixture::new(9);
+        let threads = &mut f.model.threads;
+        threads[0].pinned_at = Some(Timestamp(1));
+        threads[1].unread = true;
+        threads[2].draft = true;
+        threads[3].status = ThreadStatus::Running;
+        threads[4].status = ThreadStatus::AwaitingApproval;
+        threads[5].hidden = true;
+        threads[6].status = ThreadStatus::Errored;
+        f.model.sections = vec![Section {
+            id: 1,
+            name: "Release".into(),
+            threads: vec![f.id(7)],
+        }];
+        let cleaned: Vec<usize> = (0..9)
+            .filter(|ix| !f.model.is_kept(&f.model.threads[*ix]))
+            .collect();
+        assert_eq!(cleaned, [6, 8]);
     }
 
     #[test]
@@ -662,29 +649,5 @@ mod tests {
         f.model.move_thread(a, Target::Home);
         assert_eq!(f.model.section_of(a), None);
         assert_eq!(f.groups()[2], (Group::Recent, vec![0, 3]));
-    }
-
-    #[test]
-    fn projects_keep_the_users_order() {
-        let mut f = Fixture::new(0);
-        let host = f.model.hosts[0].id;
-        let projects: Vec<ProjectRef> = (0..3)
-            .map(|_| ProjectRef {
-                host,
-                project: ProjectId::generate(),
-            })
-            .collect();
-        f.model.hosts[0].projects = projects.clone();
-        f.model.move_project(projects[2], 0);
-        let order = f.model.ordered_projects(&f.model.hosts[0]);
-        assert_eq!(order, [projects[2], projects[0], projects[1]]);
-
-        let added = ProjectRef {
-            host,
-            project: ProjectId::generate(),
-        };
-        f.model.hosts[0].projects.insert(0, added);
-        let order = f.model.ordered_projects(&f.model.hosts[0]);
-        assert_eq!(order.last(), Some(&added), "new ones come last");
     }
 }

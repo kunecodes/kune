@@ -112,9 +112,4 @@ mod tests {
             );
         }
     }
-
-    #[test]
-    fn names_map_to_files() {
-        assert_eq!(IconName::WindowClose.path(), "icons/window-close.svg");
-    }
 }

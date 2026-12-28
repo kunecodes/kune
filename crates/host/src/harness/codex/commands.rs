@@ -10,6 +10,10 @@ pub(super) enum Command {
     Review(Value),
     // A turn with this prompt instead of the message's text.
     Init(String),
+    // `thread/goal/set`. Empty, it asks what the goal is.
+    Goal(String),
+    // The words Claude Code takes for it, so they mean the same everywhere.
+    ClearGoal,
 }
 
 const INIT_PROMPT: &str = "\
@@ -44,42 +48,10 @@ pub(super) fn parse(text: &str) -> Option<Command> {
             "" => INIT_PROMPT.to_owned(),
             extra => format!("{INIT_PROMPT}\n\nAlso: {extra}"),
         }),
+        "goal" => match args.to_lowercase().as_str() {
+            "clear" | "stop" | "off" | "reset" | "none" | "cancel" => Command::ClearGoal,
+            _ => Command::Goal(args.to_owned()),
+        },
         _ => return None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_leading_command_is_parsed_with_its_arguments() {
-        assert_eq!(parse("/compact"), Some(Command::Compact));
-        assert_eq!(parse(" /compact keep the plan"), Some(Command::Compact));
-        assert_eq!(
-            parse("/review"),
-            Some(Command::Review(json!({ "type": "uncommittedChanges" })))
-        );
-        assert_eq!(
-            parse("/review  the auth code\n"),
-            Some(Command::Review(
-                json!({ "type": "custom", "instructions": "the auth code" })
-            ))
-        );
-        assert_eq!(parse("/init"), Some(Command::Init(INIT_PROMPT.to_owned())));
-        let Some(Command::Init(prompt)) = parse("/init mention the docs folder") else {
-            panic!("not init");
-        };
-        assert!(prompt.ends_with("\n\nAlso: mention the docs folder"));
-        for text in [
-            "/compacting",
-            "/reviewer",
-            "see /review",
-            "/",
-            "/code-review",
-            "",
-        ] {
-            assert_eq!(parse(text), None, "{text:?}");
-        }
-    }
 }

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, time::Duration};
 
 use gpui::{Global, Pixels, px};
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,8 @@ pub struct SyncedSettings {
     pub keybindings: BTreeMap<String, Option<String>>,
     /// The harness new threads run, e.g. `claude_code`.
     pub default_harness: String,
+    // Harnesses turned off: not offered for new threads; their threads still run.
+    pub disabled_harnesses: Vec<String>,
     /// Whether new threads run in their own git worktree.
     pub default_worktree: bool,
     pub worktree_base: WorktreeStart,
@@ -30,6 +32,10 @@ pub struct SyncedSettings {
     pub remove_archived_worktrees: bool,
     // Off, a removed project's threads come back when it's added again.
     pub delete_threads_with_project: bool,
+    // Archive this device's threads once they've been inactive for a while; read both through
+    // `cleanup_after()`.
+    pub auto_cleanup: bool,
+    pub cleanup_days: u32,
     /// Model IDs the model picker lists first.
     pub starred_models: Vec<String>,
     // The access new threads start with, as the protocol spells it (`full_access`); the last
@@ -49,7 +55,14 @@ pub struct SyncedSettings {
     pub chat_width: ChatWidth,
     // Of user and assistant messages, in px; read it through `chat_font_size()`.
     pub chat_font_size: f32,
+    // In px; read it through `terminal_font_size()`.
+    pub terminal_font_size: f32,
+    // Programs in a terminal can ask for another cursor.
+    pub terminal_cursor: TerminalCursor,
+    pub terminal_cursor_blink: bool,
     pub show_project_icons: bool,
+    // How much of each agent's limits is gone.
+    pub show_rail_usage: bool,
     // Off, a new thread is titled from its first message without asking a model.
     pub generate_titles: bool,
     pub send_key: SendKey,
@@ -57,6 +70,8 @@ pub struct SyncedSettings {
     pub follow_up: FollowUp,
     // Show the agent's guess at the next message in the empty composer.
     pub suggest_prompts: bool,
+    // Beside the composer's context ring.
+    pub show_context_percentage: bool,
     pub expand_tool_calls: bool,
     pub show_reasoning: bool,
     pub show_elapsed_time: bool,
@@ -80,7 +95,7 @@ pub struct SyncedSettings {
     // The buttons on a hovered thread.
     pub sidebar_pin_action: bool,
     pub sidebar_read_action: bool,
-    pub sidebar_archive_action: bool,
+    pub sidebar_done_action: bool,
     // The user's order, as `<host>/<thread>` and `<host>/<project>`. What's missing comes last.
     pub sidebar_pins: Vec<String>,
     pub sidebar_projects: Vec<String>,
@@ -167,6 +182,17 @@ pub enum BranchNaming {
 }
 
 impl SyncedSettings {
+    pub fn harness_enabled(&self, harness: &str) -> bool {
+        !self.disabled_harnesses.iter().any(|id| id == harness)
+    }
+
+    pub fn set_harness_enabled(&mut self, harness: &str, enabled: bool) {
+        self.disabled_harnesses.retain(|id| id != harness);
+        if !enabled {
+            self.disabled_harnesses.push(harness.to_owned());
+        }
+    }
+
     // Without what git refuses in a branch's name.
     pub fn branch_prefix(&self) -> String {
         let kept: String = (self.branch_prefix.trim().chars())
@@ -196,7 +222,20 @@ impl SyncedSettings {
             .collect()
     }
 
+    // `None` while it's off.
+    pub fn cleanup_after(&self) -> Option<Duration> {
+        let days = u64::from(self.cleanup_days.max(1));
+        (self.auto_cleanup).then(|| Duration::from_secs(days * 24 * 60 * 60))
+    }
+
     pub const CHAT_FONT_SIZES: std::ops::RangeInclusive<f32> = 10.0..=24.0;
+
+    pub const TERMINAL_FONT_SIZES: std::ops::RangeInclusive<f32> = 8.0..=32.0;
+
+    pub fn terminal_font_size(&self) -> Pixels {
+        let (min, max) = Self::TERMINAL_FONT_SIZES.into_inner();
+        px(self.terminal_font_size.clamp(min, max))
+    }
 
     pub const NOTIFICATION_VOLUMES: std::ops::RangeInclusive<f32> = 5.0..=100.0;
 
@@ -233,6 +272,15 @@ impl ChatWidth {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalCursor {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TimeFormat {
     #[default]
     #[serde(rename = "24h")]
@@ -263,6 +311,7 @@ impl Default for SyncedSettings {
             theme: "dark".into(),
             keybindings: BTreeMap::new(),
             default_harness: "claude_code".into(),
+            disabled_harnesses: Vec::new(),
             default_worktree: false,
             worktree_base: WorktreeStart::default(),
             branch_prefix: "kune/".into(),
@@ -270,6 +319,8 @@ impl Default for SyncedSettings {
             worktree_files: ".env*".into(),
             remove_archived_worktrees: false,
             delete_threads_with_project: false,
+            auto_cleanup: false,
+            cleanup_days: 7,
             starred_models: Vec::new(),
             default_access: None,
             default_models: BTreeMap::new(),
@@ -279,11 +330,16 @@ impl Default for SyncedSettings {
             time_format: TimeFormat::default(),
             chat_width: ChatWidth::default(),
             chat_font_size: 14.,
+            terminal_font_size: 13.,
+            terminal_cursor: TerminalCursor::default(),
+            terminal_cursor_blink: true,
             show_project_icons: true,
+            show_rail_usage: true,
             generate_titles: true,
             send_key: SendKey::default(),
             follow_up: FollowUp::default(),
             suggest_prompts: true,
+            show_context_percentage: true,
             expand_tool_calls: false,
             show_reasoning: true,
             show_elapsed_time: true,
@@ -300,7 +356,7 @@ impl Default for SyncedSettings {
             sidebar_show_count: true,
             sidebar_pin_action: true,
             sidebar_read_action: true,
-            sidebar_archive_action: false,
+            sidebar_done_action: true,
             sidebar_pins: Vec::new(),
             sidebar_projects: Vec::new(),
             sidebar_sections: Vec::new(),

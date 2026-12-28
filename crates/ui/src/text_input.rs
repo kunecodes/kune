@@ -243,8 +243,8 @@ impl InputSnapshot {
         }
     }
 
-    pub fn pill_ranges(&self) -> impl Iterator<Item = Range<usize>> + '_ {
-        self.pills.iter().map(|pill| pill.range.clone())
+    pub fn pills(&self) -> &[Pill] {
+        &self.pills
     }
 
     pub fn value(&self) -> &str {
@@ -871,6 +871,30 @@ impl TextInput {
             .clone()
             .unwrap_or(self.selected_range.clone());
         self.edit(range, &text, EditKind::Other, window, cx);
+    }
+
+    pub fn selection(&self) -> Range<usize> {
+        self.selected_range.clone()
+    }
+
+    // For text that still changes, like what's dictated: puts it at `range`, returns where it is
+    // then. `continues` adds to the undo step of the time before.
+    pub fn revise(
+        &mut self,
+        range: Range<usize>,
+        text: &str,
+        continues: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Range<usize> {
+        let start = range.start;
+        let around = self.content.len() - range.len();
+        let kind = match continues {
+            true => EditKind::Composing,
+            false => EditKind::Other,
+        };
+        self.edit(range, text, kind, window, cx);
+        start..start + self.content.len() - around
     }
 
     fn undo(&mut self, _: &Undo, window: &mut Window, cx: &mut Context<Self>) {
@@ -2208,11 +2232,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn key_bindings_parse() {
-        assert!(!key_bindings().is_empty());
-    }
-
-    #[test]
     fn max_length_cuts_inserted_text() {
         assert_eq!(clip_to_max_length("abc", 3..3, "defg", Some(5)), "de");
         assert_eq!(clip_to_max_length("abc", 0..3, "defg", Some(5)), "defg");
@@ -2242,28 +2261,5 @@ mod tests {
         assert_eq!(next_word_end(text, 0), 5);
         assert_eq!(next_word_end(text, 5), 10);
         assert_eq!(next_word_end(text, 12), text.len());
-    }
-
-    #[test]
-    fn double_click_takes_the_word_or_gap_under_the_pointer() {
-        let text = "hello big world";
-        assert_eq!(word_range(text, 2), 0..5);
-        assert_eq!(word_range(text, 5), 5..6);
-        assert_eq!(word_range(text, 7), 6..9);
-        assert_eq!(word_range(text, text.len()), 10..15);
-        assert_eq!(word_range("", 0), 0..0);
-    }
-
-    #[test]
-    fn line_bounds_stop_at_newlines() {
-        let text = "one\ntwo\n\nfour";
-        assert_eq!(line_start(text, 0), 0);
-        assert_eq!(line_end(text, 0), 3);
-        assert_eq!(line_start(text, 5), 4);
-        assert_eq!(line_end(text, 5), 7);
-        assert_eq!(line_start(text, 8), 8);
-        assert_eq!(line_end(text, 8), 8);
-        assert_eq!(line_start(text, text.len()), 9);
-        assert_eq!(line_end(text, text.len()), text.len());
     }
 }

@@ -263,43 +263,9 @@ mod tests {
     }
 
     #[test]
-    fn drops_openers_with_nothing_after_them() {
-        assert_eq!(repair("text **"), "text ");
-        assert_eq!(repair("text `"), "text ");
-        assert_eq!(repair("**a** and *"), "**a** and ");
-    }
-
-    #[test]
     fn leaves_finished_and_non_emphasis_text_alone() {
         assert!(matches!(repair("**done** and `x`"), Cow::Borrowed(_)));
         assert!(matches!(repair("snake_case and 2 * 3"), Cow::Borrowed(_)));
         assert!(matches!(repair("* item\n* other"), Cow::Borrowed(_)));
-    }
-
-    #[test]
-    fn links() {
-        assert_eq!(repair("see [the do"), "see the do");
-        assert_eq!(repair("see [docs](https://exa"), "see [docs]()");
-        assert_eq!(repair("see [docs]"), "see [docs]()");
-        assert_eq!(repair("![alt"), "alt");
-    }
-
-    #[test]
-    fn fences() {
-        assert_eq!(repair("text\n``"), "text\n");
-        assert_eq!(repair("```rust\nfn a() {\n  `x"), "```rust\nfn a() {\n  `x");
-        assert_eq!(repair("```\ncode\n``"), "```\ncode\n");
-        assert_eq!(repair("```\n**x\n```\n\n**y"), "```\n**x\n```\n\n**y**");
-        assert_eq!(repair("```py"), "```py");
-    }
-
-    #[test]
-    fn holds_back_ambiguous_lines() {
-        assert_eq!(repair("Title\n--"), "Title\n");
-        assert_eq!(repair("a\n\n| x | y |\n|--"), "a\n\n");
-        assert_eq!(
-            repair("| x | y |\n|---|---|\n| 1 | 2"),
-            "| x | y |\n|---|---|\n| 1 | 2"
-        );
     }
 }

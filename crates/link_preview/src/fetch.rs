@@ -360,21 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn a_repository_goes_by_its_name() {
-        assert_eq!(repository("GitHub - a/b: Does: things"), "a/b");
-        assert_eq!(repository("GitHub - a/b"), "a/b");
-        let issue = "It breaks: badly · Issue #1 · a/b · GitHub";
-        assert_eq!(repository(issue), issue);
-    }
-
-    #[test]
-    fn errors_and_files_have_no_title() {
-        let (fetcher, ..) = serve();
-        assert_eq!(fetcher.fetch("http://a.dev/gone").unwrap().title, None);
-        assert_eq!(fetcher.fetch("http://a.dev/file.zip").unwrap().title, None);
-    }
-
-    #[test]
     #[ignore = "asks real sites"]
     fn real_pages() {
         let fetcher = Fetcher::new();

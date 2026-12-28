@@ -14,6 +14,7 @@ use thread_view::ThreadStatusIcon;
 use ui::{
     Align, Button, ButtonVariant, Color, ContextMenu, DropdownMenu, FrameClock, Glide, Icon,
     IconName, IconSize, Menu, MenuItem, SansFont, Side, Text, TextSize, Tooltip, TooltipExt,
+    keys_text,
 };
 
 use crate::{Location, TabId, Workspace};
@@ -624,6 +625,11 @@ fn tab_infos(workspace: &Entity<Workspace>, cx: &App) -> Vec<TabInfo> {
                     });
                     (title, tooltip, icon)
                 }
+                Location::NoProject(..) => (
+                    DEFAULT_THREAD_TITLE.into(),
+                    DEFAULT_THREAD_TITLE.into(),
+                    TabIcon::Unknown,
+                ),
                 Location::Draft(project, _) => {
                     let tooltip = match store.project(project.project) {
                         Some(project) => format!("New thread in {}", project.name).into(),
@@ -849,14 +855,14 @@ fn tab_element(
             let reopen = workspace.clone();
             let mut reopen_item = MenuItem::new("Reopen closed tab").icon(IconName::Reset);
             if let Some(keys) = reopen_keybinding.clone() {
-                reopen_item = reopen_item.keybinding(keys);
+                reopen_item = reopen_item.keybinding(keys_text(&keys));
             }
             let close = workspace.clone();
             let others = workspace.clone();
             let right = workspace.clone();
             let mut close_item = MenuItem::new("Close tab").icon(IconName::WindowClose);
             if let Some(keys) = close_keybinding.clone() {
-                close_item = close_item.keybinding(keys);
+                close_item = close_item.keybinding(keys_text(&keys));
             }
             Menu::new()
                 .item(close_item.disabled(!closable).on_click(move |window, cx| {

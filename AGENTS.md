@@ -13,18 +13,26 @@ App:
 - `workspace`: tabs, their history, the tab bar
 - `sidebar`: hosts, projects and threads
 - `thread_view`: a thread's timeline and composer
+- `terminal`: a shell's screen and input
+- `file_view`: a file's text, to read and edit, or its picture
+- `html_page`: HTML pages agents made, live in the right sidebar
+- `git_history`: repositories' commits, as a graph and one by one; the files changed since a commit or by a chat
 - `settings_ui`: the settings dialog
 - `command_palette`: search over chats, projects and commands
 - `model_picker`, `project_picker`: pickers
-- `notifications`: sounds, toasts and system notifications
+- `notifications`: sounds, toasts, system notifications and the taskbar dot
 
 Shared UI:
 
 - `ui`: components; look here before building one
 - `theme`, `assets`, `platform`: colors; embedded files; window chrome
 - `markdown`, `diff`: streaming markdown; one file's changes
+- `mermaid`: mermaid source to a picture
 - `link_preview`, `project_icon`: linked pages' titles and icons; projects' icons
+- `voice`: the microphone and speech to text, on this device
+- `usage`: how much of an agent's limits is used, drawn and in words
 - `keymap`: rebindable commands
+- `updater`: finds, checks and installs new versions; the handoff between them
 
 Hosts and agents:
 
@@ -33,6 +41,7 @@ Hosts and agents:
 - `client`: the only layer between views and hosts
 - `mcp`: Kune's MCP server for the agents
 - `git`, `file_search`: used by the host
+- `computer_use`: lets agents use the apps on this computer with their own cursor; Windows and macOS
 
 Account and devices:
 
@@ -51,7 +60,7 @@ Base: `settings`, `paths`, `logging`.
 
 ## Assets
 
-- Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs. Add only ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>]`. Our own: `spinner`, `tab`, `kune`, `worktree`, `sidebar-*-filled`; brand marks: `claude`, `openai`.
+- Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs. Add only ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>]`. Our own: `spinner`, `tab`, `kune`, `worktree`, `changes`, `chevrons-down-up`, `pointer`, `sidebar-*-filled`; brand marks: `claude`, `openai`, `github`.
 - Sounds are made by `bun scripts/sounds.ts`; change them there, not the files.
 
 ## Docs
@@ -75,7 +84,7 @@ Code comments, commit messages and PR descriptions stay brief.
 
 ## Git
 
-- Work goes to `dev`. `main` is what's live: pushing it [deploys the server](docs/server.md#deploying).
+- Work goes to `dev`. `main` is what's live and only takes pull requests: merging one [releases the app and deploys the server](docs/crates/updater.md#making-a-release).
 - Never commit unless the user explicitly asks.
 - Conventional Commits with a short subject; a body only when truly needed.
 - Never add a `Co-Authored-By` trailer or any other attribution.

@@ -16,7 +16,7 @@ The `Registry` global holds the commands. `settings.keybindings` holds only what
 2. A `Command` in that crate's `keymap::register` call: `crates/app_shell/src/lib.rs` for what works anywhere, `crates/thread_view/src/lib.rs` for the thread. With a description (short, no trailing period), keywords for the palette's search, and a group.
 3. An `.on_action` in the view with that key context: `AppShell::render`, or `ThreadView`'s.
 
-`.in_palette(false)` keeps it out of the palette. Its keys in a tooltip come from `keys_for`.
+`.in_palette(false)` keeps it out of the palette, `.in_settings(false)` out of the Keyboard settings. `.fold(label)` on neighbours that are alike makes them one row in the settings, which opens onto them. Its keys in a tooltip come from `keys_for`.
 
 **A fixed key**, like arrows in a menu: plain `cx.bind_keys` in a component's own context, as in [`ui`](ui.md).
 

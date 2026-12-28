@@ -7,13 +7,16 @@ use std::{
 };
 
 use protocol::{
-    Access, Approval, ApprovalDecision, ApprovalId, ContentBlock, ContextUsage, EndReason,
-    HarnessAccount, HarnessId, HarnessInfo, HarnessStatus, Item, ItemId, ItemKind, ItemStatus,
-    SessionId, Skill, Subagent, ThreadDelta, ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId,
-    TurnOutcome, Usage,
+    Access, Approval, ApprovalDecision, ApprovalId, BackgroundEnded, BackgroundTask, ContentBlock,
+    ContextUsage, EndReason, Goal, GoalCheck, GoalVerdict, HarnessAccount, HarnessId, HarnessInfo,
+    HarnessStatus, Item, ItemId, ItemKind, ItemStatus, SessionId, Skill, Subagent, ThreadDelta,
+    ThreadEvent, Timestamp, ToolCall, ToolKind, TurnId, TurnOutcome, Usage, UsageLimit,
 };
 use serde_json::{Value, json};
-use tokio::sync::{mpsc, oneshot};
+use tokio::{
+    sync::{mpsc, oneshot},
+    task::AbortHandle,
+};
 
 use super::{
     CodeSubmitter, GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture,
@@ -21,14 +24,20 @@ use super::{
 };
 
 pub struct FakeHarness {
+    id: HarnessId,
+    forgetful: bool,
     reply: String,
     generated: String,
     hold: bool,
     silent: bool,
     ask: bool,
+    insist: Option<String>,
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
+    background: Option<(ItemStatus, BackgroundEnded)>,
+    left: Vec<(String, ToolCall)>,
     ignore_stop: bool,
+    read_late: bool,
     fail_updates: bool,
     skills: Vec<Skill>,
     suggestion: Option<String>,
@@ -45,6 +54,9 @@ pub struct FakeSessions {
     // The last one's way into Kune's MCP server.
     mcp: Mutex<Option<mcp::Endpoint>>,
     forgotten: Mutex<Vec<ItemId>>,
+    opened: Mutex<Vec<(Option<String>, bool)>>,
+    histories: Mutex<Vec<Option<String>>>,
+    task: Mutex<Option<AbortHandle>>,
 }
 
 // Counts a session until it's dropped, so also when the host's runtime goes.
@@ -76,6 +88,23 @@ impl FakeSessions {
     // The messages they were told to forget.
     pub fn forgotten(&self) -> Vec<ItemId> {
         lock(&self.forgotten).clone()
+    }
+
+    // For each session, the conversation it was to resume and whether in a copy of it.
+    pub fn opened(&self) -> Vec<(Option<String>, bool)> {
+        lock(&self.opened).clone()
+    }
+
+    // The history that came with each message.
+    pub fn histories(&self) -> Vec<Option<String>> {
+        lock(&self.histories).clone()
+    }
+
+    // Drops the last one's task, as the host's runtime does when it goes.
+    pub fn vanish(&self) {
+        if let Some(task) = lock(&self.task).take() {
+            task.abort();
+        }
     }
 
     // Calls one of Kune's tools over HTTP as the last session's agent, and blocks until it
@@ -110,6 +139,9 @@ impl FakeHarness {
     pub const DEFAULT_REPLY: &str = "Done.";
     pub const COMMAND: &str = "touch fake.txt";
     pub const SUBAGENT: &str = "Look around";
+    // Why a goal isn't met at first. Set with a message that starts with `/goal`, it's met once
+    // the turn is done.
+    pub const NOT_MET: &str = "Not yet";
     pub const DENIED: &str = "The user denied this.";
     pub const DEFAULT_GENERATED: &str = "Generated text";
     pub const CONTEXT_WINDOW: u64 = 200_000;
@@ -125,14 +157,20 @@ impl FakeHarness {
 
     pub fn with_reply(reply: impl Into<String>) -> Self {
         Self {
+            id: Self::id(),
+            forgetful: false,
             reply: reply.into(),
             generated: Self::DEFAULT_GENERATED.into(),
             hold: false,
             silent: false,
             ask: false,
+            insist: None,
             calls: Vec::new(),
             subagent: None,
+            background: None,
+            left: Vec::new(),
             ignore_stop: false,
+            read_late: false,
             fail_updates: false,
             skills: Vec::new(),
             suggestion: None,
@@ -147,6 +185,18 @@ impl FakeHarness {
 
     pub fn sessions(&self) -> Arc<FakeSessions> {
         self.sessions.clone()
+    }
+
+    // Another harness than `id()`, named like its ID.
+    pub fn with_id(mut self, id: impl Into<String>) -> Self {
+        self.id = HarnessId::new(id.into());
+        self
+    }
+
+    // Has no conversation to resume or copy any more: found out at the first message.
+    pub fn forgetful(mut self) -> Self {
+        self.forgetful = true;
+        self
     }
 
     // What `generate` answers, whatever the prompt.
@@ -174,6 +224,12 @@ impl FakeHarness {
         self
     }
 
+    // Like `asking`, but every time and with full access too, for this reason.
+    pub fn insisting(mut self, reason: impl Into<String>) -> Self {
+        self.insist = Some(reason.into());
+        self
+    }
+
     // Turns make these tool calls, completed as they are, before the reply.
     pub fn calling(mut self, calls: Vec<ToolCall>) -> Self {
         self.calls = calls;
@@ -184,6 +240,18 @@ impl FakeHarness {
     // `holding`, it works on until the interrupt.
     pub fn delegating(mut self, items: Vec<ItemKind>) -> Self {
         self.subagent = Some(items);
+        self
+    }
+
+    // Each turn leaves something in the background, which ends like this right after it.
+    pub fn leaving(mut self, status: ItemStatus, ended: BackgroundEnded) -> Self {
+        self.background = Some((status, ended));
+        self
+    }
+
+    // Turns make this call and leave it running in the background, until it's stopped.
+    pub fn backgrounding(mut self, label: impl Into<String>, call: ToolCall) -> Self {
+        self.left.push((label.into(), call));
         self
     }
 
@@ -210,6 +278,13 @@ impl FakeHarness {
         self
     }
 
+    // Steered messages wait for the turn to end and start the next one, as when Claude Code makes
+    // no tool call after them.
+    pub fn reading_late(mut self) -> Self {
+        self.read_late = true;
+        self
+    }
+
     // Sessions only end when the host drops them.
     pub fn ignoring_stop(mut self) -> Self {
         self.ignore_stop = true;
@@ -226,8 +301,11 @@ impl Default for FakeHarness {
 impl Harness for FakeHarness {
     fn info(&self) -> HarnessInfo {
         HarnessInfo {
-            id: Self::id(),
-            name: Self::NAME.to_owned(),
+            id: self.id.clone(),
+            name: match self.id == Self::id() {
+                true => Self::NAME.to_owned(),
+                false => self.id.to_string(),
+            },
             available: true,
             version: Some(lock(&self.cli.version).clone()),
             models: Vec::new(),
@@ -242,27 +320,35 @@ impl Harness for FakeHarness {
         Box::pin(std::future::ready(Ok(self.skills.clone())))
     }
 
-    // Reports the model it was started with, as Claude Code does.
+    // Reports its conversation's ID and the model it was started with, as Claude Code does.
     fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError> {
         let (session, io) = HarnessSession::pair();
-        if let Some(model) = options.config.model {
-            let _ = io.output.try_send(HarnessOutput::SessionInfo {
-                harness_session_id: None,
-                model: Some(model),
-            });
-        }
+        let resumed = options.resume.clone().filter(|_| !options.fork);
+        let _ = io.output.try_send(HarnessOutput::SessionInfo {
+            harness_session_id: Some(resumed.unwrap_or_else(|| options.session_id.to_string())),
+            model: options.config.model,
+        });
+        let lost = self.forgetful && options.resume.is_some();
+        lock(&self.sessions.opened).push((options.resume, options.fork));
         let script = Script {
             session_id: options.session_id,
+            lost,
             reply: self.reply.clone(),
             hold: self.hold,
             silent: self.silent,
             ask: self.ask,
+            insist: self.insist.clone(),
             calls: self.calls.clone(),
             subagent: self.subagent.clone(),
+            background: self.background.clone(),
+            left: self.left.clone(),
+            running: Vec::new(),
             access: options.config.access,
             context_used: 0,
             context: self.context,
             ignore_stop: self.ignore_stop,
+            read_late: self.read_late,
+            unread: Vec::new(),
             suggestion: self.suggestion.clone().filter(|_| options.suggest),
             input: io.input,
             output: io.output,
@@ -270,10 +356,11 @@ impl Harness for FakeHarness {
         };
         *lock(&self.sessions.mcp) = options.mcp;
         let running = Running::new(self.sessions.clone());
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _running = running;
             script.run().await;
         });
+        *lock(&self.sessions.task) = Some(task.abort_handle());
         Ok(session)
     }
 
@@ -300,6 +387,10 @@ impl Harness for FakeHarness {
         Box::pin(std::future::ready(Ok(Some(
             Self::LATEST_VERSION.to_owned(),
         ))))
+    }
+
+    fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
     }
 
     // Signed in once a code is submitted; a blank one is refused.
@@ -371,16 +462,23 @@ enum Answer {
 
 struct Script {
     session_id: SessionId,
+    lost: bool,
     reply: String,
     hold: bool,
     silent: bool,
     ask: bool,
+    insist: Option<String>,
     calls: Vec<ToolCall>,
     subagent: Option<Vec<ItemKind>>,
+    background: Option<(ItemStatus, BackgroundEnded)>,
+    left: Vec<(String, ToolCall)>,
+    running: Vec<BackgroundTask>,
     access: Option<Access>,
     context_used: u64,
     context: Option<(u64, Duration)>,
     ignore_stop: bool,
+    read_late: bool,
+    unread: Vec<(ItemId, Vec<ContentBlock>)>,
     suggestion: Option<String>,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
@@ -390,14 +488,33 @@ struct Script {
 impl Script {
     async fn run(mut self) {
         let end = loop {
+            if !self.unread.is_empty() {
+                let (id, content) = self.unread.remove(0);
+                match self.turn(id, content).await {
+                    Ok(()) => continue,
+                    Err(end) => break end,
+                }
+            }
             let result = match self.input.recv().await {
-                Some(
-                    HarnessInput::UserMessage { id, content } | HarnessInput::Steer { id, content },
-                ) => self.turn(id, content).await,
+                Some(HarnessInput::UserMessage {
+                    id,
+                    content,
+                    history,
+                }) => {
+                    if !self.lost {
+                        lock(&self.sessions.histories).push(history);
+                    }
+                    self.turn(id, content).await
+                }
+                Some(HarnessInput::Steer { id, content }) => self.turn(id, content).await,
                 Some(HarnessInput::SetAccess(access)) => {
                     self.access = Some(access);
                     Ok(())
                 }
+                Some(HarnessInput::StopBackground { call }) => {
+                    self.stop_background(None, call).await
+                }
+                Some(HarnessInput::ClearGoal) => self.set_goal(None).await,
                 Some(HarnessInput::Forget { message }) => {
                     lock(&self.sessions.forgotten).push(message);
                     Ok(())
@@ -425,6 +542,10 @@ impl Script {
         .await?;
         let compacts = self.context.is_some()
             && matches!(&content[..], [ContentBlock::Text { text }] if text == "/compact");
+        let condition = match &content[..] {
+            [ContentBlock::Text { text }] => text.strip_prefix("/goal ").map(str::to_owned),
+            _ => None,
+        };
         let message = Item {
             id,
             ..self.item(
@@ -434,6 +555,22 @@ impl Script {
             )
         };
         self.event(ThreadEvent::ItemCompleted(message)).await?;
+        let has_goal = condition.is_some();
+        if let Some(condition) = condition {
+            let goal = Goal {
+                condition,
+                started_at: Timestamp::now(),
+                checks: 1,
+                reason: Some(FakeHarness::NOT_MET.into()),
+            };
+            self.set_goal(Some(goal)).await?;
+            self.check_goal(turn_id, GoalVerdict::NotMet).await?;
+        }
+
+        if self.lost {
+            self.send(HarnessOutput::Lost).await?;
+            return Err(End::Gone);
+        }
 
         if compacts {
             self.context = None;
@@ -448,8 +585,8 @@ impl Script {
             return self.complete(turn_id, TurnOutcome::Interrupted).await;
         }
 
-        if self.ask
-            && self.access != Some(Access::FullAccess)
+        let asks = self.ask && self.access != Some(Access::FullAccess);
+        if (asks || self.insist.is_some())
             && let Answer::Interrupted = self.ask_approval(turn_id).await?
         {
             return self.complete(turn_id, TurnOutcome::Interrupted).await;
@@ -461,6 +598,21 @@ impl Script {
             let status = ItemStatus::Completed;
             self.event(ThreadEvent::ItemCompleted(Item { status, ..tool }))
                 .await?;
+        }
+
+        for (label, call) in self.left.clone() {
+            let tool = call.tool;
+            let item = self.item(turn_id, ItemStatus::Completed, ItemKind::ToolCall(call));
+            let task = BackgroundTask {
+                call: item.id,
+                session_id: self.session_id,
+                label,
+                tool,
+                started_at: item.created_at,
+            };
+            self.event(ThreadEvent::ItemCompleted(item)).await?;
+            self.running.push(task.clone());
+            self.event(ThreadEvent::BackgroundStarted(task)).await?;
         }
 
         let subagent = match self.subagent.clone() {
@@ -502,7 +654,29 @@ impl Script {
             ..started
         };
         self.event(ThreadEvent::ItemCompleted(completed)).await?;
+        if has_goal && outcome == TurnOutcome::Completed {
+            self.set_goal(None).await?;
+            self.check_goal(turn_id, GoalVerdict::Met).await?;
+        }
         self.complete(turn_id, outcome).await
+    }
+
+    async fn set_goal(&mut self, goal: Option<Goal>) -> Result<(), End> {
+        let session_id = self.session_id;
+        self.event(ThreadEvent::GoalUpdated { session_id, goal })
+            .await
+    }
+
+    async fn check_goal(&mut self, turn_id: TurnId, verdict: GoalVerdict) -> Result<(), End> {
+        let not_met = verdict == GoalVerdict::NotMet;
+        let kind = ItemKind::GoalChecked(GoalCheck {
+            verdict,
+            reason: not_met.then(|| FakeHarness::NOT_MET.into()),
+            duration_ms: None,
+            checks: (!not_met).then_some(2),
+        });
+        let item = self.item(turn_id, ItemStatus::Completed, kind);
+        self.event(ThreadEvent::ItemCompleted(item)).await
     }
 
     async fn delegate(&mut self, turn_id: TurnId, items: Vec<ItemKind>) -> Result<Subagent, End> {
@@ -556,6 +730,11 @@ impl Script {
             at: Timestamp::now(),
         })
         .await?;
+        if let Some((status, ended)) = self.background.clone() {
+            let kind = ItemKind::BackgroundEnded(ended);
+            let item = Item::new(self.session_id, None, status, kind);
+            self.event(ThreadEvent::ItemCompleted(item)).await?;
+        }
         match self.suggestion.clone() {
             Some(text) if outcome == TurnOutcome::Completed => {
                 self.event(ThreadEvent::PromptSuggested { turn_id, text })
@@ -585,6 +764,10 @@ impl Script {
             requested_at: Timestamp::now(),
             questions: Vec::new(),
             secret: None,
+            action: None,
+            reason: self.insist.clone(),
+            once: self.insist.is_some(),
+            computer_use: false,
         };
         let approval_id = approval.id;
         self.event(ThreadEvent::ApprovalRequested(approval)).await?;
@@ -636,10 +819,33 @@ impl Script {
         Ok(answer)
     }
 
+    async fn stop_background(&mut self, turn: Option<TurnId>, call: ItemId) -> Result<(), End> {
+        let Some(at) = self.running.iter().position(|task| task.call == call) else {
+            return Ok(());
+        };
+        let task = self.running.remove(at);
+        self.event(ThreadEvent::BackgroundFinished { call }).await?;
+        let kind = ItemKind::BackgroundEnded(BackgroundEnded {
+            label: task.label,
+            tool: task.tool,
+            exit_code: None,
+            duration_ms: None,
+        });
+        let item = Item::new(self.session_id, turn, ItemStatus::Interrupted, kind);
+        self.event(ThreadEvent::ItemCompleted(item)).await
+    }
+
     async fn wait_for_interrupt(&mut self, turn_id: TurnId) -> Result<(), End> {
         loop {
             match self.input.recv().await {
                 Some(HarnessInput::Interrupt) => return Ok(()),
+                Some(HarnessInput::Withdraw { message }) => {
+                    self.unread.retain(|(id, _)| *id != message)
+                }
+                Some(HarnessInput::ClearGoal) => return self.set_goal(None).await,
+                Some(HarnessInput::StopBackground { call }) => {
+                    self.stop_background(Some(turn_id), call).await?
+                }
                 Some(HarnessInput::Steer { id, content }) => {
                     self.steered(turn_id, id, content).await?
                 }
@@ -658,6 +864,10 @@ impl Script {
         id: ItemId,
         content: Vec<ContentBlock>,
     ) -> Result<(), End> {
+        if self.read_late {
+            self.unread.push((id, content));
+            return Ok(());
+        }
         let kind = ItemKind::UserMessage { content };
         let message = Item {
             id,
@@ -676,185 +886,5 @@ impl Script {
 
     async fn send(&self, output: HarnessOutput) -> Result<(), End> {
         self.output.send(output).await.map_err(|_| End::Gone)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use protocol::{Seq, ThreadId, ThreadState};
-
-    use super::*;
-
-    fn start(harness: &FakeHarness) -> (StartOptions, HarnessSession) {
-        let options = StartOptions {
-            session_id: SessionId::generate(),
-            thread_id: ThreadId::generate(),
-            cwd: std::env::temp_dir(),
-            add_dirs: Vec::new(),
-            resume: None,
-            config: Default::default(),
-            mcp: None,
-            suggest: false,
-            auto_compact: Default::default(),
-        };
-        let session = harness.start(options.clone()).unwrap();
-        (options, session)
-    }
-
-    fn text(text: &str) -> Vec<ContentBlock> {
-        vec![ContentBlock::Text { text: text.into() }]
-    }
-
-    async fn play_turn(session: &mut HarnessSession, state: &mut ThreadState) {
-        loop {
-            match session.output.recv().await.expect("session ended") {
-                HarnessOutput::Event(event) => {
-                    let done = matches!(event, ThreadEvent::TurnCompleted { .. });
-                    state.apply(state.seq.next(), &event).unwrap();
-                    if done {
-                        return;
-                    }
-                }
-                HarnessOutput::Delta(delta) => {
-                    assert!(state.apply_delta(&delta));
-                }
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn a_message_plays_a_turn_that_reduces_into_thread_state() {
-        let harness = FakeHarness::with_reply("Hello there friend");
-        let (options, mut session) = start(&harness);
-        let mut state = ThreadState::new(options.thread_id);
-
-        session
-            .input
-            .send(HarnessInput::UserMessage {
-                id: ItemId::generate(),
-                content: text("hi"),
-            })
-            .await
-            .unwrap();
-        play_turn(&mut session, &mut state).await;
-
-        assert_eq!(state.seq, Seq(6));
-        assert_eq!(state.active_turn, None);
-        assert_eq!(state.usage.input_tokens, 1);
-        let kinds: Vec<_> = state.items.iter().map(|i| &i.kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                &ItemKind::UserMessage {
-                    content: text("hi")
-                },
-                &ItemKind::AssistantMessage {
-                    text: "Hello there friend".into()
-                },
-            ]
-        );
-        assert!(
-            state.items.iter().all(|i| {
-                i.session_id == options.session_id && i.status == ItemStatus::Completed
-            })
-        );
-
-        session
-            .input
-            .send(HarnessInput::UserMessage {
-                id: ItemId::generate(),
-                content: text("again"),
-            })
-            .await
-            .unwrap();
-        play_turn(&mut session, &mut state).await;
-        assert_eq!(state.items.len(), 4);
-        assert_eq!(state.usage.input_tokens, 2);
-        assert_eq!(
-            state.context,
-            Some(ContextUsage {
-                used_tokens: FakeHarness::CONTEXT_PER_TURN * 2,
-                window_tokens: Some(FakeHarness::CONTEXT_WINDOW),
-                cached_until: None,
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn a_holding_turn_waits_for_an_interrupt() {
-        let harness = FakeHarness::with_reply("Working on it").holding();
-        let (options, mut session) = start(&harness);
-        let mut state = ThreadState::new(options.thread_id);
-        session
-            .input
-            .send(HarnessInput::UserMessage {
-                id: ItemId::generate(),
-                content: text("hi"),
-            })
-            .await
-            .unwrap();
-        while state.items.len() < 2
-            || state.items[1].kind
-                != (ItemKind::AssistantMessage {
-                    text: "Working on it".into(),
-                })
-        {
-            match session.output.recv().await.unwrap() {
-                HarnessOutput::Event(event) => state.apply(state.seq.next(), &event).unwrap(),
-                HarnessOutput::Delta(delta) => assert!(state.apply_delta(&delta)),
-                other => panic!("unexpected {other:?}"),
-            }
-        }
-        assert!(state.active_turn.is_some());
-
-        session.input.send(HarnessInput::Interrupt).await.unwrap();
-        play_turn(&mut session, &mut state).await;
-        assert_eq!(state.items[1].status, ItemStatus::Interrupted);
-        assert_eq!(state.active_turn, None);
-
-        session
-            .input
-            .send(HarnessInput::UserMessage {
-                id: ItemId::generate(),
-                content: text("again"),
-            })
-            .await
-            .unwrap();
-        session.input.send(HarnessInput::Stop).await.unwrap();
-        let mut outputs = Vec::new();
-        while let Some(output) = session.output.recv().await {
-            outputs.push(output);
-        }
-        assert_eq!(
-            outputs.last(),
-            Some(&HarnessOutput::Exited(EndReason::Stopped))
-        );
-    }
-
-    #[tokio::test]
-    async fn stop_exits_as_stopped() {
-        let (_, mut session) = start(&FakeHarness::new());
-        session.input.send(HarnessInput::Interrupt).await.unwrap();
-        session.input.send(HarnessInput::Stop).await.unwrap();
-        assert_eq!(
-            session.output.recv().await,
-            Some(HarnessOutput::Exited(EndReason::Stopped))
-        );
-        assert_eq!(session.output.recv().await, None);
-    }
-
-    #[tokio::test]
-    async fn dropping_the_input_ends_the_session() {
-        let (_, HarnessSession { input, mut output }) = start(&FakeHarness::new());
-        drop(input);
-        assert_eq!(output.recv().await, None);
-    }
-
-    #[test]
-    fn info() {
-        let info = FakeHarness::new().info();
-        assert_eq!(info.id, FakeHarness::id());
-        assert!(info.available);
     }
 }

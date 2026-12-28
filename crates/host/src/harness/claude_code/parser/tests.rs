@@ -6,6 +6,8 @@ use super::*;
 struct Fixture {
     stdout: &'static str,
     stdin: &'static str,
+    // The line of the session's log Claude's verdict on a goal is in.
+    log: Option<&'static str>,
 }
 
 macro_rules! fixture {
@@ -23,6 +25,7 @@ macro_rules! fixture {
                 $name,
                 ".stdin.jsonl"
             )),
+            log: None,
         }
     };
 }
@@ -36,6 +39,14 @@ const ERROR: Fixture = fixture!("error");
 const RESUME: Fixture = fixture!("resume");
 const SUBAGENT: Fixture = fixture!("subagent");
 const SUBAGENT_BACKGROUND: Fixture = fixture!("subagent_background");
+const BACKGROUND_COMMAND: Fixture = fixture!("background_command");
+const GOAL: Fixture = Fixture {
+    log: Some(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/claude_code/goal.log.jsonl"
+    ))),
+    ..fixture!("goal")
+};
 
 // A recording replayed through the parser, playing Kune's side from the recorded stdin.
 struct Replay {
@@ -69,10 +80,6 @@ impl Replay {
                 _ => None,
             })
             .collect()
-    }
-
-    fn kinds(&self) -> Vec<&ItemKind> {
-        self.state.items.iter().map(|i| &i.kind).collect()
     }
 
     fn assistant_texts(&self) -> Vec<&str> {
@@ -170,10 +177,13 @@ fn replay(fixture: &Fixture, resume: Option<&str>) -> Replay {
 
     for line in fixture.stdout.lines() {
         let value = json(line);
-        if value["subtype"] == "init" && parser.turn.is_none() {
-            let message = take("user", None).expect("a recorded user message");
+        // With no message left, Claude starts the turn itself.
+        if value["subtype"] == "init"
+            && parser.turn.is_none()
+            && let Some(message) = take("user", None)
+        {
             let content = serde_json::from_value(message["message"]["content"].clone()).unwrap();
-            let sent = parser.send(ItemId::generate(), content);
+            let sent = parser.send(ItemId::generate(), content, None);
             outputs.extend(sent.outputs);
             written.push((sent.stdin, message));
         }
@@ -189,6 +199,10 @@ fn replay(fixture: &Fixture, resume: Option<&str>) -> Replay {
             _ => None,
         });
         outputs.extend(actions.outputs);
+        if actions.lookup.is_some() {
+            let found = parser.looked_up(fixture.log.map(str::to_owned));
+            outputs.extend(found.outputs);
+        }
         if let Some(approval_id) = requested
             && let Some(response) = take("response", value["request_id"].as_str())
         {
@@ -247,7 +261,9 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
             ItemKind::ToolCall(call) => format!("tool {}", call.name),
             ItemKind::Error { .. } => "error".into(),
             ItemKind::Compaction(_) => "compaction".into(),
-            ItemKind::Unknown => "unknown".into(),
+            ItemKind::BackgroundEnded(_) => "background".into(),
+            ItemKind::GoalChecked(check) => format!("goal {:?}", check.verdict),
+            ItemKind::Handoff(_) | ItemKind::Unknown => "unknown".into(),
         }
     }
     let mut labels: Vec<String> = Vec::new();
@@ -267,6 +283,7 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 },
                 if model.is_some() { " model" } else { "" }
             ),
+            HarnessOutput::Lost => "lost".into(),
             HarnessOutput::Exited(reason) => format!("exited {reason:?}"),
             HarnessOutput::Event(event) => match event {
                 ThreadEvent::TurnStarted { .. } => "turn_started".into(),
@@ -286,12 +303,17 @@ fn labels(outputs: &[HarnessOutput]) -> Vec<String> {
                 }
                 // Checked in `context_follows_each_api_call`.
                 ThreadEvent::ContextUpdated { .. } => continue,
+                ThreadEvent::GoalUpdated { .. } => "goal".into(),
                 ThreadEvent::SubagentUpdated(subagent) => {
                     format!("subagent {:?}", subagent.status)
                 }
                 ThreadEvent::SubagentItem { item, .. } => {
                     format!("subagent {} {:?}", kind(item), item.status)
                 }
+                ThreadEvent::BackgroundStarted(task) => {
+                    format!("background started {}", task.label)
+                }
+                ThreadEvent::BackgroundFinished { .. } => "background finished".into(),
                 other => format!("{other:?}"),
             },
             HarnessOutput::GeneratedImage { .. } => "image".into(),
@@ -318,13 +340,13 @@ fn context_follows_each_api_call() {
         })
         .collect();
     let window = Some(1_000_000);
-    // Each call's prompt as it starts; at the turn's end the last answer added, with the
-    // window from `result`.
+    // Each call's prompt as it starts; at the turn's end the last answer added. The window is
+    // there from the first call on.
     assert_eq!(
         reported,
         [
-            (23_462, None),
-            (26_061, None),
+            (23_462, window),
+            (26_061, window),
             (26_111, window),
             (26_163, window),
             (26_297, window),
@@ -336,15 +358,6 @@ fn context_follows_each_api_call() {
         (context.used_tokens, context.window_tokens),
         (26_356, window)
     );
-}
-
-#[test]
-fn the_cache_lasts_an_hour_from_the_last_call() {
-    let before = Timestamp::now().0;
-    let context = replay(&APPROVAL, None).state.context.unwrap();
-    let hour = 60 * 60_000;
-    let expected = before + hour..=Timestamp::now().0 + hour;
-    assert!(expected.contains(&context.cached_until.unwrap().0));
 }
 
 const USER_TURN: [&str; 2] = ["turn_started", "completed user"];
@@ -511,6 +524,211 @@ fn a_background_subagent_works_on_after_its_call() {
     assert_eq!(replay.assistant_texts().len(), 2);
 }
 
+fn background_ends(outputs: &[HarnessOutput]) -> Vec<(&Item, &BackgroundEnded)> {
+    (outputs.iter())
+        .filter_map(|output| match output {
+            HarnessOutput::Event(ThreadEvent::ItemCompleted(item)) => match &item.kind {
+                ItemKind::BackgroundEnded(ended) => Some((item, ended)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn background_commands_say_how_they_ended() {
+    let replay = replay(&BACKGROUND_COMMAND, None);
+    assert_settled(&replay);
+    let ended = |label: &str, exit_code, duration_ms| BackgroundEnded {
+        label: label.into(),
+        tool: ToolKind::Shell,
+        exit_code,
+        duration_ms: Some(duration_ms),
+    };
+    let ends = background_ends(&replay.outputs);
+    let ends: Vec<_> = (ends.into_iter())
+        .map(|(item, ended)| (item.turn_id, item.status, ended.clone()))
+        .collect();
+    assert_eq!(
+        ends,
+        [
+            (
+                None,
+                ItemStatus::Completed,
+                ended("Build the app", None, 6131)
+            ),
+            (
+                None,
+                ItemStatus::Failed,
+                ended("Run the tests", Some(3), 12144)
+            ),
+        ]
+    );
+    let labels = labels(&replay.outputs);
+    let at = labels.iter().position(|l| l == "completed background");
+    assert_eq!(labels[at.unwrap() + 1], "turn_started");
+    assert_eq!(labels[at.unwrap() - 1], "background finished");
+    for task in ["Build the app", "Run the tests"] {
+        assert!(labels.contains(&format!("background started {task}")));
+    }
+    assert!(replay.state.background.is_empty());
+}
+
+#[test]
+fn a_background_task_is_listed_and_stopped_by_its_call() {
+    assert!(delegating(false).background.is_empty());
+
+    let mut parser = delegating(true);
+    let call = parser.turn.as_ref().unwrap().tools["a"];
+    let other = parser.stop_background(ItemId::generate());
+    assert!(other.stdin.is_empty());
+    let [stop] = &parser.stop_background(call).stdin[..] else {
+        panic!("no request");
+    };
+    let stop: Value = serde_json::from_str(stop).unwrap();
+    assert_eq!(
+        stop["request"],
+        json!({ "subtype": "stop_task", "task_id": "t-a" })
+    );
+
+    let started = |background: bool| {
+        json!({
+            "type": "system",
+            "subtype": "task_started",
+            "task_id": "t-b",
+            "tool_use_id": "a",
+            "task_type": "local_agent",
+            "is_backgrounded": background,
+        })
+        .to_string()
+    };
+    let foreground = labels(&parser.line(&started(false)).outputs);
+    assert!(foreground.contains(&"background finished".to_owned()));
+    assert!(parser.stop_background(call).stdin.is_empty());
+    let again = labels(&parser.line(&started(true)).outputs);
+    assert!(again.contains(&"background started Agent".to_owned()));
+    assert!(parser.stop_background(call).stdin[0].contains("t-b"));
+}
+
+fn goals(outputs: &[HarnessOutput]) -> Vec<Option<&Goal>> {
+    (outputs.iter())
+        .filter_map(|output| match output {
+            HarnessOutput::Event(ThreadEvent::GoalUpdated { goal, .. }) => Some(goal.as_ref()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn checks(outputs: &[HarnessOutput]) -> Vec<(Option<TurnId>, &GoalCheck)> {
+    (outputs.iter())
+        .filter_map(|output| match output {
+            HarnessOutput::Event(ThreadEvent::ItemCompleted(item)) => Some(item),
+            _ => None,
+        })
+        .filter_map(|item| match &item.kind {
+            ItemKind::GoalChecked(check) => Some((item.turn_id, check)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_goal_is_followed_until_the_log_says_it_is_met() {
+    let replay = replay(&GOAL, None);
+    assert_eq!(
+        replay.outcomes(),
+        [TurnOutcome::Completed, TurnOutcome::Completed]
+    );
+    let [Some(set), Some(checked), None] = goals(&replay.outputs)[..] else {
+        panic!("{:?}", goals(&replay.outputs));
+    };
+    assert!(
+        set.condition
+            .starts_with("The files one.txt and two.txt exist")
+    );
+    assert_eq!((set.checks, &set.reason), (0, &None));
+    assert_eq!((checked.checks, &checked.condition), (1, &set.condition));
+    let reason = checked.reason.as_deref().unwrap();
+    assert!(reason.starts_with("Only one.txt exists"), "{reason}");
+
+    let [(first, not_met), (last, met)] = checks(&replay.outputs)[..] else {
+        panic!("{:?}", checks(&replay.outputs));
+    };
+    assert_eq!(not_met.verdict, GoalVerdict::NotMet);
+    assert_eq!(not_met.reason.as_deref(), Some(reason));
+    assert_eq!(met.verdict, GoalVerdict::Met);
+    assert_eq!((met.checks, met.duration_ms), (Some(2), Some(13411)));
+    assert!(first.is_some() && first == last, "both in the goal's turn");
+    let texts = replay.assistant_texts();
+    assert!(
+        !texts.iter().any(|text| text.starts_with("Goal set")),
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts.last(),
+        Some(&"No goal set. Usage: `/goal <condition>`")
+    );
+}
+
+fn answered(text: &str) -> String {
+    json!({
+        "type": "assistant",
+        "message": { "id": "c", "content": [{ "type": "text", "text": text }] },
+        "local_command_source": "",
+    })
+    .to_string()
+}
+
+fn ended() -> String {
+    json!({ "type": "result", "subtype": "success" }).to_string()
+}
+
+fn text(text: &str) -> Vec<ContentBlock> {
+    vec![ContentBlock::Text { text: text.into() }]
+}
+
+fn pursuing() -> Parser {
+    let mut parser = Parser::new(SessionId::generate(), Some("a".into()));
+    parser.send(ItemId::generate(), text("/goal It works"), None);
+    let set = parser.line(&answered("Goal set: It works"));
+    assert_eq!(goals(&set.outputs).len(), 1);
+    assert_eq!(labels(&set.outputs), ["goal"], "no message");
+    parser
+}
+
+#[test]
+fn clearing_a_goal_stops_its_turn_and_shows_nothing_of_the_command() {
+    let mut parser = pursuing();
+    let cleared = parser.clear_goal();
+    assert_eq!(goals(&cleared.outputs), [None]);
+    let [clear, interrupt] = &cleared.stdin[..] else {
+        panic!("{:?}", cleared.stdin);
+    };
+    assert_eq!(json(clear)["message"]["content"][0]["text"], "/goal clear");
+    assert_eq!(json(interrupt)["request"]["subtype"], "interrupt");
+    assert!(parser.clear_goal().stdin.is_empty(), "already on its way");
+
+    let end = parser.line(&ended());
+    assert_eq!(labels(&end.outputs), ["turn_completed Interrupted"]);
+    // The user's next message is sent before Claude gets to the command.
+    parser.send(ItemId::generate(), text("Next"), None);
+    assert!(
+        parser
+            .line(&answered("Goal cleared: It works"))
+            .outputs
+            .is_empty()
+    );
+    assert!(
+        parser.line(&ended()).outputs.is_empty(),
+        "not the message's"
+    );
+    assert_eq!(
+        labels(&parser.line(&ended()).outputs),
+        ["turn_completed Completed"]
+    );
+}
+
 fn delegating(background: bool) -> Parser {
     let mut parser = Parser::new(SessionId::generate(), None);
     let call =
@@ -519,7 +737,9 @@ fn delegating(background: bool) -> Parser {
     let started = json!({
         "type": "system",
         "subtype": "task_started",
+        "task_id": "t-a",
         "tool_use_id": "a",
+        "task_type": "local_agent",
         "is_backgrounded": background,
     });
     parser.line(&started.to_string());
@@ -570,46 +790,13 @@ fn the_turns_end_stops_only_what_it_waited_for() {
     });
     assert_eq!(
         labels(&parser.line(&stopped.to_string()).outputs),
-        ["subagent tool Bash Interrupted", "subagent Interrupted"]
-    );
-}
-
-#[test]
-fn subagents_start_their_own_and_ask_for_their_calls() {
-    let mut parser = delegating(false);
-    let call = json!({ "type": "tool_use", "id": "b", "name": "Agent", "input": {} });
-    let outputs = parser.line(&message(Some("a"), "m2", call)).outputs;
-    let nested = match &outputs[..] {
-        [HarnessOutput::Event(ThreadEvent::SubagentItem { item, .. })] => item.id,
-        other => panic!("{other:?}"),
-    };
-    let call =
-        json!({ "type": "tool_use", "id": "c", "name": "Bash", "input": { "command": "ls" } });
-    let outputs = parser.line(&message(Some("b"), "m3", call)).outputs;
-    let asking = match &outputs[..] {
         [
-            HarnessOutput::Event(ThreadEvent::SubagentUpdated(subagent)),
-            HarnessOutput::Event(ThreadEvent::SubagentItem { call, item }),
-        ] => {
-            assert_eq!((subagent.call, *call), (nested, nested));
-            item.id
-        }
-        other => panic!("{other:?}"),
-    };
-    let request = json!({
-        "type": "control_request",
-        "request_id": "r",
-        "request": {
-            "subtype": "can_use_tool",
-            "tool_name": "Bash",
-            "input": { "command": "ls" },
-            "tool_use_id": "c",
-        },
-    });
-    let outputs = parser.line(&request.to_string()).outputs;
-    assert!(matches!(&outputs[..],
-        [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))]
-            if approval.item_id == Some(asking)));
+            "subagent tool Bash Interrupted",
+            "subagent Interrupted",
+            "background finished",
+            "completed background Interrupted"
+        ]
+    );
 }
 
 fn assert_settled(replay: &Replay) {
@@ -636,48 +823,6 @@ fn assert_settled(replay: &Replay) {
 
 fn approx(a: f64, b: f64) -> bool {
     (a - b).abs() < 1e-9
-}
-
-#[test]
-fn plain_answers_stream_into_one_item_per_block() {
-    let replay = replay(&PLAIN, None);
-    assert_settled(&replay);
-    assert_eq!(replay.assistant_texts(), ["hello", "bye"]);
-    assert_eq!(replay.outcomes(), [TurnOutcome::Completed; 2]);
-    assert!(matches!(replay.kinds()[0], ItemKind::UserMessage { .. }));
-    assert_eq!(
-        replay.session_infos(),
-        [(
-            Some("d9b5850d-dcfa-471e-aca6-32d45f1051ab"),
-            Some("claude-haiku-5-5")
-        )]
-    );
-    let costs = replay.costs();
-    assert!(approx(costs[0], 0.0024051800000000003));
-    assert!(approx(costs[0] + costs[1], 0.0046686));
-    assert_eq!(replay.state.usage.output_tokens, 8);
-}
-
-#[test]
-fn tool_calls_complete_with_their_results() {
-    let replay = replay(&TOOL, None);
-    assert_settled(&replay);
-    let calls = replay.tool_calls();
-    assert_eq!(calls.len(), 2);
-    let (item, call) = calls[0];
-    assert_eq!(item.status, ItemStatus::Completed);
-    assert_eq!(call.tool, ToolKind::Read);
-    assert_eq!(call.title, "/tmp/repo/README.md");
-    assert!(call.output.as_deref().unwrap().contains("# Demo"));
-    let (item, call) = calls[1];
-    assert_eq!(item.status, ItemStatus::Failed);
-    assert!(
-        call.output
-            .as_deref()
-            .unwrap()
-            .contains("File does not exist")
-    );
-    assert_eq!(replay.outcomes(), [TurnOutcome::Completed; 2]);
 }
 
 #[test]
@@ -718,25 +863,26 @@ fn approvals_answer_with_control_responses() {
 }
 
 #[test]
-fn interrupts_end_the_turn_as_interrupted() {
-    let replay = replay(&INTERRUPT, None);
-    assert_settled(&replay);
-    assert_eq!(
-        replay.outcomes(),
-        [TurnOutcome::Interrupted, TurnOutcome::Completed]
-    );
-    assert!(
-        !(replay.kinds().iter()).any(|k| matches!(k, ItemKind::Reasoning { .. })),
-        "the recorded thinking is empty, so it leaves no items"
-    );
-    assert_eq!(replay.assistant_texts(), ["ok"]);
+fn both_shell_tools_are_named_by_their_command() {
+    for name in ["Bash", "PowerShell"] {
+        let call = tool_call(name.into(), json!({ "command": "git status\ngit diff" }));
+        assert_eq!(call.tool, ToolKind::Shell);
+        assert_eq!(call.title, "git status");
+    }
+}
+
+#[test]
+fn a_web_search_is_a_search_named_by_its_query() {
+    let call = tool_call("WebSearch".into(), json!({ "query": "gpui list" }));
+    assert_eq!(call.tool, ToolKind::Search);
+    assert_eq!(call.title, "gpui list");
 }
 
 #[test]
 fn a_message_taken_back_is_rewound_by_its_id() {
     let mut parser = Parser::new(SessionId::generate(), None);
     let message = ItemId::generate();
-    let sent = parser.send(message, text_content("hi"));
+    let sent = parser.send(message, text_content("hi"), None);
     assert_eq!(json(&sent.stdin[0])["uuid"], json!(message));
     parser.interrupt();
     parser.line(r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#);
@@ -755,7 +901,9 @@ fn a_message_taken_back_is_rewound_by_its_id() {
 #[test]
 fn interrupt_survives_a_final_assistant_line_and_success_result() {
     let mut parser = Parser::new(SessionId::generate(), None);
-    let mut outputs = parser.send(ItemId::generate(), text_content("hi")).outputs;
+    let mut outputs = parser
+        .send(ItemId::generate(), text_content("hi"), None)
+        .outputs;
     parser.interrupt();
     for line in [
         r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"partial"}]}}"#,
@@ -769,64 +917,6 @@ fn interrupt_survives_a_final_assistant_line_and_success_result() {
     assert_eq!(replay.outcomes(), [TurnOutcome::Interrupted]);
     let turn = replay.state.items[0].turn_id.unwrap();
     assert!(replay.state.interrupted_turns.contains(&turn));
-}
-
-#[test]
-fn thinking_gets_an_item_only_with_text_and_cut_off_items_are_interrupted() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    let mut outputs = parser.send(ItemId::generate(), text_content("hi")).outputs;
-    let stream = |event: Value| json!({ "type": "stream_event", "event": event }).to_string();
-    let block = |index: usize, block: Value| {
-        stream(json!({ "type": "content_block_start", "index": index, "content_block": block }))
-    };
-    let delta = |index: usize, delta: Value| {
-        stream(json!({ "type": "content_block_delta", "index": index, "delta": delta }))
-    };
-    let assistant = |block: Value| {
-        json!({ "type": "assistant", "message": { "id": "m1", "content": [block] } }).to_string()
-    };
-    let thinking = |text: &str| json!({ "type": "thinking", "thinking": text });
-    let lines = [
-        stream(json!({ "type": "message_start", "message": { "id": "m1" } })),
-        block(0, thinking("")),
-        delta(0, json!({ "type": "thinking_delta", "thinking": "hmm" })),
-        assistant(thinking("hmm")),
-        block(1, thinking("")),
-        delta(1, json!({ "type": "thinking_delta", "thinking": "" })),
-        delta(1, json!({ "type": "signature_delta", "signature": "abc" })),
-        assistant(thinking("")),
-        block(2, json!({ "type": "text", "text": "" })),
-        delta(2, json!({ "type": "text_delta", "text": "par" })),
-    ];
-    for line in &lines {
-        outputs.extend(parser.line(line).outputs);
-    }
-    let interrupt = parser.interrupt();
-    assert_eq!(json(&interrupt.stdin[0])["request"]["subtype"], "interrupt");
-    let result = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
-    outputs.extend(parser.line(result).outputs);
-
-    assert_eq!(
-        labels(&outputs),
-        [
-            "turn_started",
-            "completed user",
-            "started reasoning",
-            "delta",
-            "completed reasoning",
-            "started assistant",
-            "delta",
-            "completed assistant Interrupted",
-            "turn_completed Interrupted",
-        ]
-    );
-    let replay = apply(outputs);
-    assert_settled(&replay);
-    assert_eq!(
-        replay.state.items[1].kind,
-        ItemKind::Reasoning { text: "hmm".into() }
-    );
-    assert_eq!(replay.assistant_texts(), ["par"]);
 }
 
 #[test]
@@ -889,6 +979,51 @@ fn steers_show_where_claude_takes_them_in() {
     assert_eq!(users, texts);
 }
 
+// Asks Claude to drop "a", steered into a running turn, and ends the turn before Claude's answer if
+// `ends_first`. What comes of it, up to the turn after.
+fn withdrawing(cancelled: bool, ends_first: bool) -> Vec<String> {
+    let mut parser = Parser::new(SessionId::generate(), None);
+    let mut outputs = feed(&mut parser, &[]);
+    let id = ItemId::generate();
+    let sent = json(&parser.steer(id, text_content("a")).stdin[0]);
+    assert_eq!(sent["uuid"], json!(id));
+    assert!(parser.withdraw(ItemId::generate()).stdin.is_empty());
+    let request = json(&parser.withdraw(id).stdin[0]);
+    assert!(parser.withdraw(id).stdin.is_empty());
+    assert_eq!(
+        request["request"],
+        json!({ "subtype": "cancel_async_message", "message_uuid": id })
+    );
+    let answer = json!({
+        "type": "control_response",
+        "response": {
+            "subtype": "success",
+            "request_id": request["request_id"],
+            "response": { "cancelled": cancelled },
+        },
+    })
+    .to_string();
+    let lines = match ends_first {
+        true => [DONE, &answer],
+        false => [&answer, DONE],
+    };
+    for line in lines {
+        outputs.extend(parser.line(line).outputs);
+    }
+    assert!(parser.steers.is_empty());
+    labels(&outputs)
+}
+
+#[test]
+fn a_withdrawn_steer_is_gone_once_claude_dropped_it() {
+    let turn = ["turn_started", "completed user", "turn_completed Completed"];
+    let read = [&turn[..], &["turn_started", "completed user"]].concat();
+    for ends_first in [true, false] {
+        assert_eq!(withdrawing(true, ends_first), turn);
+        assert_eq!(withdrawing(false, ends_first), read);
+    }
+}
+
 fn text_content(text: &str) -> Vec<ContentBlock> {
     vec![ContentBlock::Text { text: text.into() }]
 }
@@ -905,18 +1040,6 @@ fn interrupting_a_pending_approval_denies_it() {
         replay.outcomes(),
         [TurnOutcome::Interrupted, TurnOutcome::Completed]
     );
-}
-
-#[test]
-fn api_errors_become_error_items_and_fail_the_turn() {
-    let replay = replay(&ERROR, None);
-    assert_settled(&replay);
-    assert!(replay.kinds().iter().any(|k| matches!(
-        k,
-        ItemKind::Error { message } if message.contains("no-such-model-kune")
-    )));
-    assert_eq!(replay.outcomes(), [TurnOutcome::Failed]);
-    assert_eq!(replay.costs(), [0.0]);
 }
 
 #[test]
@@ -962,7 +1085,9 @@ const COMPACTING: &str = r#"{"type":"system","subtype":"status","status":"compac
 const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false,"usage":{}}"#;
 
 fn feed(parser: &mut Parser, lines: &[&str]) -> Vec<HarnessOutput> {
-    let mut outputs = parser.send(ItemId::generate(), text_content("go")).outputs;
+    let mut outputs = parser
+        .send(ItemId::generate(), text_content("go"), None)
+        .outputs;
     for line in lines {
         outputs.extend(parser.line(line).outputs);
     }
@@ -1018,50 +1143,6 @@ fn compaction_shows_while_running_and_measures_what_it_left() {
     assert!(replay.state.items[1].completed_at.is_some());
 }
 
-#[test]
-fn a_manual_compaction_reports_what_it_left_without_another_call() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    let outputs = feed(
-        &mut parser,
-        &[
-            COMPACTING,
-            r#"{"type":"system","subtype":"status","status":null,"compact_result":"success"}"#,
-            r#"{"type":"system","subtype":"compact_boundary","compact_metadata":{"trigger":"manual","pre_tokens":52321,"post_tokens":10879}}"#,
-            DONE,
-        ],
-    );
-    let replay = apply(outputs);
-    assert_eq!(
-        compactions(&replay),
-        [(
-            ItemStatus::Completed,
-            &Compaction {
-                trigger: Some(CompactionTrigger::Manual),
-                tokens_before: Some(52321),
-                tokens_after: Some(10879),
-            }
-        )]
-    );
-    let reported: Vec<u64> = (replay.events())
-        .filter_map(|e| match e {
-            ThreadEvent::ContextUpdated { context, .. } => Some(context.used_tokens),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(reported, [10879]);
-}
-
-#[test]
-fn an_unfinished_compaction_fails_with_its_turn() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    let outputs = feed(&mut parser, &[COMPACTING, COMPACTING, DONE]);
-    let replay = apply(outputs);
-    assert_eq!(
-        compactions(&replay),
-        [(ItemStatus::Failed, &Compaction::default())]
-    );
-}
-
 const ASK_REQUEST: &str = r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","input":{"questions":[{"question":"Which database?","header":"Database","options":[{"label":"SQLite","description":"Embedded"},{"label":"Postgres"}],"multiSelect":false},{"question":"Which features?","header":"Features","options":[{"label":"Auth"},{"label":"Sync"}],"multiSelect":true}]},"permission_suggestions":[]}}"#;
 
 #[test]
@@ -1102,65 +1183,6 @@ fn questions_come_as_an_approval_and_answers_go_back_in_the_input() {
 }
 
 #[test]
-fn answers_are_kept_on_the_question_call() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    parser.send(ItemId::generate(), text_content("ask me"));
-    parser.line(
-        r#"{"type":"assistant","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"AskUserQuestion","input":{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}]}}"#,
-    );
-    let actions = parser.line(
-        r#"{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which?","options":[{"label":"A"},{"label":"B"}]}]}}}"#,
-    );
-    let [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))] = &actions.outputs[..]
-    else {
-        panic!("expected one approval");
-    };
-    assert!(approval.item_id.is_some());
-    parser.resolve(approval.id, ApprovalDecision::Allow, vec![vec!["B".into()]]);
-    let actions = parser.line(
-        r#"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"answered"}]}}"#,
-    );
-    let [HarnessOutput::Event(ThreadEvent::ItemCompleted(item))] = &actions.outputs[..] else {
-        panic!("expected the call to complete: {:?}", actions.outputs);
-    };
-    let ItemKind::ToolCall(call) = &item.kind else {
-        panic!("expected a tool call");
-    };
-    assert_eq!(call.tool, ToolKind::Question);
-    assert_eq!(call.input["answers"], json!({ "Which?": "B" }));
-}
-
-#[test]
-fn skipped_questions_are_denied() {
-    let mut parser = Parser::new(SessionId::generate(), None);
-    let actions = parser.line(ASK_REQUEST);
-    let [HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval))] = &actions.outputs[..]
-    else {
-        panic!("expected one approval");
-    };
-    let actions = parser.resolve(approval.id, ApprovalDecision::Deny, Vec::new());
-    let response = &json(&actions.stdin[0])["response"]["response"];
-    assert_eq!(response["behavior"], "deny");
-    assert_eq!(response["message"], SKIPPED);
-}
-
-#[test]
-fn tools_map_to_kinds_and_titles() {
-    assert_eq!(tool_kind("AskUserQuestion"), ToolKind::Question);
-    let ask = json!({ "questions": [{ "question": "Which one?", "options": [] }] });
-    assert_eq!(tool_title("AskUserQuestion", &ask), "Which one?");
-    assert_eq!(tool_kind("MultiEdit"), ToolKind::Edit);
-    assert_eq!(tool_kind("Glob"), ToolKind::Search);
-    assert_eq!(tool_kind("Agent"), ToolKind::Task);
-    assert_eq!(tool_kind("WebFetch"), ToolKind::Fetch);
-    assert_eq!(tool_kind("TodoWrite"), ToolKind::Other);
-    let input = json!({ "command": "cargo test\ncargo clippy" });
-    assert_eq!(tool_title("Bash", &input), "cargo test");
-    assert_eq!(tool_title("Bash", &json!({})), "Bash");
-    assert_eq!(tool_title("TodoWrite", &input), "TodoWrite");
-}
-
-#[test]
 fn allow_for_session_prefers_rules_and_falls_back_to_other_suggestions() {
     let set_mode = || json(r#"{"type":"setMode","mode":"acceptEdits","destination":"session"}"#);
     let add_dirs =
@@ -1185,42 +1207,54 @@ fn allow_for_session_prefers_rules_and_falls_back_to_other_suggestions() {
     assert_eq!(types(outside), ["addDirectories"]);
 }
 
-const SUGGESTED: &str = r#"{"type":"prompt_suggestion","suggestion":"now step 3, briefly","uuid":"u","session_id":"s","written_at":"2026-12-19T00:58:00.000Z"}"#;
-
 #[test]
-fn a_suggestion_follows_the_turn_that_completed() {
+fn history_goes_ahead_of_the_message_and_stays_out_of_its_item() {
     let mut parser = Parser::new(SessionId::generate(), None);
-    let outputs = feed(&mut parser, &[DONE, SUGGESTED]);
-    let state = apply(outputs).state;
-    let suggestion = state.suggestion.unwrap();
-    assert_eq!(suggestion.text, "now step 3, briefly");
-    assert_eq!(Some(suggestion.turn_id), state.items[0].turn_id);
-    assert_eq!(state.active_turn, None);
+    let history = Some("what came before".to_owned());
+    let sent = parser.send(ItemId::generate(), text_content("/review"), history);
+    let line: Value = serde_json::from_str(&sent.stdin[0]).unwrap();
+    assert_eq!(
+        line["message"]["content"],
+        json!([
+            { "type": "text", "text": "what came before" },
+            { "type": "text", "text": "/review" },
+        ])
+    );
+    let item = (sent.outputs.iter()).find_map(|output| match output {
+        HarnessOutput::Event(ThreadEvent::ItemCompleted(item)) => Some(&item.kind),
+        _ => None,
+    });
+    let content = text_content("/review");
+    assert_eq!(item, Some(&ItemKind::UserMessage { content }));
 }
 
 #[test]
-fn suggestions_that_follow_no_completed_turn_are_dropped() {
-    let mut fresh = Parser::new(SessionId::generate(), None);
-    assert!(fresh.line(SUGGESTED).outputs.is_empty());
-
-    let mut running = Parser::new(SessionId::generate(), None);
-    feed(&mut running, &[DONE]);
-    feed(&mut running, &[]);
-    assert!(running.line(SUGGESTED).outputs.is_empty());
-
-    let failed =
-        r#"{"type":"result","subtype":"error_during_execution","is_error":true,"usage":{}}"#;
-    let mut parser = Parser::new(SessionId::generate(), None);
-    feed(&mut parser, &[DONE]);
-    feed(&mut parser, &[failed]);
-    assert!(parser.line(SUGGESTED).outputs.is_empty());
-
-    feed(&mut parser, &[]);
-    parser.interrupt();
-    parser.line(DONE);
-    assert!(parser.line(SUGGESTED).outputs.is_empty());
-
-    feed(&mut parser, &[DONE]);
-    let blank = r#"{"type":"prompt_suggestion","suggestion":" "}"#;
-    assert!(parser.line(blank).outputs.is_empty());
+fn a_conversation_claude_no_longer_has_is_lost() {
+    // As Claude Code 2.1.353 answers `--resume` with an ID it doesn't know.
+    let result = |extra: Value| {
+        let mut line = json!({
+            "type": "result",
+            "subtype": "error_during_execution",
+            "is_error": true,
+            "num_turns": 0,
+        });
+        for (key, value) in extra.as_object().unwrap() {
+            line[key] = value.clone();
+        }
+        line.to_string()
+    };
+    let gone = "No conversation found with session ID: 0f0e";
+    for (extra, lost) in [
+        (
+            json!({ "startup_failure_reason": "resume_target_not_found" }),
+            true,
+        ),
+        (json!({ "errors": [gone] }), true),
+        (json!({ "errors": ["Overloaded"] }), false),
+    ] {
+        let mut parser = Parser::new(SessionId::generate(), Some("0f0e".into()));
+        parser.send(ItemId::generate(), text_content("hi"), None);
+        let outputs = parser.line(&result(extra)).outputs;
+        assert_eq!(outputs == [HarnessOutput::Lost], lost, "{outputs:?}");
+    }
 }

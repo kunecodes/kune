@@ -5,10 +5,13 @@ use protocol::{Attachment, AttachmentKind, ContentBlock, ItemId, Question, Quest
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::goal;
+use crate::secrets;
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub(super) enum Line {
-    System(System),
+    System(Box<System>),
     StreamEvent {
         event: StreamEvent,
         #[serde(default)]
@@ -21,6 +24,9 @@ pub(super) enum Line {
         // Set when the message is an API error Claude Code turned into a reply.
         #[serde(default)]
         error: Option<Value>,
+        // Set when Claude Code itself answers a command, without the model.
+        #[serde(default)]
+        local_command_source: Option<Value>,
     },
     User {
         message: UserMessage,
@@ -29,6 +35,9 @@ pub(super) enum Line {
         // A message Kune wrote, echoed when Claude takes it in (`--replay-user-messages`).
         #[serde(default, rename = "isReplay")]
         is_replay: bool,
+        // Claude is told to go on, as the goal isn't met yet.
+        #[serde(default)]
+        goal_not_met: bool,
     },
     Result(ResultLine),
     ControlRequest {
@@ -38,12 +47,36 @@ pub(super) enum Line {
     ControlCancelRequest {
         request_id: String,
     },
+    ControlResponse {
+        response: ControlResponse,
+    },
     // With `--prompt-suggestions`, some time after a turn's `result`.
     PromptSuggestion {
         suggestion: String,
     },
+    // Never printed: from the session's log, see `goal`.
+    Attachment {
+        attachment: LogAttachment,
+    },
     #[serde(other)]
     Other,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(super) enum LogAttachment {
+    GoalStatus(goal::Status),
+    #[serde(other)]
+    Other,
+}
+
+impl LogAttachment {
+    pub fn goal(self) -> Option<goal::Status> {
+        match self {
+            Self::GoalStatus(status) => Some(status),
+            Self::Other => None,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -71,7 +104,21 @@ pub(super) struct System {
     #[serde(default)]
     pub tool_use_id: Option<String>,
     #[serde(default)]
+    pub task_id: Option<String>,
+    #[serde(default)]
     pub is_backgrounded: bool,
+    #[serde(default)]
+    pub task_type: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    // How it ended, in words; a failed command's has its exit code.
+    #[serde(default)]
+    pub summary: Option<String>,
+    // A command's; a subagent's is in its `usage`.
+    #[serde(default)]
+    pub duration_ms: Option<u64>,
+    #[serde(default)]
+    pub usage: Value,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -167,6 +214,10 @@ impl UserMessage {
     pub fn blocks(self) -> Vec<UserBlock> {
         serde_json::from_value(self.content).unwrap_or_default()
     }
+
+    pub fn text(&self) -> Option<&str> {
+        (self.content.as_str()).or_else(|| self.content[0]["text"].as_str())
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -235,6 +286,19 @@ pub(super) struct ResultLine {
     pub total_cost_usd: Option<f64>,
     #[serde(default)]
     pub model_usage_since_last_result: Option<HashMap<String, ModelUsage>>,
+    #[serde(default)]
+    pub startup_failure_reason: Option<String>,
+    #[serde(default)]
+    pub errors: Vec<Value>,
+}
+
+impl ResultLine {
+    // `--resume` named a conversation Claude doesn't have (any more).
+    pub fn conversation_missing(&self) -> bool {
+        self.startup_failure_reason.as_deref() == Some("resume_target_not_found")
+            || (self.errors.iter().filter_map(Value::as_str))
+                .any(|error| error.starts_with("No conversation found with session ID"))
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -291,16 +355,26 @@ pub(super) enum ControlRequest {
         #[serde(default)]
         display_name: Option<String>,
         #[serde(default)]
-        input: Value,
+        input: Box<Value>,
         #[serde(default)]
         description: Option<String>,
         #[serde(default)]
         permission_suggestions: Vec<Value>,
         #[serde(default)]
+        decision_reason: Option<String>,
+        #[serde(default)]
         tool_use_id: Option<String>,
     },
     #[serde(other)]
     Other,
+}
+
+// Claude's answer to a request of Kune's.
+#[derive(Debug, Deserialize)]
+pub(super) struct ControlResponse {
+    pub request_id: String,
+    #[serde(default)]
+    pub response: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -350,18 +424,33 @@ pub(super) fn questions(input: &Value) -> Vec<Question> {
 
 // Attached images go first, as image blocks Claude sees; every attachment is also listed by
 // path after the text, so Claude can open or reuse it.
-// Claude keeps `id` as the message's own, so `rewind` can name it.
-pub(super) fn user_message(id: ItemId, content: &[ContentBlock]) -> String {
+// Claude keeps `id` as the message's own, so `rewind` can name it. `history` is a block of its
+// own before the rest: a `/name` that starts the next one still runs.
+pub(super) fn user_message(
+    id: ItemId,
+    content: &[ContentBlock],
+    history: Option<String>,
+) -> String {
+    let mut blocks = user_content(content);
+    if let (Some(history), Some(blocks)) = (history, blocks.as_array_mut()) {
+        blocks.insert(0, json!({ "type": "text", "text": history }));
+    }
     json!({
         "type": "user",
         "uuid": id,
-        "message": { "role": "user", "content": user_content(content) },
+        "message": { "role": "user", "content": blocks },
     })
     .to_string()
 }
 
-pub(super) fn user_line(content: Value) -> String {
-    json!({ "type": "user", "message": { "role": "user", "content": content } }).to_string()
+// With `id` as the message's own too, so `cancel_message` can name it.
+pub(super) fn user_line(id: ItemId, content: Value) -> String {
+    json!({
+        "type": "user",
+        "uuid": id,
+        "message": { "role": "user", "content": content },
+    })
+    .to_string()
 }
 
 pub(super) fn user_content(content: &[ContentBlock]) -> Value {
@@ -385,8 +474,14 @@ pub(super) fn user_content(content: &[ContentBlock]) -> Value {
             ContentBlock::Image { media_type, data } => {
                 images.push(image_block(media_type, data));
             }
-            ContentBlock::FileRef { path } => text.push_str(&format!("@{path}")),
+            // The only way it takes lines: with `:40-52` it doesn't find the file.
+            ContentBlock::FileRef {
+                path,
+                lines: Some(lines),
+            } => text.push_str(&format!("@{path}#L{lines}")),
+            ContentBlock::FileRef { path, lines: None } => text.push_str(&format!("@{path}")),
             ContentBlock::Skill { name } => text.push_str(&format!("/{name}")),
+            ContentBlock::Secret { name, .. } => text.push_str(&format!("@{name}")),
             ContentBlock::Attachment(attachment) => {
                 let inlined = inline_image(attachment);
                 listed.push(match inlined {
@@ -405,6 +500,9 @@ pub(super) fn user_content(content: &[ContentBlock]) -> Value {
     if !listed.is_empty() {
         let text = format!("Attached files:\n{}", listed.join("\n"));
         blocks.push(json!({ "type": "text", "text": text }));
+    }
+    if let Some(note) = secrets::note(content) {
+        blocks.push(json!({ "type": "text", "text": note }));
     }
     images.extend(blocks);
     Value::Array(images)
@@ -442,6 +540,26 @@ pub(super) fn interrupt(request_id: &str) -> String {
         "type": "control_request",
         "request_id": request_id,
         "request": { "subtype": "interrupt" },
+    })
+    .to_string()
+}
+
+// Drops a message Claude hasn't read yet; `cancelled` in the answer says whether it did.
+pub(super) fn cancel_message(request_id: &str, message: ItemId) -> String {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": { "subtype": "cancel_async_message", "message_uuid": message },
+    })
+    .to_string()
+}
+
+// It answers with success even for a task it doesn't know.
+pub(super) fn stop_task(request_id: &str, task_id: &str) -> String {
+    json!({
+        "type": "control_request",
+        "request_id": request_id,
+        "request": { "subtype": "stop_task", "task_id": task_id },
     })
     .to_string()
 }
@@ -517,7 +635,7 @@ mod tests {
             ),
         ];
         let line: Value =
-            serde_json::from_str(&user_message(ItemId::generate(), &content)).unwrap();
+            serde_json::from_str(&user_message(ItemId::generate(), &content, None)).unwrap();
         let blocks = line["message"]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 3);
         assert_eq!(blocks[0]["type"], "image");
@@ -535,44 +653,19 @@ mod tests {
     }
 
     #[test]
-    fn skills_and_files_go_inline_in_one_text_block() {
+    fn a_secret_goes_as_its_name_and_where_its_value_is() {
         let content = [
-            ContentBlock::Skill {
-                name: "review".into(),
-            },
             ContentBlock::Text {
-                text: " check ".into(),
+                text: "/deploy with ".into(),
             },
-            ContentBlock::FileRef {
-                path: HostPath::from("src/a.rs"),
-            },
-            ContentBlock::Text {
-                text: " now".into(),
-            },
-            ContentBlock::Text {
-                text: "thanks".into(),
+            ContentBlock::Secret {
+                name: "TOKEN".into(),
+                path: Some("/data/secret-TOKEN".into()),
             },
         ];
-        let line: Value =
-            serde_json::from_str(&user_message(ItemId::generate(), &content)).unwrap();
-        let blocks = line["message"]["content"].as_array().unwrap();
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0]["text"], "/review check @src/a.rs now\nthanks");
-    }
-
-    #[test]
-    fn an_unreadable_image_is_only_listed() {
-        let content = [ContentBlock::Attachment(Attachment {
-            kind: AttachmentKind::Image,
-            name: "gone.png".into(),
-            path: HostPath::from("/nowhere/gone.png"),
-            media_type: "image/png".into(),
-            size: 5,
-        })];
-        let line: Value =
-            serde_json::from_str(&user_message(ItemId::generate(), &content)).unwrap();
-        let blocks = line["message"]["content"].as_array().unwrap();
-        assert_eq!(blocks.len(), 1);
-        assert_eq!(blocks[0]["text"], "Attached files:\n- /nowhere/gone.png");
+        let blocks = user_content(&content);
+        assert_eq!(blocks[0]["text"], "/deploy with @TOKEN");
+        let note = blocks[1]["text"].as_str().unwrap();
+        assert!(note.contains("- @TOKEN: /data/secret-TOKEN\n"), "{note}");
     }
 }

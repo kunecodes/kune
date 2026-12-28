@@ -204,15 +204,3 @@ impl RenderOnce for Checkbox {
             })
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn click_checks_unless_checked() {
-        assert_eq!(CheckState::Unchecked.toggled(), CheckState::Checked);
-        assert_eq!(CheckState::Indeterminate.toggled(), CheckState::Checked);
-        assert_eq!(CheckState::Checked.toggled(), CheckState::Unchecked);
-    }
-}

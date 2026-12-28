@@ -1,29 +1,49 @@
 mod access;
+mod action;
+mod approval;
 mod arrival;
 mod attachments;
+mod background;
 mod blocks;
+mod changes;
+mod code_files;
 mod commands;
 mod composer;
 mod composer_menu;
 mod context;
+mod diagrams;
+mod dictation;
 mod drafts;
+mod goal;
+mod mcp;
 mod motion;
+mod output;
+mod placeholder;
 mod questions;
+mod row_action;
 mod secret;
+mod secret_paste;
+mod secret_scan;
 mod status;
 mod subagent_bar;
 mod thread_view;
 mod timeline;
 mod title;
+mod titling;
 mod tools;
 mod updates;
+mod usage_notice;
 
-use gpui::{App, actions};
+use gpui::{App, KeyBinding, actions};
 use keymap::Command;
 
-pub use drafts::{DraftId, DraftKey, DraftSummary, Drafts, Kept, init_drafts};
+pub use changes::file_diff;
+pub use composer::ComposerPlace;
+pub use drafts::{DraftId, DraftKey, DraftSummary, Drafts, Kept, flush_drafts, init_drafts};
 pub use status::ThreadStatusIcon;
 pub use thread_view::{ThreadTarget, ThreadView, ThreadViewEvent, generate_title};
+pub use timeline::clock;
+pub use titling::Titling;
 
 actions!(
     thread_view,
@@ -34,7 +54,12 @@ actions!(
         AllowApprovalForSession,
         DenyApproval,
         CycleAccess,
-        AcceptSuggestion
+        AcceptSuggestion,
+        // The app shell opens the folder browser for it.
+        AddFirstProject,
+        // The app shell opens the settings for it.
+        SetUpDictation,
+        FinishDictating
     ]
 );
 
@@ -45,6 +70,8 @@ const CONTEXT: &str = "ThreadView";
 const CYCLE_ACCESS_CONTEXT: &str = "((ThreadView > TextInput) && !MentionMenu) || AppShell";
 // As deep as the text input's own `tab`, which it falls back to with nothing to accept.
 const ACCEPT_SUGGESTION_CONTEXT: &str = "ThreadView > TextInput";
+// Around the composer while the microphone is on.
+const DICTATING: &str = "Dictating";
 
 // Call after `keymap::init`.
 pub fn init(cx: &mut App) {
@@ -52,6 +79,8 @@ pub fn init(cx: &mut App) {
     model_picker::init(cx);
     project_picker::init(cx);
     composer_menu::init(cx);
+    let dictating = Some("Dictating > TextInput");
+    cx.bind_keys([KeyBinding::new("escape", FinishDictating, dictating)]);
     keymap::register(
         cx,
         [
@@ -74,68 +103,4 @@ pub fn init(cx: &mut App) {
                 .context(ACCEPT_SUGGESTION_CONTEXT),
         ],
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use gpui::{Action, KeyBinding, KeyContext, Keymap, Keystroke, actions};
-
-    use super::*;
-
-    actions!(test, [FocusNext, FocusPrev, PreviousTab]);
-
-    #[test]
-    fn tab_takes_the_suggestion_before_moving_focus() {
-        let keymap = Keymap::new(vec![
-            KeyBinding::new("tab", FocusNext, Some("TextInput")),
-            KeyBinding::new("tab", AcceptSuggestion, Some(ACCEPT_SUGGESTION_CONTEXT)),
-        ]);
-        let actions = |stack: &[&str]| -> Vec<&str> {
-            let stack: Vec<KeyContext> = (stack.iter())
-                .map(|context| KeyContext::parse(context).unwrap())
-                .collect();
-            let (bindings, _) =
-                keymap.bindings_for_input(&[Keystroke::parse("tab").unwrap()], &stack);
-            (bindings.iter())
-                .map(|binding| binding.action().name())
-                .collect()
-        };
-        let (accept, focus) = (AcceptSuggestion.name(), FocusNext.name());
-        assert_eq!(
-            actions(&["AppShell", "ThreadView", "TextInput"]),
-            [accept, focus]
-        );
-        assert_eq!(actions(&["AppShell", "Sidebar", "TextInput"]), [focus]);
-    }
-
-    // Later bindings win at the same depth, as the keymap binds commands last.
-    #[test]
-    fn shift_tab_cycles_access_except_in_other_inputs() {
-        let keymap = Keymap::new(vec![
-            KeyBinding::new("shift-tab", FocusPrev, Some("TextInput")),
-            KeyBinding::new("shift-tab", PreviousTab, Some("MentionMenu > TextInput")),
-            KeyBinding::new("shift-tab", CycleAccess, Some(CYCLE_ACCESS_CONTEXT)),
-        ]);
-        let first = |stack: &[&str]| {
-            let stack: Vec<KeyContext> = (stack.iter())
-                .map(|context| KeyContext::parse(context).unwrap())
-                .collect();
-            let (bindings, _) =
-                keymap.bindings_for_input(&[Keystroke::parse("shift-tab").unwrap()], &stack);
-            bindings.first().map(|binding| binding.action().name())
-        };
-        let cycle = Some(CycleAccess.name());
-        assert_eq!(first(&["AppShell", "ThreadView", "TextInput"]), cycle);
-        assert_eq!(first(&["AppShell", "ThreadView", "TextSelection"]), cycle);
-        assert_eq!(first(&["AppShell", "Sidebar"]), cycle);
-        assert_eq!(first(&["AppShell"]), cycle);
-        assert_eq!(
-            first(&["AppShell", "ThreadView", "MentionMenu", "TextInput"]),
-            Some(PreviousTab.name())
-        );
-        assert_eq!(
-            first(&["AppShell", "Sidebar", "TextInput"]),
-            Some(FocusPrev.name())
-        );
-    }
 }

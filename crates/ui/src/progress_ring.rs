@@ -14,6 +14,7 @@ const MIN_SWEEP: f32 = 0.03;
 #[derive(IntoElement)]
 pub struct ProgressRing {
     fraction: f32,
+    projected: Option<f32>,
     size: Pixels,
     stroke: Pixels,
     color: Color,
@@ -23,10 +24,17 @@ impl ProgressRing {
     pub fn new(fraction: f32) -> Self {
         Self {
             fraction: fraction.clamp(0., 1.),
+            projected: None,
             size: px(14.),
             stroke: px(2.),
             color: Color::Muted,
         }
+    }
+
+    // Where it's heading, drawn faint past the fraction.
+    pub fn projected(mut self, projected: Option<f32>) -> Self {
+        self.projected = projected.map(|projected| projected.clamp(0., 1.));
+        self
     }
 
     pub fn size(mut self, size: Pixels) -> Self {
@@ -51,6 +59,7 @@ impl RenderOnce for ProgressRing {
         let track = colors.muted.opacity(0.25);
         let fill = self.color.hsla(cx);
         let (fraction, stroke) = (self.fraction, self.stroke);
+        let projected = self.projected.filter(|projected| *projected > fraction);
         div().flex_none().size(self.size).child(
             canvas(
                 |_, _, _| {},
@@ -58,6 +67,10 @@ impl RenderOnce for ProgressRing {
                     let center = bounds.center();
                     let radius = (bounds.size.width.min(bounds.size.height) - stroke) / 2.;
                     paint_arc(center, radius, stroke, 1., track, window);
+                    if let Some(projected) = projected {
+                        let faint = fill.opacity(0.35);
+                        paint_arc(center, radius, stroke, projected, faint, window);
+                    }
                     if fraction > 0. {
                         paint_arc(
                             center,

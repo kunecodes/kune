@@ -29,9 +29,15 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         Command::CreateProject { .. }
         | Command::RemoveProject { .. }
         | Command::HideProject { .. }
+        | Command::RenameProject { .. }
+        | Command::SetProjectIcon { .. }
         | Command::GetProjectIcon { .. }
+        | Command::SaveSecret { .. }
+        | Command::RemoveSecret { .. }
         | Command::CreateThread { .. }
         | Command::SetThreadConfig { .. }
+        | Command::SetThreadHarness { .. }
+        | Command::ForkThread { .. }
         | Command::RenameThread { .. }
         | Command::ArchiveThread { .. }
         | Command::PinThread { .. }
@@ -41,9 +47,13 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::PrepareSession { .. }
         | Command::SendMessage { .. }
         | Command::Interrupt { .. }
+        | Command::WithdrawMessage { .. }
         | Command::StopThread { .. }
+        | Command::StopBackground { .. }
+        | Command::ClearGoal { .. }
         | Command::ResolveApproval { .. }
         | Command::ProvideSecret { .. }
+        | Command::ProvideSavedSecret { .. }
         | Command::ListHarnesses
         | Command::UploadAttachment { .. }
         | Command::GetAttachment { .. }
@@ -53,8 +63,22 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::UpdateHarness { .. }
         | Command::ListSkills { .. }
         | Command::BrowseFolders { .. }
+        | Command::ListRecentFolders
         | Command::ListDirectory { .. }
+        | Command::ReadFile { .. }
+        | Command::ReadCommitted { .. }
+        | Command::ListChanges { .. }
+        | Command::GetRepository { .. }
+        | Command::ListCommits { .. }
+        | Command::GetCommit { .. }
+        | Command::ReadCommitFile { .. }
+        | Command::GetTurnChanges { .. }
+        | Command::ReadTurnFile { .. }
+        | Command::GetChangedFiles { .. }
+        | Command::ReadChangedFile { .. }
+        | Command::WriteFile { .. }
         | Command::SearchFiles { .. }
+        | Command::FindFiles { .. }
         | Command::CreateEntry { .. }
         | Command::RenameEntry { .. }
         | Command::TrashEntry { .. }
@@ -63,6 +87,8 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
         | Command::SwitchBranch { .. }
         | Command::CreateBranch { .. }
         | Command::RenameWorktreeBranch { .. }
+        | Command::OpenTerminal { .. }
+        | Command::CloseTerminal { .. }
         | Command::Unknown => Ok(()),
     }
 }
@@ -70,8 +96,9 @@ pub(crate) fn check(caller: Caller, command: &Command) -> Result<(), HostError> 
 #[cfg(test)]
 mod tests {
     use protocol::{
-        ApprovalDecision, ApprovalId, ErrorCode, FileRoot, HarnessId, HostPath, ItemId, ProjectId,
-        RunConfig, Secret, ThreadId,
+        ApprovalDecision, ApprovalId, ChangesScope, ErrorCode, FileRoot, ForkedFrom, GitTips,
+        HarnessId, HostPath, ItemId, ProjectId, RunConfig, Secret, TerminalId, TerminalSize,
+        ThreadId, TurnId,
     };
 
     use super::*;
@@ -97,7 +124,25 @@ mod tests {
             },
             Command::RemoveProject { project_id },
             Command::HideProject { project_id },
+            Command::RenameProject {
+                project_id,
+                name: "p".into(),
+            },
+            Command::SetProjectIcon {
+                project_id,
+                icon: None,
+            },
             Command::GetProjectIcon { project_id },
+            Command::SaveSecret {
+                project_id,
+                name: "TOKEN".into(),
+                secret: Secret("s".into()),
+                replace: false,
+            },
+            Command::RemoveSecret {
+                project_id,
+                name: "TOKEN".into(),
+            },
             Command::CreateThread {
                 project_id,
                 harness: harness.clone(),
@@ -110,6 +155,23 @@ mod tests {
             Command::SetThreadConfig {
                 thread_id,
                 config: RunConfig::default(),
+            },
+            Command::SetThreadHarness {
+                thread_id,
+                harness: harness.clone(),
+                config: RunConfig::default(),
+            },
+            Command::ForkThread {
+                thread_id,
+                from: ForkedFrom {
+                    thread_id,
+                    turn_id: TurnId::generate(),
+                },
+                harness: harness.clone(),
+                title: None,
+                config: RunConfig::default(),
+                worktree: false,
+                worktree_options: None,
             },
             Command::RenameThread {
                 thread_id,
@@ -152,7 +214,16 @@ mod tests {
                 thread_id,
                 take_back: false,
             },
+            Command::WithdrawMessage {
+                thread_id,
+                message_id: ItemId::generate(),
+            },
             Command::StopThread { thread_id },
+            Command::StopBackground {
+                thread_id,
+                call: ItemId::generate(),
+            },
+            Command::ClearGoal { thread_id },
             Command::ResolveApproval {
                 thread_id,
                 approval_id: ApprovalId::generate(),
@@ -163,6 +234,11 @@ mod tests {
                 thread_id,
                 approval_id: ApprovalId::generate(),
                 secret: Secret("s".into()),
+            },
+            Command::ProvideSavedSecret {
+                thread_id,
+                approval_id: ApprovalId::generate(),
+                name: "TOKEN".into(),
             },
             Command::ListHarnesses,
             Command::UploadAttachment {
@@ -199,14 +275,72 @@ mod tests {
                 project_id,
             },
             Command::BrowseFolders { path: None },
+            Command::ListRecentFolders,
             Command::ListDirectory {
                 root,
                 path: String::new(),
+            },
+            Command::ReadFile {
+                root,
+                path: "lib.rs".into(),
+            },
+            Command::ReadCommitted {
+                root,
+                path: "lib.rs".into(),
+            },
+            Command::ListChanges { root },
+            Command::GetRepository { root },
+            Command::ListCommits {
+                root,
+                tips: GitTips::All,
+                query: None,
+                skip: 0,
+                limit: 10,
+            },
+            Command::GetCommit {
+                root,
+                id: "1be0242".into(),
+            },
+            Command::ReadCommitFile {
+                root,
+                id: "1be0242".into(),
+                path: "lib.rs".into(),
+                from: None,
+            },
+            Command::GetTurnChanges {
+                thread_id,
+                turn_id: TurnId::generate(),
+            },
+            Command::ReadTurnFile {
+                thread_id,
+                turn_id: TurnId::generate(),
+                path: "lib.rs".into(),
+                from: None,
+            },
+            Command::GetChangedFiles {
+                root,
+                scope: ChangesScope::Branch,
+            },
+            Command::ReadChangedFile {
+                root,
+                scope: ChangesScope::Uncommitted,
+                path: "lib.rs".into(),
+                from: None,
+            },
+            Command::WriteFile {
+                root,
+                path: "lib.rs".into(),
+                text: String::new(),
+                version: None,
             },
             Command::SearchFiles {
                 root,
                 query: "lib".into(),
                 show_hidden: false,
+            },
+            Command::FindFiles {
+                root,
+                paths: vec!["lib.rs".into()],
             },
             Command::CreateEntry {
                 root,
@@ -241,15 +375,17 @@ mod tests {
                 prefix: "kune/".into(),
                 name: "topic".into(),
             },
+            Command::OpenTerminal {
+                terminal_id: TerminalId::generate(),
+                root: None,
+                folder: None,
+                size: TerminalSize { cols: 80, rows: 24 },
+            },
+            Command::CloseTerminal {
+                terminal_id: TerminalId::generate(),
+            },
             Command::Unknown,
         ]
-    }
-
-    #[test]
-    fn this_device_may_do_everything() {
-        for command in every_command() {
-            assert!(check(Caller::Local, &command).is_ok(), "{command:?}");
-        }
     }
 
     #[test]

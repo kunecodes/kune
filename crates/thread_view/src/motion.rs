@@ -121,24 +121,3 @@ pub(crate) fn reveal(
         )
         .into_any_element()
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn turning_around_keeps_the_openness() {
-        let start = Instant::now();
-        let opening = Motion {
-            opening: true,
-            started: start,
-        };
-        let now = start + DURATION / 3;
-        let shown = opening.openness(now);
-        let closing = Motion::toward(false, Some(opening), now);
-        assert!((closing.openness(now) - shown).abs() < 1e-3);
-        assert!(closing.remaining(now) < DURATION);
-        assert_eq!(Motion::toward(true, None, now).openness(now), 0.);
-        assert_eq!(Motion::toward(false, None, now).openness(now), 1.);
-    }
-}

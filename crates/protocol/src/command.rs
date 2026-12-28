@@ -1,12 +1,14 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ids::{ApprovalId, ItemId, ProjectId, ThreadId},
+    ids::{ApprovalId, ItemId, ProjectId, TerminalId, ThreadId, TurnId},
     model::{
-        ApprovalDecision, Attachment, ContentBlock, DirEntry, FileMatch, FileRoot, GitBranch,
-        GitHead, HarnessId, HarnessInfo, Hidden, HostPath, NewSession, Project, ProjectIcon,
-        RunConfig, Secret, Skill, Thread, WorktreeOptions,
+        ApprovalDecision, Attachment, ChangesScope, ContentBlock, DirEntry, FileMatch, FileRoot,
+        ForkedFrom, GitBranch, GitChange, GitCommit, GitCommitFile, GitHead, GitRepository,
+        GitTips, HarnessId, HarnessInfo, Hidden, HostPath, NewSession, Project, ProjectIcon,
+        RecentFolder, RunConfig, Secret, Skill, Thread, WorktreeOptions,
     },
+    terminal::TerminalSize,
 };
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -25,9 +27,34 @@ pub enum Command {
     HideProject {
         project_id: ProjectId,
     },
+    // Added in 0.38. An empty name goes back to the folder's.
+    RenameProject {
+        project_id: ProjectId,
+        name: String,
+    },
+    // Added in 0.38. A small PNG; `None` goes back to the one found in the folder.
+    SetProjectIcon {
+        project_id: ProjectId,
+        icon: Option<ProjectIcon>,
+    },
     /// Added in 0.6.
     GetProjectIcon {
         project_id: ProjectId,
+    },
+    // Added in 0.39. `name` goes through `secret_name`. Nothing gives the value back: the host
+    // keeps it in a private file, whose path agents get from a `ContentBlock::Secret`.
+    SaveSecret {
+        project_id: ProjectId,
+        name: String,
+        secret: Secret,
+        // Without it a name that's taken is refused (`InvalidState`).
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        replace: bool,
+    },
+    // Added in 0.39.
+    RemoveSecret {
+        project_id: ProjectId,
+        name: String,
     },
     CreateThread {
         project_id: ProjectId,
@@ -51,6 +78,29 @@ pub enum Command {
     SetThreadConfig {
         thread_id: ThreadId,
         config: RunConfig,
+    },
+    // Added in 0.33. Takes effect from the next message, which tells the other harness what it
+    // missed. Not a field on `SetThreadConfig`: an older host would ignore it.
+    SetThreadHarness {
+        thread_id: ThreadId,
+        harness: HarnessId,
+        #[serde(default)]
+        config: RunConfig,
+    },
+    // Added in 0.33. A new thread that continues another from the end of one of its turns, in the
+    // same project. It shares the other's checkout, or gets a worktree that starts from there.
+    ForkThread {
+        // Chosen by the client, so a retry can't create a second one.
+        thread_id: ThreadId,
+        from: ForkedFrom,
+        harness: HarnessId,
+        title: Option<String>,
+        #[serde(default)]
+        config: RunConfig,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        worktree: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        worktree_options: Option<WorktreeOptions>,
     },
     RenameThread {
         thread_id: ThreadId,
@@ -118,7 +168,22 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         take_back: bool,
     },
+    // Added in 0.55. Takes back a steered message the agent hasn't read yet. One it has read, or
+    // that its harness can't take back, still shows up in the thread. Safe to repeat.
+    WithdrawMessage {
+        thread_id: ThreadId,
+        message_id: ItemId,
+    },
     StopThread {
+        thread_id: ThreadId,
+    },
+    // Added in 0.42. Ends one of the thread's background tasks and nothing else. Safe to repeat.
+    StopBackground {
+        thread_id: ThreadId,
+        call: ItemId,
+    },
+    // Added in 0.43. Gives up the thread's goal, and stops the turn working on it. Safe to repeat.
+    ClearGoal {
         thread_id: ThreadId,
     },
     ResolveApproval {
@@ -136,6 +201,12 @@ pub enum Command {
         thread_id: ThreadId,
         approval_id: ApprovalId,
         secret: Secret,
+    },
+    // Added in 0.39. Answers such an approval with one of the project's saved secrets.
+    ProvideSavedSecret {
+        thread_id: ThreadId,
+        approval_id: ApprovalId,
+        name: String,
     },
     ListHarnesses,
     /// Added in 0.7. Stores the file on the host for a later `SendMessage`; `data` is base64.
@@ -194,17 +265,103 @@ pub enum Command {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<HostPath>,
     },
+    // Added in 0.35. Folders the harnesses' CLIs were used in outside Kune and that aren't projects
+    // yet, the last used first.
+    ListRecentFolders,
     // Added in 0.19, like the file commands after it. A folder's entries, `.git` left out,
     // folders first, then by name ignoring case.
     ListDirectory {
         root: FileRoot,
         path: String,
     },
+    // Added in 0.45. A file inside the root, as text.
+    ReadFile {
+        root: FileRoot,
+        path: String,
+    },
+    // Added in 0.49. Writes the file's text, in the encoding it has, but only over `version`, which
+    // `File` or `Written` came with. Without one it's a new file, and its folders are made too.
+    WriteFile {
+        root: FileRoot,
+        path: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
+    // Added in 0.48. The same file as git has it in the last commit.
+    ReadCommitted {
+        root: FileRoot,
+        path: String,
+    },
+    // Added in 0.50. The root's files that differ from the last commit.
+    ListChanges {
+        root: FileRoot,
+    },
+    // Added in 0.51.
+    GetRepository {
+        root: FileRoot,
+    },
+    // Added in 0.51. Children before their parents, up to 1,000. With `query`, the ones whose
+    // message, author or ID has it, the latest first, up to 200 and without `skip`.
+    ListCommits {
+        root: FileRoot,
+        tips: GitTips,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default)]
+        skip: u32,
+        limit: u32,
+    },
+    // Added in 0.51.
+    GetCommit {
+        root: FileRoot,
+        id: String,
+    },
+    // Added in 0.51. A file as a `GitCommitFile` has it, before and after the commit.
+    ReadCommitFile {
+        root: FileRoot,
+        id: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    // Added in 0.52. The files a turn with a `TurnChanged` changed.
+    GetTurnChanges {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+    },
+    // Added in 0.52. One of those, before and after the turn: a `Reply::CommitFile`.
+    ReadTurnFile {
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
+    // Added in 0.53. The files that differ from what `scope` says.
+    GetChangedFiles {
+        root: FileRoot,
+        scope: ChangesScope,
+    },
+    // Added in 0.53. One of those, before and after: a `Reply::CommitFile`.
+    ReadChangedFile {
+        root: FileRoot,
+        scope: ChangesScope,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<String>,
+    },
     // Files whose relative path has every word of `query`, best first, up to 500.
     SearchFiles {
         root: FileRoot,
         query: String,
         show_hidden: bool,
+    },
+    // Added in 0.46. The files that paths in a text mean: from the root, or if there's none, the
+    // only one whose path ends in it.
+    FindFiles {
+        root: FileRoot,
+        paths: Vec<String>,
     },
     // `path` may name folders that don't exist yet; they're made too. Never overwrites.
     CreateEntry {
@@ -253,6 +410,21 @@ pub enum Command {
         thread_id: ThreadId,
         prefix: String,
         name: String,
+    },
+    // Added in 0.36. Starts a shell in the root, or in the home folder without one. The client
+    // picks the ID, so a retry can't start two. Its output comes from `Stream::Terminal`.
+    OpenTerminal {
+        terminal_id: TerminalId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        root: Option<FileRoot>,
+        // Added in 0.58. Where to start instead, if it's still there: a `TerminalFolder`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<HostPath>,
+        size: TerminalSize,
+    },
+    // Ends the shell and what runs in it, and forgets its output.
+    CloseTerminal {
+        terminal_id: TerminalId,
     },
     /// A command from a newer client. The host answers `ErrorCode::Unsupported`.
     #[serde(other)]
@@ -307,8 +479,86 @@ pub enum Reply {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         roots: Vec<HostPath>,
     },
+    RecentFolders {
+        folders: Vec<RecentFolder>,
+    },
     Entries {
         entries: Vec<DirEntry>,
+    },
+    File {
+        // In bytes, on the host's disk.
+        size: u64,
+        // `None` if it isn't text or is larger than `MAX_FILE_TEXT`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        // Added in 0.49. What's on the disk now, to write over it. `None` if that can't be done:
+        // it's write-protected, or not all of it is valid text, which writing would lose.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
+    // Added in 0.49. The version there is now, or `None` if nothing was written: it's another
+    // file by now than the one the client had.
+    Written {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        version: Option<String>,
+    },
+    // `None` if there's nothing to compare the file with: it isn't in the last commit or not in
+    // git at all, or what's there isn't text or too large.
+    Committed {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    // Added in 0.50. Empty outside a git repository too. Only the first 10,000.
+    Changes {
+        changes: Vec<GitChange>,
+    },
+    // Added in 0.51. `None` when the root isn't in a git repository.
+    Repository {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repository: Option<Box<GitRepository>>,
+    },
+    // Added in 0.51.
+    Commits {
+        commits: Vec<GitCommit>,
+        // There are more than these.
+        more: bool,
+    },
+    // Added in 0.51. A merge's files are what it changed on the branch it was made on.
+    Commit {
+        message: String,
+        // Only the first 2,000.
+        files: Vec<GitCommitFile>,
+        more: bool,
+    },
+    // Added in 0.52.
+    TurnChanges {
+        // The project's folder in the repository, as `GitRepository` has it.
+        prefix: String,
+        // Only the first 2,000.
+        files: Vec<GitCommitFile>,
+        more: bool,
+    },
+    // Added in 0.53.
+    ChangedFiles {
+        // The project's folder in the repository, as `GitRepository` has it.
+        prefix: String,
+        // Only the first 2,000.
+        files: Vec<GitCommitFile>,
+        more: bool,
+        // The branch they're compared with, for `ChangesScope::Branch`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
+    // Added in 0.51. `None` where there's no such file, or what's there isn't text or too large.
+    CommitFile {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        new: Option<String>,
+    },
+    // One per path asked for, as it's written on disk. `None` if there's no such file, or several.
+    FilesFound {
+        paths: Vec<Option<String>>,
     },
     FileMatches {
         matches: Vec<FileMatch>,

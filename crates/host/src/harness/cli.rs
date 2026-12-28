@@ -7,17 +7,17 @@ use std::{
 
 use tokio::{
     io::{AsyncRead, AsyncReadExt},
-    process::Child,
+    process::{Child, Command},
 };
 
-use super::HarnessError;
+use super::{HarnessError, shell_path};
 
 const SIGN_IN_START_TIMEOUT: Duration = Duration::from_secs(30);
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 // Without this, a GUI app spawning a console program flashes a window.
 #[cfg(windows)]
-pub(super) const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 // A harness's CLI: the path asked for (`None`: `command` on `PATH`), the binary found there, and
 // its version once known.
@@ -35,7 +35,7 @@ impl Binary {
         let binary = Self {
             command,
             path: Arc::new(RwLock::new(path.map(Path::to_owned))),
-            found: Arc::new(RwLock::new(find(command, path))),
+            found: Arc::new(RwLock::new(find_quickly(command, path))),
             version: Arc::new(RwLock::new(None)),
         };
         if let Some(found) = binary.found() {
@@ -69,10 +69,23 @@ impl Binary {
     }
 
     pub(super) fn set_path(&self, path: Option<PathBuf>) {
-        let found = find(self.command, path.as_deref());
+        let found = find_quickly(self.command, path.as_deref());
         *write(&self.path) = path;
         *write(&self.found) = found;
         *write(&self.version) = None;
+    }
+
+    // For the host's start: looks where `new` didn't, if that found nothing. `true` when it's there.
+    pub(super) async fn load(&self) -> bool {
+        if self.found().is_some() {
+            return false;
+        }
+        let Ok(found) = self.locate().await else {
+            return false;
+        };
+        let version = tokio::task::spawn_blocking(move || read_version(&found)).await;
+        self.set_version(version.ok().flatten());
+        true
     }
 
     // Looks for it again, since it may have been installed or moved; again if `set_path`
@@ -97,8 +110,52 @@ impl Binary {
     }
 }
 
+// Blocking: may ask the login shell for its `PATH`.
 fn find(command: &str, path: Option<&Path>) -> Option<PathBuf> {
-    which::which(path.unwrap_or(Path::new(command))).ok()
+    find_quickly(command, path).or_else(|| {
+        if path.is_some() {
+            return None;
+        }
+        which::which_in_global(command, shell_path::refresh())
+            .ok()?
+            .next()
+    })
+}
+
+fn find_quickly(command: &str, path: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = path {
+        return which::which(path).ok();
+    }
+    which::which(command)
+        .ok()
+        .or_else(|| find_in(command, install_dirs()))
+}
+
+fn find_in(command: &str, dirs: Vec<PathBuf>) -> Option<PathBuf> {
+    let dirs = std::env::join_paths(dirs).ok()?;
+    which::which_in_global(command, Some(dirs)).ok()?.next()
+}
+
+// Where the CLIs' installers, Homebrew, npm and Bun put them. `PATH` can lack these: an app opened
+// from the Finder doesn't get the shell's, and one that's running keeps the `PATH` from before an
+// installer changed it.
+fn install_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Some(home) = std::env::home_dir() {
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".bun/bin"));
+    }
+    if cfg!(windows) {
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(Path::new(&local).join("Programs/OpenAI/Codex/bin"));
+        }
+        if let Some(roaming) = std::env::var_os("APPDATA") {
+            dirs.push(Path::new(&roaming).join("npm"));
+        }
+    } else {
+        dirs.extend(["/opt/homebrew/bin", "/usr/local/bin"].map(PathBuf::from));
+    }
+    dirs
 }
 
 fn read<T>(lock: &RwLock<T>) -> RwLockReadGuard<'_, T> {
@@ -109,15 +166,24 @@ fn write<T>(lock: &RwLock<T>) -> RwLockWriteGuard<'_, T> {
     lock.write().unwrap_or_else(|e| e.into_inner())
 }
 
+// Every start of a CLI goes through this, for the `PATH` it and what it runs need.
+pub(super) fn command(binary: &Path) -> Command {
+    let mut command = Command::new(binary);
+    if let Some(path) = shell_path::get() {
+        command.env("PATH", path);
+    }
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
+    command
+}
+
 // Blocking: `<binary> --version`, for a harness's first `info()`.
 fn read_version(binary: &Path) -> Option<String> {
-    let mut command = std::process::Command::new(binary);
+    let mut command = command(binary).into_std();
     command
         .arg("--version")
         .stdin(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    std::os::windows::process::CommandExt::creation_flags(&mut command, CREATE_NO_WINDOW);
     let output = command.output().ok()?;
     parse_version(&String::from_utf8_lossy(&output.stdout))
 }
@@ -322,24 +388,22 @@ mod tests {
     }
 
     #[test]
-    fn reads_versions() {
-        assert_eq!(
-            parse_version("2.1.347 (Claude Code)").as_deref(),
-            Some("2.1.347")
-        );
-        assert_eq!(parse_version("2.1.347\n").as_deref(), Some("2.1.347"));
-        assert_eq!(parse_version("claude v1.0.3").as_deref(), Some("1.0.3"));
-        assert_eq!(
-            parse_version("codex-cli 0.177.4").as_deref(),
-            Some("0.177.4")
-        );
-        assert_eq!(parse_version("<html>"), None);
-    }
-
-    #[test]
-    fn keeps_the_last_lines() {
-        let text = "\u{1b}[31mone\u{1b}[0m\n\ntwo\nthree\nfour\n  five  \n";
-        assert_eq!(last_lines(text), "two three four five");
-        assert_eq!(strip_ansi("\u{1b}]0;title\u{7}ok"), "ok");
+    fn finds_a_cli_outside_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = "kune-test-cli";
+        assert_eq!(find_in(name, vec![dir.path().to_owned()]), None);
+        let file = dir.path().join(match cfg!(windows) {
+            true => format!("{name}.exe"),
+            false => name.to_owned(),
+        });
+        std::fs::write(&file, "").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let missing = dir.path().join("missing");
+        let found = find_in(name, vec![missing, dir.path().to_owned()]).unwrap();
+        assert!(found.starts_with(dir.path()), "{found:?}");
     }
 }

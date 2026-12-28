@@ -123,15 +123,18 @@ impl Client {
         }
     }
 
+    // Keeps what arrives first, as `request` does: a thread's stream may be live.
     pub async fn subscribe(&mut self) -> HostState {
         self.send(ClientMessage::Subscribe {
             stream: Stream::Host,
             since: None,
         })
         .await;
-        match self.next().await {
-            HostMessage::HostSnapshot { state } => state,
-            other => panic!("expected a host snapshot, got {other:?}"),
+        loop {
+            match self.recv().await.expect("connection closed") {
+                HostMessage::HostSnapshot { state } => return state,
+                other => self.inbox.push_back(other),
+            }
         }
     }
 

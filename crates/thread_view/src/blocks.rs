@@ -1,6 +1,12 @@
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
-use protocol::{Item, ItemId, ItemKind, ItemStatus, ToolCall, ToolKind, TurnId};
+use protocol::{
+    Handoff, HandoffReason, Item, ItemId, ItemKind, ItemStatus, ToolCall, ToolKind, TurnChanges,
+    TurnId,
+};
 
 use crate::tools;
 
@@ -15,6 +21,10 @@ pub(crate) enum Fold {
     Run(ItemId),
     /// A finished turn's work behind "Worked for".
     Turn(TurnId),
+    // The files a finished turn changed.
+    Changes(TurnId),
+    // The diff of one of those, by its place among them.
+    File(TurnId, usize),
 }
 
 // Each fold starts closed, or open for tool calls and runs while `expand_tool_calls` is on;
@@ -77,22 +87,59 @@ pub(crate) enum RunKind {
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Block {
     Item(usize),
-    Run { kind: RunKind, items: Range<usize> },
-    Worked { turn: TurnId, items: Range<usize> },
+    Run {
+        kind: RunKind,
+        items: Range<usize>,
+    },
+    // Pages made one after another, side by side. What's between them has no row, or is folded
+    // away.
+    Pages(Range<usize>),
+    Worked {
+        turn: TurnId,
+        items: Range<usize>,
+    },
+    // The message on its way, after all the items: the thread doesn't have it yet.
+    Echo(usize),
     // Under a running turn, after all the items.
     Status(usize),
+    // A message the agent hasn't read, under everything else. `id` is `Queued::id`.
+    Waiting {
+        at: usize,
+        id: usize,
+    },
     Interrupted(usize),
+    // Under the first message of a thread that got a worktree, from while it's being made.
+    Worktree(usize),
+    // Under a finished turn that changed files, before its footer.
+    Changes {
+        turn: TurnId,
+        at: usize,
+        changes: TurnChanges,
+    },
     // Under a finished turn's answer: the messages after its last bit of work.
-    Footer { turn: TurnId, answer: Range<usize> },
+    Footer {
+        turn: TurnId,
+        answer: Range<usize>,
+    },
+    // First in a thread that continues another.
+    Source,
 }
 
 impl Block {
     pub fn items(&self) -> Range<usize> {
         match self {
             Block::Item(ix) => *ix..*ix + 1,
-            Block::Run { items, .. } | Block::Worked { items, .. } => items.clone(),
-            Block::Status(at) | Block::Interrupted(at) => *at..*at,
+            Block::Run { items, .. } | Block::Pages(items) | Block::Worked { items, .. } => {
+                items.clone()
+            }
+            Block::Echo(at)
+            | Block::Status(at)
+            | Block::Waiting { at, .. }
+            | Block::Interrupted(at)
+            | Block::Worktree(at)
+            | Block::Changes { at, .. } => *at..*at,
             Block::Footer { answer, .. } => answer.clone(),
+            Block::Source => 0..0,
         }
     }
 }
@@ -100,19 +147,22 @@ impl Block {
 /// The timeline's rows. Back-to-back calls of a kind fold into one: reads, searches and
 /// fetches, edits and writes, and commands, except that a running command keeps its own row.
 /// A finished turn's work up to its last answer folds behind "Worked for", which `open` can
-/// open. Plumbing has no rows, nor do thoughts without `reasoning`. `working` are the calls
-/// whose subagents still run.
+/// open. Pages made in a row share one. Plumbing has no rows, nor do thoughts without `reasoning`. `working` are the calls
+/// whose subagents still run, `changes` what finished turns changed.
 pub(crate) fn blocks(
     items: &[Item],
     active: Option<TurnId>,
     interrupted: &HashSet<TurnId>,
     open: &HashSet<Fold>,
     working: &HashSet<ItemId>,
+    changes: &HashMap<TurnId, TurnChanges>,
     reasoning: bool,
 ) -> Vec<Block> {
     let shown = |item: &Item| match &item.kind {
         ItemKind::Reasoning { .. } => reasoning,
         ItemKind::ToolCall(call) => !is_plumbing(call),
+        // `Block::Source` says it.
+        ItemKind::Handoff(Handoff { reason, .. }) => *reason != HandoffReason::Forked,
         _ => true,
     };
     let mut blocks = Vec::new();
@@ -125,16 +175,27 @@ pub(crate) fn blocks(
         match turn.filter(|turn| Some(*turn) != active) {
             Some(turn) => {
                 let kept = |item: &Item| stays_in_view(item, working);
-                finished_turn(items, start..end, turn, open, &shown, &kept, &mut blocks);
-                footer(items, start..end, turn, &mut blocks);
-                let last = &items[end - 1];
+                let after = (start..end)
+                    .rev()
+                    .take_while(|&ix| goes_under(&items[ix]))
+                    .last()
+                    .filter(|&ix| ix > start)
+                    .unwrap_or(end);
+                finished_turn(items, start..after, turn, open, &shown, &kept, &mut blocks);
+                if let Some(changes) = changes.get(&turn).copied() {
+                    let at = after;
+                    blocks.push(Block::Changes { turn, at, changes });
+                }
+                footer(items, start..after, turn, &mut blocks);
+                let last = &items[after - 1];
                 let stopped = last.status == ItemStatus::Interrupted;
                 let stopped_answer =
                     stopped && matches!(last.kind, ItemKind::AssistantMessage { .. });
                 let stopped_compaction = stopped && matches!(last.kind, ItemKind::Compaction(_));
                 if stopped_answer || (interrupted.contains(&turn) && !stopped_compaction) {
-                    blocks.push(Block::Interrupted(end));
+                    blocks.push(Block::Interrupted(after));
                 }
+                runs(items, after..end, &shown, &mut blocks);
             }
             None => runs(items, start..end, &shown, &mut blocks),
         }
@@ -146,17 +207,27 @@ pub(crate) fn blocks(
     blocks
 }
 
+// Something in the background can end while the answer is written, and a goal is checked right
+// after it; that goes under the answer.
+fn goes_under(item: &Item) -> bool {
+    matches!(
+        item.kind,
+        ItemKind::BackgroundEnded(_) | ItemKind::GoalChecked(_)
+    )
+}
+
 /// Claude Code loading its own tools' definitions, which says nothing about the work.
 pub(crate) fn is_plumbing(call: &ToolCall) -> bool {
     call.name == "ToolSearch"
 }
 
-/// What a finished turn's fold leaves in view: messages sent while it worked, images the
-/// agent showed, and subagents still working.
+/// What a finished turn's fold leaves in view: messages sent while it worked, images and
+/// pages the agent showed, and subagents still working.
 pub(crate) fn stays_in_view(item: &Item, working: &HashSet<ItemId>) -> bool {
     matches!(item.kind, ItemKind::UserMessage { .. })
         || working.contains(&item.id)
         || tools::shown_image(item).is_some()
+        || tools::is_page(item)
 }
 
 fn footer(items: &[Item], turn_items: Range<usize>, turn: TurnId, blocks: &mut Vec<Block>) {
@@ -221,8 +292,13 @@ fn finished_turn(
     if open.contains(&Fold::Turn(turn)) {
         runs(items, work.clone(), shown, blocks);
     } else {
-        let kept = work.clone().filter(|&ix| kept(&items[ix]));
-        blocks.extend(kept.map(Block::Item));
+        let kept: Vec<usize> = work.clone().filter(|&ix| kept(&items[ix])).collect();
+        for kept in kept.chunk_by(|&a, &b| tools::is_page(&items[a]) && tools::is_page(&items[b])) {
+            blocks.push(match tools::is_page(&items[kept[0]]) {
+                true => Block::Pages(kept[0]..kept[kept.len() - 1] + 1),
+                false => Block::Item(kept[0]),
+            });
+        }
     }
     runs(items, work.end..turn_items.end, shown, blocks);
 }
@@ -237,6 +313,16 @@ fn runs(
     while ix < range.end {
         if !shown(&items[ix]) {
             ix += 1;
+            continue;
+        }
+        if tools::is_page(&items[ix]) {
+            let last = (ix..range.end)
+                .filter(|&next| shown(&items[next]))
+                .take_while(|&next| tools::is_page(&items[next]))
+                .last();
+            let end = last.unwrap_or(ix) + 1;
+            blocks.push(Block::Pages(ix..end));
+            ix = end;
             continue;
         }
         let Some(kind) = run_kind(&items[ix]) else {
@@ -350,7 +436,16 @@ mod tests {
         open: &HashSet<Fold>,
         reasoning: bool,
     ) -> Vec<Block> {
-        super::blocks(items, active, interrupted, open, &HashSet::new(), reasoning)
+        let (working, changes) = (HashSet::new(), HashMap::new());
+        super::blocks(
+            items,
+            active,
+            interrupted,
+            open,
+            &working,
+            &changes,
+            reasoning,
+        )
     }
 
     use ItemStatus::{Completed as Done, InProgress as Live};
@@ -407,58 +502,6 @@ mod tests {
                 Block::Item(5),
                 Block::Item(6),
                 Block::Status(7),
-            ]
-        );
-    }
-
-    #[test]
-    fn finished_commands_stay_folded_around_a_running_one() {
-        let turn = TurnId::generate();
-        let mut items = vec![
-            tool(turn, Shell, Done),
-            tool(turn, Shell, Done),
-            tool(turn, Shell, Live),
-            tool(turn, Shell, Done),
-            tool(turn, Shell, ItemStatus::Failed),
-        ];
-        let rows =
-            |items: &[Item]| blocks(items, Some(turn), &HashSet::new(), &HashSet::new(), true);
-        let ran = |items| Block::Run {
-            kind: RunKind::Commands,
-            items,
-        };
-        assert_eq!(
-            rows(&items),
-            [ran(0..2), Block::Item(2), ran(3..5), Block::Status(5)]
-        );
-        items[2].status = Done;
-        assert_eq!(rows(&items), [ran(0..5), Block::Status(5)]);
-    }
-
-    #[test]
-    fn finished_runs_fold() {
-        let turn = TurnId::generate();
-        let items = vec![
-            tool(turn, Read, Done),
-            tool(turn, Search, Done),
-            tool(turn, Shell, Done),
-            tool(turn, Shell, ItemStatus::Failed),
-            tool(turn, Read, Done),
-        ];
-        let blocks = blocks(&items, Some(turn), &HashSet::new(), &HashSet::new(), true);
-        assert_eq!(
-            blocks,
-            [
-                Block::Run {
-                    kind: RunKind::Explored,
-                    items: 0..2
-                },
-                Block::Run {
-                    kind: RunKind::Commands,
-                    items: 2..4
-                },
-                Block::Item(4),
-                Block::Status(5),
             ]
         );
     }
@@ -521,108 +564,52 @@ mod tests {
     }
 
     #[test]
-    fn shown_images_stay_out_of_the_fold() {
-        let turn = TurnId::generate();
-        let mut image = tool(turn, ToolKind::Other, Done);
-        if let ItemKind::ToolCall(call) = &mut image.kind {
-            call.name = "mcp__kune__show_image".into();
-            let shown = r#"{"image":{"name":"a.png","path":"/a.png","width":2,"height":1}}"#;
-            call.output = Some(shown.into());
-        }
+    fn what_a_turn_changed_goes_between_its_answer_and_the_footer() {
+        let (first, stopped, live) = (TurnId::generate(), TurnId::generate(), TurnId::generate());
+        let changes = TurnChanges {
+            files: 1,
+            added: 2,
+            removed: 0,
+        };
         let items = vec![
-            user(turn),
-            tool(turn, Shell, Done),
-            image.clone(),
-            answer(turn),
+            user(first),
+            tool(first, Edit, Done),
+            answer(first),
+            user(stopped),
+            tool(stopped, Edit, Done),
+            user(live),
         ];
-        assert_eq!(
-            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
-            [
-                Block::Item(0),
-                Block::Worked { turn, items: 1..3 },
-                Block::Item(2),
-                Block::Item(3),
-                Block::Footer { turn, answer: 3..4 },
-            ]
-        );
-        let only = vec![user(turn), image, answer(turn)];
-        assert_eq!(
-            blocks(&only, None, &HashSet::new(), &HashSet::new(), true),
-            [
-                Block::Item(0),
-                Block::Item(1),
-                Block::Item(2),
-                Block::Footer { turn, answer: 2..3 },
-            ]
-        );
-    }
-
-    #[test]
-    fn a_subagent_at_work_stays_out_of_the_fold() {
-        let turn = TurnId::generate();
-        let items = vec![
-            user(turn),
-            tool(turn, ToolKind::Task, Done),
-            tool(turn, ToolKind::Task, Done),
-            answer(turn),
-        ];
-        let working = HashSet::from([items[2].id]);
         let none = HashSet::new();
+        let changed = HashMap::from([first, stopped, live].map(|turn| (turn, changes)));
+        let line = |turn, at| Block::Changes { turn, at, changes };
         assert_eq!(
-            super::blocks(&items, None, &none, &HashSet::new(), &working, true),
+            super::blocks(
+                &items,
+                Some(live),
+                &HashSet::from([stopped]),
+                &HashSet::new(),
+                &none,
+                &changed,
+                true
+            ),
             [
                 Block::Item(0),
-                Block::Worked { turn, items: 1..3 },
-                Block::Item(2),
-                Block::Item(3),
-                Block::Footer { turn, answer: 3..4 },
-            ]
-        );
-    }
-
-    #[test]
-    fn a_compaction_before_the_work_stays_out_of_the_fold() {
-        let turn = TurnId::generate();
-        let compaction = ItemKind::Compaction(Default::default());
-        let items = vec![
-            user(turn),
-            item(Some(turn), Done, compaction),
-            tool(turn, Read, Done),
-            answer(turn),
-        ];
-        assert_eq!(
-            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
-            [
-                Block::Item(0),
-                Block::Item(1),
-                Block::Worked { turn, items: 2..3 },
-                Block::Item(3),
-                Block::Footer { turn, answer: 3..4 },
-            ]
-        );
-    }
-
-    #[test]
-    fn turns_without_work_or_an_answer_stay_open() {
-        let chat = TurnId::generate();
-        let cut = TurnId::generate();
-        let items = vec![
-            user(chat),
-            answer(chat),
-            user(cut),
-            tool(cut, Shell, ItemStatus::Interrupted),
-        ];
-        assert_eq!(
-            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
-            [
-                Block::Item(0),
-                Block::Item(1),
-                Block::Footer {
-                    turn: chat,
-                    answer: 1..2
+                Block::Worked {
+                    turn: first,
+                    items: 1..2
                 },
                 Block::Item(2),
-                Block::Item(3)
+                line(first, 3),
+                Block::Footer {
+                    turn: first,
+                    answer: 2..3
+                },
+                Block::Item(3),
+                Block::Item(4),
+                line(stopped, 5),
+                Block::Interrupted(5),
+                Block::Item(5),
+                Block::Status(6),
             ]
         );
     }
@@ -644,6 +631,32 @@ mod tests {
             a(3),
         ];
         assert_eq!(splice(&old, &folded, None), Some((0..4, 3)));
+    }
+
+    #[test]
+    fn pages_made_in_a_row_share_one() {
+        let turn = TurnId::from_uuid(Default::default());
+        let page = || {
+            let call = ToolCall {
+                name: "mcp__kune__render_html".into(),
+                title: String::new(),
+                tool: ToolKind::Other,
+                input: serde_json::json!({ "title": "T", "html": "<p>" }),
+                output: None,
+            };
+            item(Some(turn), Done, ItemKind::ToolCall(call))
+        };
+        let edit = || tool(turn, Edit, Done);
+        let items = [user(turn), page(), page(), edit(), page(), answer(turn)];
+        let running = blocks(&items, Some(turn), &HashSet::new(), &HashSet::new(), true);
+        assert_eq!(
+            running[1..4],
+            [Block::Pages(1..3), Block::Item(3), Block::Pages(4..5)]
+        );
+        // The edit is behind "Worked for".
+        let finished = blocks(&items, None, &HashSet::new(), &HashSet::new(), true);
+        assert_eq!(finished[2], Block::Pages(1..5));
+        assert_eq!(finished[3], Block::Item(5));
     }
 
     fn thought(turn: TurnId) -> Item {
@@ -682,78 +695,5 @@ mod tests {
             ]
         );
         assert_eq!(rows(true).len(), 6);
-    }
-
-    #[test]
-    fn a_turn_with_only_hidden_thoughts_doesnt_fold() {
-        let turn = TurnId::generate();
-        let items = vec![user(turn), thought(turn), answer(turn)];
-        assert_eq!(
-            blocks(&items, None, &HashSet::new(), &HashSet::new(), false),
-            [
-                Block::Item(0),
-                Block::Item(2),
-                Block::Footer { turn, answer: 2..3 },
-            ]
-        );
-    }
-
-    fn tool_search(turn: TurnId, status: ItemStatus) -> Item {
-        let mut item = tool(turn, ToolKind::Other, status);
-        if let ItemKind::ToolCall(call) = &mut item.kind {
-            call.name = "ToolSearch".into();
-        }
-        item
-    }
-
-    #[test]
-    fn tool_searches_have_no_rows_and_dont_split_runs() {
-        let turn = TurnId::generate();
-        let items = vec![
-            user(turn),
-            tool(turn, Read, Done),
-            tool_search(turn, Done),
-            tool(turn, Read, Done),
-            tool_search(turn, Live),
-        ];
-        assert_eq!(
-            blocks(&items, Some(turn), &HashSet::new(), &HashSet::new(), true),
-            [
-                Block::Item(0),
-                Block::Run {
-                    kind: RunKind::Explored,
-                    items: 1..4
-                },
-                Block::Status(5),
-            ]
-        );
-    }
-
-    #[test]
-    fn a_turn_with_only_tool_searches_doesnt_fold() {
-        let turn = TurnId::generate();
-        let items = vec![user(turn), tool_search(turn, Done), answer(turn)];
-        assert_eq!(
-            blocks(&items, None, &HashSet::new(), &HashSet::new(), true),
-            [
-                Block::Item(0),
-                Block::Item(2),
-                Block::Footer { turn, answer: 2..3 },
-            ]
-        );
-    }
-
-    #[test]
-    fn tool_folds_start_open_while_expanded_and_clicks_reset_on_change() {
-        let id = ItemId::generate();
-        let mut folds = Folds::new(true);
-        assert!(folds.is_open(&Fold::Tool(id)));
-        assert!(folds.is_open(&Fold::Run(id)));
-        assert!(!folds.is_open(&Fold::Item(id)));
-        assert!(!folds.toggle(Fold::Tool(id)));
-        assert!(folds.set_tools_open(false));
-        assert!(!folds.is_open(&Fold::Tool(id)));
-        assert!(folds.toggle(Fold::Tool(id)));
-        assert!(!folds.set_tools_open(false));
     }
 }

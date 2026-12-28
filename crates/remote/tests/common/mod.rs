@@ -10,10 +10,12 @@ use std::{
 
 use futures::{FutureExt, future::BoxFuture};
 use protocol::{
-    ClientMessage, DeviceId, HostMessage, ProtocolVersion, PublicKey, relay::DenyReason,
+    ClientMessage, DeviceId, HostMessage, ProtocolVersion, PublicKey,
+    relay::{DenyReason, PairingCode},
 };
 use remote::{
-    Admission, Connection, Gatekeeper, Link, LinkConfig, LinkState, LinkStatus, Peer, TokenSource,
+    Admission, Connection, Gatekeeper, Link, LinkConfig, LinkState, LinkStatus, Peer, TokenError,
+    TokenSource,
 };
 use tokio::sync::{mpsc, watch};
 use uuid::Uuid;
@@ -48,11 +50,22 @@ impl Device {
     }
 }
 
-pub struct Tokens(pub Mutex<Option<String>>);
+pub struct Tokens {
+    pub current: Mutex<Result<String, TokenError>>,
+    // Handed out once the relay refuses the current one.
+    pub next: Mutex<Option<String>>,
+}
 
 impl TokenSource for Tokens {
-    fn token(&self) -> BoxFuture<'static, Option<String>> {
-        let token = self.0.lock().unwrap().clone();
+    fn token(&self, rejected: Option<String>) -> BoxFuture<'static, Result<String, TokenError>> {
+        let mut current = self.current.lock().unwrap();
+        if rejected.is_some()
+            && current.as_ref().ok() == rejected.as_ref()
+            && let Some(next) = self.next.lock().unwrap().take()
+        {
+            *current = Ok(next);
+        }
+        let token = current.clone();
         async move { token }.boxed()
     }
 }
@@ -68,6 +81,7 @@ pub struct Gate {
     pub admission: Mutex<Admission>,
     pub pairing: Mutex<Result<(), DenyReason>>,
     pub peers: Mutex<Vec<Peer>>,
+    pub codes: Mutex<Vec<PairingCode>>,
     connections: mpsc::UnboundedSender<HostEnd>,
 }
 
@@ -78,6 +92,7 @@ impl Gate {
             admission: Mutex::new(admission),
             pairing: Mutex::new(Ok(())),
             peers: Mutex::default(),
+            codes: Mutex::default(),
             connections: tx,
         });
         (gate, rx)
@@ -91,8 +106,12 @@ impl Gatekeeper for Gate {
         async move { admission }.boxed()
     }
 
-    fn pair(&self, peer: &Peer) -> BoxFuture<'static, Result<(), DenyReason>> {
-        self.peers.lock().unwrap().push(peer.clone());
+    fn start_pairing(&self, _peer: &Peer) -> Result<(), DenyReason> {
+        Ok(())
+    }
+
+    fn pair(&self, _peer: &Peer, code: PairingCode) -> BoxFuture<'static, Result<(), DenyReason>> {
+        self.codes.lock().unwrap().push(code);
         let pairing = *self.pairing.lock().unwrap();
         async move { pairing }.boxed()
     }
@@ -140,7 +159,10 @@ pub fn start_with(
     token: String,
     gatekeeper: Option<Arc<dyn Gatekeeper>>,
 ) -> Started {
-    let tokens = Arc::new(Tokens(Mutex::new(Some(token))));
+    let tokens = Arc::new(Tokens {
+        current: Mutex::new(Ok(token)),
+        next: Mutex::default(),
+    });
     let link = Link::start(LinkConfig {
         url: url.into(),
         account,

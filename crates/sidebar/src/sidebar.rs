@@ -1,3 +1,4 @@
+mod cleanup;
 mod menus;
 #[cfg(test)]
 mod tests;
@@ -19,19 +20,19 @@ use gpui::{
 use project_icon::ProjectIcons;
 use protocol::{DeviceId, Hidden, Project, Thread, ThreadStatus, Timestamp};
 use settings::{Settings, SidebarGroupBy, SidebarSection, SyncedSettings};
+use settings_ui::{FolderBrowser, folder_browser_modal};
 use theme::{ActiveTheme, ThemeColors};
-use thread_view::{DraftId, DraftKey, Drafts};
+use thread_view::{DraftId, DraftKey, Drafts, Titling};
 use ui::{
     Align, Button, ButtonSize, ButtonVariant, Color, ContextMenu, DropdownMenu, Glide,
-    HoverCardExt, Icon, IconName, IconSize, InputSize, Menu, Modal, ModalWidth, Scrollbar, Shimmer,
-    Side, Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt, inert, keys_text,
+    HoverCardExt, Icon, IconName, IconSize, InputSize, Menu, Modal, ModalWidth, Scrollbar, Side,
+    Text, TextInput, TextInputEvent, TextSize, Tooltip, TooltipExt, Wipe, inert, keys_text,
     relative_time,
 };
 use workspace::{Location, Workspace, WorkspaceEvent};
 
 use crate::{
     CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev,
-    folder_browser::FolderBrowser,
     list::{Entry, Key, ListState, MOTION, Slot, progress},
     model::{
         Group, HostInfo, Item, Model, Place, Row, Rows, Section, SectionId, Signal, Target,
@@ -52,18 +53,20 @@ const SCROLL_EDGE: Pixels = px(28.);
 const PREVIEW_ROWS: usize = 8;
 const ROW_GROUP: &str = "sidebar-row";
 
-// A subagent is its thread's. A blank draft has no row: its place is the nav's "New thread".
+// A subagent is its thread's. A blank draft has no row.
 fn active_row(workspace: &Entity<Workspace>, cx: &App) -> Option<Row> {
     let workspace = workspace.read(cx);
     match workspace.active_location(cx)? {
         Location::Thread(thread) | Location::Subagent(thread, _) => Some(Row::Thread(thread)),
         Location::Draft(..) => workspace.active_draft(cx).map(Row::Draft),
+        Location::NoProject(..) => None,
     }
 }
 
 fn active_project(workspace: &Entity<Workspace>, cx: &App) -> Option<ProjectRef> {
     match workspace.read(cx).active_location(cx)? {
         Location::Draft(project, _) => Some(project),
+        Location::NoProject(..) => None,
         Location::Thread(thread) | Location::Subagent(thread, _) => {
             let client = Client::for_host(thread.host, cx)?;
             let project = client
@@ -125,7 +128,6 @@ pub struct NavItem {
     label: SharedString,
     icon: IconName,
     action: Box<dyn Action>,
-    opens_draft: bool,
 }
 
 impl NavItem {
@@ -134,14 +136,7 @@ impl NavItem {
             label: label.into(),
             icon,
             action: action.boxed_clone(),
-            opens_draft: false,
         }
-    }
-
-    // Highlighted while a blank draft is on screen.
-    pub fn opens_draft(mut self) -> Self {
-        self.opens_draft = true;
-        self
     }
 }
 
@@ -225,10 +220,11 @@ pub struct Sidebar {
     removing: Option<(DeviceId, Project)>,
     remove_open: bool,
     browser: Option<(DeviceId, Entity<FolderBrowser>, Subscription)>,
-    titling: HashMap<ThreadRef, Task<()>>,
+    // The setting as the last tick saw it.
+    cleanup_after: Option<Duration>,
     host_subscriptions: HashMap<DeviceId, [Subscription; 3]>,
     _tick: Task<()>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 impl Sidebar {
@@ -242,6 +238,7 @@ impl Sidebar {
             cx.observe(&Hosts::global(cx), |this, _, cx| this.sync_hosts(cx)),
             cx.observe(&icons, |_, _, cx| cx.notify()),
             cx.observe_global::<SyncedSettings>(|_, cx| cx.notify()),
+            cx.observe_global::<Titling>(|_, cx| cx.notify()),
             cx.subscribe(&workspace, |this, workspace, event, cx| match event {
                 WorkspaceEvent::ActiveTabChanged => {
                     let active = active_row(&workspace, cx);
@@ -250,13 +247,18 @@ impl Sidebar {
                     this.reveal = active;
                     cx.notify();
                 }
+                WorkspaceEvent::OpenFile(_) | WorkspaceEvent::OpenPage(_) => {}
             }),
         ];
         // Relative times go stale, and threads hidden for a while come back.
         let _tick = cx.spawn(async move |this: WeakEntity<Self>, cx| {
             loop {
                 cx.background_executor().timer(TICK).await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                let ticked = this.update(cx, |this, cx| {
+                    this.clean_up(Timestamp::now(), cx);
+                    cx.notify();
+                });
+                if ticked.is_err() {
                     break;
                 }
             }
@@ -283,7 +285,7 @@ impl Sidebar {
             removing: None,
             remove_open: false,
             browser: None,
-            titling: HashMap::new(),
+            cleanup_after: None,
             host_subscriptions: HashMap::new(),
             _tick,
             _subscriptions,
@@ -456,24 +458,26 @@ impl Sidebar {
                     .map(|project| client.project_ref(project.id))
                     .collect(),
             });
-            let threads = store.all_threads().iter().filter(|thread| !thread.archived);
-            model.threads.extend(threads.map(|thread| {
-                let id = client.thread_ref(thread.id);
-                let pinned = self.is_pinned(thread, id);
-                ThreadInfo {
-                    id,
-                    project: client.project_ref(thread.project_id),
-                    status: store.status(thread),
-                    // The one on screen is being read.
-                    unread: thread.unread && active != Some(Row::Thread(id)),
-                    lingers: self.lingering == Some(id),
-                    pinned_at: pinned.then(|| thread.pinned_at.unwrap_or(now)),
-                    hidden: thread.is_hidden(now),
-                    // The one on screen shows it itself.
-                    draft: drafts.has(DraftKey::Thread(id)) && active != Some(Row::Thread(id)),
-                    updated_at: thread.updated_at,
-                }
-            }));
+            model
+                .threads
+                .extend(store.all_threads().iter().map(|thread| {
+                    let id = client.thread_ref(thread.id);
+                    let pinned = self.is_pinned(thread, id);
+                    ThreadInfo {
+                        id,
+                        project: client.project_ref(thread.project_id),
+                        status: store.status(thread),
+                        // The one on screen is being read.
+                        unread: thread.unread && active != Some(Row::Thread(id)),
+                        lingers: self.lingering == Some(id),
+                        pinned_at: pinned.then(|| thread.pinned_at.unwrap_or(now)),
+                        hidden: thread.is_hidden(now) && !thread.archived,
+                        done: thread.archived,
+                        // The one on screen shows it itself.
+                        draft: drafts.has(DraftKey::Thread(id)) && active != Some(Row::Thread(id)),
+                        updated_at: thread.updated_at,
+                    }
+                }));
         }
         model
     }
@@ -603,14 +607,6 @@ impl Sidebar {
         if let Some(client) = Client::for_host(id.host, cx) {
             let what = if hidden.is_some() { "hide" } else { "show" };
             warn_on_error(id, what, client.hide_thread(id.thread, hidden, cx), cx);
-        }
-    }
-
-    fn archive(&self, id: ThreadRef, cx: &App) {
-        if let Some(client) = Client::for_host(id.host, cx) {
-            let remove_worktree = cx.settings().remove_archived_worktrees;
-            let task = client.archive_thread(id.thread, true, remove_worktree, cx);
-            warn_on_error(id, "archive", task, cx);
         }
     }
 
@@ -811,10 +807,6 @@ impl Sidebar {
         let Some(client) = Client::for_host(host, cx) else {
             return;
         };
-        if client.is_local() {
-            crate::add_project(cx);
-            return;
-        }
         let browser = cx.new(|cx| FolderBrowser::new(client, window, cx));
         let closed = cx.subscribe(&browser, |this, _, _: &DismissEvent, cx| {
             this.browser = None;
@@ -823,6 +815,12 @@ impl Sidebar {
         self.open.insert(Row::Host(host), true);
         self.browser = Some((host, browser, closed));
         cx.notify();
+    }
+
+    pub fn close_folder_browser(&mut self, cx: &mut Context<Self>) {
+        if self.browser.take().is_some() {
+            cx.notify();
+        }
     }
 
     fn new_thread(&mut self, project: ProjectRef, window: &mut Window, cx: &mut Context<Self>) {
@@ -915,6 +913,7 @@ impl Sidebar {
                 {
                     let task = client.rename_thread(id.thread, title, cx);
                     warn_on_error(id, "rename", task, cx);
+                    Titling::stop(id, cx);
                 }
             }
             Named::Section(id) => {
@@ -954,23 +953,6 @@ impl Sidebar {
         }
     }
 
-    fn generate_title(&mut self, thread: ThreadRef, cx: &mut Context<Self>) {
-        if self.titling.contains_key(&thread) {
-            return;
-        }
-        let generated = thread_view::generate_title(thread, cx);
-        let task = cx.spawn(async move |this, cx| {
-            generated.await;
-            this.update(cx, |this, cx| {
-                this.titling.remove(&thread);
-                cx.notify();
-            })
-            .ok();
-        });
-        self.titling.insert(thread, task);
-        cx.notify();
-    }
-
     fn rename_input(&self, what: Named) -> Option<Entity<TextInput>> {
         (self.renaming.as_ref())
             .filter(|rename| rename.what == what)
@@ -1000,20 +982,11 @@ impl Sidebar {
         let Some((host, project)) = self.removing.as_ref() else {
             return;
         };
-        let project_id = project.id;
-        let Some(client) = Client::for_host(*host, cx) else {
-            return;
+        let project = ProjectRef {
+            host: *host,
+            project: project.id,
         };
-        let removed = match cx.settings().delete_threads_with_project {
-            true => client.remove_project(project_id, cx),
-            false => client.hide_project(project_id, cx),
-        };
-        cx.spawn(async move |_, _| {
-            if let Err(err) = removed.await {
-                tracing::warn!(%project_id, "couldn't remove the project: {err}");
-            }
-        })
-        .detach();
+        settings_ui::remove_project(project, cx).detach();
     }
 
     fn start_drag(&mut self, row: Row, grab: Pixels, window: &Window) -> Vec<RowView> {
@@ -1153,6 +1126,7 @@ impl Sidebar {
                     Group::Recent => "Recent".into(),
                     Group::Projects => "Projects".into(),
                     Group::Hidden => "Hidden".into(),
+                    Group::Done => "Done".into(),
                 };
                 let open = self.is_open(item.row, cx);
                 let count = (!open && cx.settings().sidebar_show_count).then_some(item.count);
@@ -1598,18 +1572,17 @@ impl Sidebar {
             return base;
         };
         if let Some(input) = self.rename_input(Named::Thread(id)) {
-            let input = div().w_full().child(input).into_any_element();
+            let input = div().flex_1().min_w_0().child(input).into_any_element();
             return base.children(row::thread_content(view, input, None, cx));
         }
-        let title = match self.titling.contains_key(&id) {
-            true => Shimmer::new(row_id("titling", row), view.title.clone())
-                .size(TextSize::Small)
-                .into_any_element(),
-            false => row::thread_title(view, selected),
-        };
+        let title = Wipe::new(row_id("title", row), view.title.clone())
+            .size(TextSize::Small)
+            .color(row::title_color(view, selected))
+            .live(Titling::contains(id, cx));
+        let title = div().min_w_0().child(title).into_any_element();
         let hovered = self.hovered == Some(key) && self.drag.is_none() && view.online;
         let actions = hovered.then(|| self.quick_actions(id, view, cx)).flatten();
-        let hidden = place == Place::Group(Group::Hidden);
+        let put_away = matches!(place, Place::Group(Group::Hidden | Group::Done));
         let base = base
             .with_hover_card(thread_card(id, view.icon.clone()))
             .on_hover(Self::track_hover(key, cx))
@@ -1625,7 +1598,7 @@ impl Sidebar {
                 }
             }))
             .children(row::thread_content(view, title, actions, cx));
-        match view.online && !hidden {
+        match view.online && !put_away {
             true => self.draggable(base, row, cx),
             false => base,
         }
@@ -1692,24 +1665,32 @@ impl Sidebar {
         view: &ThreadView,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let thread = self.thread(id, cx)?;
+        let is_done = thread.archived;
         let settings = cx.settings();
-        let (pin, read, archive) = (
-            settings.sidebar_pin_action,
+        let working = matches!(view.signal, Some(Signal::Running | Signal::Waiting));
+        let (pin, read, done) = (
+            settings.sidebar_pin_action && !is_done,
             settings.sidebar_read_action && view.signal == Some(Signal::Unread),
-            settings.sidebar_archive_action,
+            // It would stop the agent.
+            settings.sidebar_done_action && !working,
         );
-        if !pin && !read && !archive {
+        if !pin && !read && !done {
             return None;
         }
-        let (pin_label, pin_to) = match self.shows_pinned(&self.thread(id, cx)?, id) {
+        let (pin_label, pin_to) = match self.shows_pinned(&thread, id) {
             true => ("Unpin", Target::Home),
             false => ("Pin", Target::Pinned(usize::MAX)),
+        };
+        let (done_label, done_icon) = match is_done {
+            true => ("Reopen", IconName::Reset),
+            false => ("Mark as done", IconName::Check),
         };
         type Act = Box<dyn Fn(&mut Sidebar, &mut Context<Sidebar>)>;
         let actions: [(bool, IconName, &'static str, Act); 3] = [
             (
                 read,
-                IconName::Check,
+                IconName::LetterOpened,
                 "Mark as read",
                 Box::new(move |this, cx| this.mark(id, false, cx)),
             ),
@@ -1720,10 +1701,13 @@ impl Sidebar {
                 Box::new(move |this, cx| this.move_thread(id, pin_to, cx)),
             ),
             (
-                archive,
-                IconName::Archive,
-                "Archive",
-                Box::new(move |this, cx| this.archive(id, cx)),
+                done,
+                done_icon,
+                done_label,
+                Box::new(move |this, cx| match is_done {
+                    true => this.reopen(id, cx),
+                    false => this.mark_done(id, cx),
+                }),
             ),
         ];
         let buttons =
@@ -1731,6 +1715,7 @@ impl Sidebar {
                 .filter(|(shown, ..)| *shown)
                 .map(|(_, icon, label, act)| {
                     Button::new(row_id(label, Row::Thread(id)))
+                        .debug_selector(|| format!("{label} {id:?}"))
                         .icon(icon)
                         .size(ButtonSize::XSmall)
                         .variant(ButtonVariant::Ghost)
@@ -1745,14 +1730,8 @@ impl Sidebar {
         Some(self.controls(true, buttons).into_any_element())
     }
 
-    fn on_draft(&self, cx: &App) -> bool {
-        let location = Workspace::global(cx).read(cx).active_location(cx);
-        self.selected.is_none() && matches!(location, Some(Location::Draft(..)))
-    }
-
     fn nav(&self, colors: &ThemeColors, cx: &App) -> impl IntoElement {
-        let hover = colors.hover;
-        let on_draft = self.on_draft(cx);
+        let (hover, text) = (colors.hover, colors.text);
         div()
             .flex_none()
             .flex()
@@ -1765,6 +1744,7 @@ impl Sidebar {
                 let action = item.action.boxed_clone();
                 div()
                     .id(ElementId::NamedInteger("sidebar-nav".into(), ix as u64))
+                    .group(ROW_GROUP)
                     .h(px(row::ROW))
                     .flex_none()
                     .flex()
@@ -1773,27 +1753,34 @@ impl Sidebar {
                     .px(px(8.))
                     .rounded(px(6.))
                     .cursor_pointer()
-                    .map(|this| match on_draft && item.opens_draft {
-                        true => this.bg(hover),
-                        false => this.hover(move |style| style.bg(hover.opacity(0.6))),
-                    })
+                    .hover(move |style| style.bg(hover.opacity(0.6)))
                     .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
                     .child(icon_box(
                         Icon::new(item.icon)
                             .icon_size(IconSize::Small)
-                            .color(Color::Muted),
+                            .color(Color::Muted)
+                            .group_hover(ROW_GROUP, move |style| style.text_color(text)),
                     ))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Text::new(item.label.clone())
-                                .size(TextSize::Small)
-                                .truncate(true),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(TextSize::Small.px())
+                            .text_color(colors.muted)
+                            .group_hover(ROW_GROUP, move |style| style.text_color(text))
+                            .child(item.label.clone()),
                     )
                     .children(keymap::keys_for(item.action.as_ref(), cx).map(|keys| {
-                        Text::new(keys_text(&keys))
-                            .size(TextSize::XSmall)
-                            .color(Color::Muted)
+                        div()
+                            .flex_none()
+                            .invisible()
+                            .group_hover(ROW_GROUP, |style| style.visible())
+                            .child(
+                                Text::new(keys_text(&keys))
+                                    .size(TextSize::XSmall)
+                                    .color(Color::Muted),
+                            )
                     }))
             }))
     }
@@ -1848,23 +1835,20 @@ impl Sidebar {
     }
 
     fn folder_browser(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
-        let (host, browser, _) = self.browser.as_ref()?;
-        let name = Client::for_host(*host, cx)?.host().name.clone();
+        let (_, browser, _) = self.browser.as_ref()?;
         let this = cx.entity().downgrade();
-        Some(
-            Modal::new("sidebar-folder-browser")
-                .width(ModalWidth::Medium)
-                .title(format!("Add a project on {name}"))
-                .description("Pick a folder on that device.")
-                .content(browser.clone())
-                .on_dismiss(move |_, cx| {
-                    this.update(cx, |this, cx| {
-                        this.browser = None;
-                        cx.notify();
-                    })
-                    .ok();
-                }),
-        )
+        Some(folder_browser_modal(
+            "sidebar-folder-browser",
+            browser.clone(),
+            move |_, cx| {
+                this.update(cx, |this, cx| {
+                    this.browser = None;
+                    cx.notify();
+                })
+                .ok();
+            },
+            cx,
+        ))
     }
 
     fn remove_dialog(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1881,13 +1865,7 @@ impl Sidebar {
             .open(self.remove_open)
             .width(ModalWidth::Small)
             .title(format!("Remove “{name}”?"))
-            .description(match cx.settings().delete_threads_with_project {
-                true => {
-                    "This deletes its threads and worktrees. The project folder, branches and \
-                     worktrees with uncommitted changes are kept."
-                }
-                false => "Its threads come back if you add it again. No files are deleted.",
-            })
+            .description(settings_ui::removal_note(cx))
             .footer(
                 div()
                     .flex()

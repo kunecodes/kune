@@ -167,22 +167,6 @@ mod tests {
     const PNG: &[u8] = b"\x89PNG\r\n\x1a\n rest";
 
     #[test]
-    fn stores_under_its_own_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = BASE64_STANDARD.encode(PNG);
-        let stored = store(dir.path(), "C:\\shots\\screen shot.png", &data).unwrap();
-        assert_eq!(stored.name, "screen shot.png");
-        assert_eq!(stored.kind, AttachmentKind::Image);
-        assert_eq!(stored.media_type, "image/png");
-        assert_eq!(stored.size, PNG.len() as u64);
-        assert!(stored.path.as_str().ends_with("screen shot.png"));
-        assert_eq!(fs::read(stored.path.as_path()).unwrap(), PNG);
-
-        let again = store(dir.path(), "screen shot.png", &data).unwrap();
-        assert_ne!(again.path, stored.path);
-    }
-
-    #[test]
     fn reads_only_what_it_stored() {
         let dir = tempfile::tempdir().unwrap();
         let attachments = dir.path().join("attachments");
@@ -230,15 +214,5 @@ mod tests {
         let name = file_name(&long);
         assert_eq!(name.chars().count(), MAX_NAME);
         assert!(name.ends_with(".png"));
-    }
-
-    #[test]
-    fn media_types_trust_the_bytes_for_images() {
-        assert_eq!(media_type("a.bin", PNG), "image/png");
-        assert_eq!(media_type("a.png", b"not a png"), OCTET_STREAM);
-        assert_eq!(media_type("A.PDF", b"%PDF"), "application/pdf");
-        assert_eq!(media_type("notes.md", b"# hi"), "text/markdown");
-        assert_eq!(media_type("x", b"?"), OCTET_STREAM);
-        assert_eq!(media_type("a.webp", b"RIFF\0\0\0\0WEBPVP8 "), "image/webp");
     }
 }

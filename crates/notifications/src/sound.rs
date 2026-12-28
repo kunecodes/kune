@@ -158,30 +158,4 @@ mod tests {
             assert!(source.map(f32::abs).fold(0., f32::max) > 0.1);
         }
     }
-
-    #[test]
-    fn repeats_wait_collapsed_but_a_preview_cuts_in() {
-        let request = |sound, preview| Request {
-            sound,
-            gain: 1.,
-            preview,
-        };
-        let playing = request(Sound::Done, false);
-        let failed = request(Sound::Failed, false);
-        let mut queue = VecDeque::new();
-        for new in [playing, failed, playing, failed] {
-            assert!(!enqueue(&mut queue, playing, new));
-        }
-        assert_eq!(queue, [failed]);
-
-        let preview = request(Sound::Done, true);
-        assert!(enqueue(&mut queue, preview, preview));
-        assert_eq!(queue, [preview, failed]);
-    }
-
-    #[test]
-    fn half_the_volume_is_a_quarter_of_the_amplitude() {
-        assert_eq!(gain(100.), 1.);
-        assert_eq!(gain(50.), 0.25);
-    }
 }

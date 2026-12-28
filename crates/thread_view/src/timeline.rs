@@ -1,36 +1,47 @@
 use std::{
     collections::{HashMap, HashSet},
     f32::consts::{FRAC_PI_2, PI},
+    rc::Rc,
     time::Instant,
 };
 
+use client::{FilePlace, split_mention};
 use diff::DiffView;
 use gpui::{
-    AnimationExt, AnyElement, App, ClipboardItem, Context, ElementId, Hsla, InteractiveElement,
+    AnimationExt, AnyElement, App, Context, ElementId, HighlightStyle, Hsla, InteractiveElement,
     IntoElement, ParentElement, Pixels, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement, Styled, Transformation, canvas, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder, px, radians, relative, transparent_black,
+    StatefulInteractiveElement, Styled, StyledText, Transformation, canvas, div, img,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder, px, radians, relative,
+    transparent_black,
 };
 use link_preview::LinkPreview;
-use markdown::{ImageLink, Markdown, MarkdownStyle, render_markdown_in};
+use markdown::{Embeds, ImageLink, Markdown, MarkdownStyle, OpenLink, render_markdown_in};
 use protocol::{
-    Attachment, Compaction, ContentBlock, HarnessId, Item, ItemId, ItemKind, ItemStatus,
-    SubagentState, Timestamp, ToolCall, ToolKind, TurnId,
+    Attachment, BackgroundEnded, Compaction, ContentBlock, EndReason, Handoff, HandoffReason,
+    HarnessId, HarnessInfo, Item, ItemId, ItemKind, ItemStatus, Session, SubagentState, Timestamp,
+    ToolCall, ToolKind, TurnId, file_mention,
 };
 use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, LabeledDivider, MONOSPACE,
-    MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection, TextSize, Tooltip, TooltipExt,
-    keep_press, relative_time,
+    Button, ButtonSize, ButtonVariant, Color, CopyButton, FileIcon, Icon, IconName, IconSize,
+    LabeledDivider, MONOSPACE, MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection,
+    TextSize, Tooltip, TooltipExt, harness_icon, keep_press, keys_text, relative_time,
 };
 
 use crate::{
-    ThreadStatusIcon, ThreadView,
+    Interrupt, ThreadStatusIcon, ThreadView,
     attachments::{self, Thumbnails},
     blocks::{Block, Fold, Folds, RunKind, is_plumbing},
+    changes::{self, Changes},
+    code_files::CodeFiles,
     context,
+    diagrams::{self, Diagrams},
+    goal, mcp,
     motion::{self, Heights, Measured, Motion},
+    output::{self, FoundFile, Piece},
+    row_action::row_action,
+    secret::SECRET_ICON,
     status,
     thread_view::OpenDiff,
     tools::{self, Change},
@@ -43,22 +54,49 @@ const AVATAR: Pixels = px(28.);
 // Lines up a row's body with the text after its glyph.
 const INDENT: Pixels = px(22.);
 const TEXT: Pixels = px(13.);
-const NOTE: Pixels = px(12.);
+pub(crate) const NOTE: Pixels = px(12.);
 // Output past this folds into a "N more lines" line.
 pub(crate) const MAX_LINES: usize = 24;
-const PEEK_LINES: usize = 3;
+// Of a command still running.
+const LIVE_LINES: usize = 6;
+// "Show more" of a command's output stops here: each line is drawn, seen or not.
+const WHOLE_LINES: usize = 400;
+const FOUND_LINES: usize = 200;
+// A pattern longer than this may be cut short in its row.
+const LONG_PATTERN: usize = 60;
+// `DiffView`'s, whose last bar follows the corners.
+const CARD_RADIUS: Pixels = px(9.);
+pub(crate) const SITES_SHOWN: usize = 3;
+const PROGRAMS_SHOWN: usize = 3;
+const LINE: Pixels = px(18.);
 // A card taller than this (about ten lines) shows that much until "Show more".
 const CARD_HEIGHT: Pixels = px(200.);
 // Calls quicker than this don't say how long they took.
 const SLOW_MS: i64 = 3000;
 const FILES_SHOWN: usize = 3;
+const SOURCE_CHARS: usize = 32;
+const BACKGROUND_CHARS: usize = 48;
+const HANDOFF: &str = "Context handoff";
 
 /// What the rows read besides their own item: the thread around them.
 pub(crate) struct Timeline<'a> {
     pub items: &'a [Item],
+    /// The message on its way, for `Block::Echo`.
+    pub echo: Option<&'a Item>,
+    // For `Block::Waiting`.
+    pub waiting: Option<&'a Waiting<'a>>,
     // The whole thread's, whichever items these are.
     pub subagents: &'a [SubagentState],
+    pub sessions: &'a [Session],
+    /// The one these rows are from; a thread can go to another.
     pub harness: Option<&'a HarnessId>,
+    pub harnesses: &'a [HarnessInfo],
+    /// The title of the thread this one continues, if that's still there.
+    pub source: Option<&'a str>,
+    /// Whether a new thread can go on from an answer.
+    pub continues: bool,
+    /// The thread's worktree's branch, once there is one.
+    pub branch: Option<&'a str>,
     pub open: &'a Folds,
     // `settings.show_elapsed_time`: how long a turn, its work and its calls took.
     pub elapsed: bool,
@@ -72,13 +110,18 @@ pub(crate) struct Timeline<'a> {
     pub copied: Option<MessageKey>,
     pub hovered: Option<MessageKey>,
     pub selection: &'a TextSelection,
+    /// What `ThreadView::markdown_text` gave, parsed; for the calls in a run.
+    pub markdown: &'a HashMap<ItemId, Markdown>,
     pub thumbnails: &'a Thumbnails,
+    pub diagrams: &'a Diagrams,
+    pub code_files: &'a CodeFiles,
     // `None` with `settings.link_previews` off.
     pub link_previews: Option<&'a HashMap<SharedString, LinkPreview>>,
     /// Of the edits and writes that are open.
     pub diffs: &'a HashMap<ItemId, OpenDiff>,
     /// Diffs shown past `MAX_LINES`.
     pub whole_diffs: &'a HashSet<ItemId>,
+    pub changes: &'a Changes,
     pub viewing: bool,
 }
 
@@ -90,15 +133,38 @@ pub(crate) enum MessageKey {
 }
 
 impl Timeline<'_> {
+    // Whether the turn that ends before `at` is the one its session was updated under.
+    fn stopped_for_update(&self, at: usize) -> bool {
+        let Some(session) = at.checked_sub(1).map(|last| self.items[last].session_id) else {
+            return false;
+        };
+        let updated = |s: &Session| s.id == session && s.end_reason == Some(EndReason::Updated);
+        self.sessions.iter().any(updated)
+            && self.items[at..]
+                .iter()
+                .all(|item| item.session_id != session)
+    }
+
     // Actions show while their message is hovered, and stay while they say "Copied".
     fn actions_shown(&self, key: MessageKey) -> bool {
         self.copied == Some(key) || self.hovered == Some(key)
     }
 }
 
+// A message the agent hasn't read, and what can be done with it.
+pub(crate) struct Waiting<'a> {
+    pub id: usize,
+    pub message: &'a Item,
+    // On its way into the running turn, instead of waiting for it to end.
+    pub steering: bool,
+    pub steer: bool,
+    pub interrupt: bool,
+    pub remove: bool,
+}
+
 // The row under a running turn.
 pub(crate) struct TurnStatus {
-    pub label: &'static str,
+    pub label: SharedString,
     pub since: Timestamp,
     pub waiting: bool,
 }
@@ -115,7 +181,7 @@ impl Timeline<'_> {
 
     /// A fold's body as much as it shows: whole once settled, cut to its openness while it
     /// moves, nothing while closed. `content` is only built when some of it shows.
-    fn body(&self, fold: Fold, content: impl FnOnce() -> AnyElement) -> Option<AnyElement> {
+    pub fn body(&self, fold: Fold, content: impl FnOnce() -> AnyElement) -> Option<AnyElement> {
         let openness = self.openness(fold);
         if openness <= 0. {
             return None;
@@ -138,7 +204,7 @@ fn subagent_of(id: ItemId, subagents: &[SubagentState]) -> Option<&SubagentState
     subagents.iter().find(|state| state.subagent.call == id)
 }
 
-/// Rows that are one line: tool calls, folds of them and thoughts sit flush, with no gap.
+/// Rows that sit flush, with no gap: tool calls, folds of them and thoughts.
 pub(crate) fn is_line(block: &Block, items: &[Item], subagents: &[SubagentState]) -> bool {
     match block {
         Block::Run { .. } | Block::Status(_) => true,
@@ -150,7 +216,15 @@ pub(crate) fn is_line(block: &Block, items: &[Item], subagents: &[SubagentState]
             ItemKind::Reasoning { .. } => true,
             _ => false,
         },
-        Block::Worked { .. } | Block::Footer { .. } | Block::Interrupted(_) => false,
+        Block::Pages(_)
+        | Block::Echo(_)
+        | Block::Waiting { .. }
+        | Block::Worked { .. }
+        | Block::Changes { .. }
+        | Block::Footer { .. }
+        | Block::Interrupted(_)
+        | Block::Worktree(_)
+        | Block::Source => false,
     }
 }
 
@@ -164,7 +238,9 @@ pub(crate) fn render_block(
         Block::Item(ix) => {
             let item = &timeline.items[*ix];
             match &item.kind {
-                ItemKind::UserMessage { content } => user_message(item, content, timeline, cx),
+                ItemKind::UserMessage { content } => {
+                    user_message(item, content, None, timeline, cx)
+                }
                 ItemKind::AssistantMessage { .. } => {
                     assistant_message(item, markdown, timeline, cx)
                 }
@@ -172,9 +248,35 @@ pub(crate) fn render_block(
                 ItemKind::ToolCall(call) => tool_call(item, call, markdown, timeline, cx),
                 ItemKind::Error { message } => error_banner(message, cx),
                 ItemKind::Compaction(compaction) => compaction_marker(item, compaction),
+                ItemKind::Handoff(handoff) => handoff_marker(item, handoff, timeline),
+                ItemKind::BackgroundEnded(ended) => background_marker(item, ended, timeline),
+                ItemKind::GoalChecked(check) => goal::marker(item, check, timeline.elapsed),
                 ItemKind::Unknown => div().into_any_element(),
             }
         }
+        Block::Echo(_) => match timeline.echo.map(|item| (item, &item.kind)) {
+            Some((item, ItemKind::UserMessage { content })) => div()
+                .debug_selector(|| "message-echo".into())
+                .child(user_message(item, content, None, timeline, cx))
+                .into_any_element(),
+            _ => div().into_any_element(),
+        },
+        Block::Waiting { .. } => {
+            match (timeline.waiting).map(|waiting| (waiting, &waiting.message.kind)) {
+                Some((waiting, ItemKind::UserMessage { content })) => div()
+                    .debug_selector(|| format!("message-waiting-{}", waiting.id))
+                    .child(user_message(
+                        waiting.message,
+                        content,
+                        Some(waiting),
+                        timeline,
+                        cx,
+                    ))
+                    .into_any_element(),
+                _ => div().into_any_element(),
+            }
+        }
+        Block::Pages(items) => attachments::page_cards(&timeline.items[items.clone()], cx),
         Block::Run { kind, items } => run(*kind, &timeline.items[items.clone()], timeline, cx),
         Block::Worked { turn, items } => {
             let took =
@@ -192,16 +294,25 @@ pub(crate) fn render_block(
                 cx,
             )
         }
+        Block::Changes { turn, changes, .. } => changes::render(*turn, *changes, timeline, cx),
         Block::Footer { turn, answer } => {
             footer(*turn, &timeline.items[answer.clone()], timeline, cx)
         }
-        Block::Interrupted(at) => timeline_marker(
-            LabeledDivider::new(format!("interrupted-{at}"), "Interrupted")
-                .icon(IconName::Stop)
-                .icon_size(IconSize::XSmall),
-        ),
+        Block::Interrupted(at) => {
+            let (label, icon) = match timeline.stopped_for_update(*at) {
+                true => ("Stopped for the update", IconName::Refresh),
+                false => ("Interrupted", IconName::Stop),
+            };
+            timeline_marker(
+                LabeledDivider::new(format!("interrupted-{at}"), label)
+                    .icon(icon)
+                    .icon_size(IconSize::XSmall),
+            )
+        }
+        Block::Worktree(_) => worktree_marker(timeline.branch),
+        Block::Source => source_marker(timeline, cx),
         Block::Status(_) => match timeline.status {
-            Some(status) => turn_status(status, timeline.elapsed, cx),
+            Some(status) => turn_status(status, timeline.elapsed, true, cx),
             None => div().into_any_element(),
         },
     }
@@ -231,7 +342,137 @@ fn compaction_marker(item: &Item, compaction: &Compaction) -> AnyElement {
     timeline_marker(divider)
 }
 
-fn timeline_marker(divider: LabeledDivider) -> AnyElement {
+fn background_marker(item: &Item, ended: &BackgroundEnded, timeline: &Timeline) -> AnyElement {
+    let label = shorten(&ended.label, BACKGROUND_CHARS);
+    let how = match item.status {
+        ItemStatus::Failed => "failed",
+        ItemStatus::Interrupted => "stopped",
+        _ => "finished",
+    };
+    let mut divider = LabeledDivider::new(
+        format!("background-{}", item.id),
+        format!("{label} {how}").trim_start().to_owned(),
+    )
+    .icon(tool_icon(ended.tool));
+    if item.status == ItemStatus::Failed {
+        divider = divider.icon_color(Color::Danger);
+    }
+    if let Some(code) = ended.exit_code {
+        divider = divider.detail(format!("exit code {code}"));
+    }
+    if let Some(ms) = ended.duration_ms.filter(|_| timeline.elapsed) {
+        divider = divider.detail(tools::duration(ms as i64));
+    }
+    div()
+        .debug_selector(|| "background-ended".into())
+        .child(timeline_marker(divider))
+        .into_any_element()
+}
+
+fn handoff_marker(item: &Item, handoff: &Handoff, timeline: &Timeline) -> AnyElement {
+    let divider = LabeledDivider::new(format!("handoff-{}", item.id), HANDOFF)
+        .icon(IconName::Transfer)
+        .detail_element(handoff_models(handoff, timeline));
+    let divider = match handoff.reason {
+        HandoffReason::Lost => divider.detail("its session was gone"),
+        _ => divider,
+    };
+    div()
+        .debug_selector(|| "handoff".into())
+        .child(timeline_marker(divider))
+        .into_any_element()
+}
+
+// Whose the conversation was and is now, once if that's the same.
+fn handoff_models(handoff: &Handoff, timeline: &Timeline) -> AnyElement {
+    let from = model_mark(&handoff.from, handoff.from_model.as_deref(), timeline);
+    let to = model_mark(&handoff.to, handoff.to_model.as_deref(), timeline);
+    let moved = (&handoff.from, &handoff.from_model) != (&handoff.to, &handoff.to_model);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .when(moved, |this| {
+            this.child(from).child(
+                Icon::new(IconName::ArrowRight)
+                    .icon_size(IconSize::XSmall)
+                    .color(Color::Muted),
+            )
+        })
+        .child(to)
+        .into_any_element()
+}
+
+// The model with its harness's mark. The harness's name if it isn't known which it was.
+fn model_mark(harness: &HarnessId, model: Option<&str>, timeline: &Timeline) -> impl IntoElement {
+    let info = timeline.harnesses.iter().find(|info| info.id == *harness);
+    let label = match model {
+        Some(id) => (info.and_then(|info| info.models.iter().find(|model| model.id == id)))
+            .map_or_else(|| id.to_owned(), |model| model.label.clone()),
+        None => info.map_or_else(|| harness.to_string(), |info| info.name.clone()),
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .children(harness_icon(harness.as_str()).map(|icon| icon.icon_size(IconSize::XSmall)))
+        .child(label)
+}
+
+// A click opens the thread this one continues.
+fn source_marker(timeline: &Timeline, cx: &Context<ThreadView>) -> AnyElement {
+    let from = match timeline.source {
+        Some(title) => format!("from {}", shorten(title, SOURCE_CHARS)),
+        None => "from a deleted thread".to_owned(),
+    };
+    let handoff = timeline.items.iter().find_map(|item| match &item.kind {
+        ItemKind::Handoff(handoff) if handoff.reason == HandoffReason::Forked => Some(handoff),
+        _ => None,
+    });
+    let mut divider = LabeledDivider::new("source", HANDOFF)
+        .icon(IconName::Transfer)
+        .detail(from);
+    if let Some(handoff) = handoff {
+        divider = divider.detail_element(handoff_models(handoff, timeline));
+    }
+    div()
+        .id("source-thread")
+        .debug_selector(|| "source-thread".into())
+        .when(timeline.source.is_some(), |this| {
+            keep_press(this)
+                .cursor_pointer()
+                .hover(|style| style.opacity(0.75))
+                .on_click(cx.listener(|this, _, _, cx| this.open_source(cx)))
+        })
+        .child(timeline_marker(divider))
+        .into_any_element()
+}
+
+fn shorten(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.to_owned(),
+    }
+}
+
+fn worktree_marker(branch: Option<&str>) -> AnyElement {
+    let (selector, label) = match branch {
+        Some(_) => ("worktree-created", "Worktree created"),
+        None => ("worktree-setup", "Setting up worktree…"),
+    };
+    let mut divider = LabeledDivider::new("worktree", label)
+        .icon(IconName::Worktree)
+        .live(branch.is_none());
+    if let Some(branch) = branch {
+        divider = divider.detail(branch.to_owned());
+    }
+    div()
+        .debug_selector(|| selector.into())
+        .child(timeline_marker(divider))
+        .into_any_element()
+}
+
+pub(crate) fn timeline_marker(divider: LabeledDivider) -> AnyElement {
     div().py(px(8.)).child(divider).into_any_element()
 }
 
@@ -253,19 +494,14 @@ fn footer(
     let key = MessageKey::Answer(turn);
     let last = answer.last().expect("an answer has messages");
     let at = last.completed_at.unwrap_or(last.created_at);
-    let copy = copy_button(
-        format!("copy-answer-{turn}"),
-        timeline.copied == Some(key),
-        key,
-        answer_text(answer),
-        cx,
-    );
+    let copy = copy_button(format!("copy-answer-{turn}"), key, answer_text(answer), cx);
     let actions = div()
         .ml(px(-5.))
         .flex()
         .items_center()
         .gap(px(2.))
         .child(copy)
+        .children((timeline.continues).then(|| continue_button(turn, cx)))
         .child(message_time(at, cx));
     fade_in(
         format!("answer-{turn}-actions"),
@@ -274,17 +510,25 @@ fn footer(
     )
 }
 
+fn continue_button(turn: TurnId, cx: &Context<ThreadView>) -> AnyElement {
+    let button = Button::new(ElementId::Name(format!("continue-{turn}").into()))
+        .icon(IconName::Continue)
+        .size(ButtonSize::Small)
+        .variant(ButtonVariant::Ghost)
+        .with_tooltip(Tooltip::new("Continue in a new thread"))
+        .on_click(cx.listener(move |this, _, _, cx| this.continue_elsewhere(turn, cx)));
+    div()
+        .debug_selector(move || format!("continue-{turn}"))
+        .child(keep_press(button))
+        .into_any_element()
+}
+
 fn message_time(at: Timestamp, cx: &App) -> impl IntoElement {
     div()
         .flex_none()
         .text_size(NOTE)
         .text_color(faint(cx))
-        .child(clock(
-            at,
-            Timestamp::now(),
-            &jiff::tz::TimeZone::system(),
-            cx.settings().time_format,
-        ))
+        .child(clock(at, Timestamp::now(), cx.settings().time_format))
 }
 
 // Fades in and out on a critically damped spring, the `ui` toggles' (about 150ms).
@@ -300,8 +544,12 @@ fn fade_in(id: String, shown: bool, content: impl IntoElement) -> AnyElement {
         .into_any_element()
 }
 
-// A message's time: "14:32" today, "Dec 14, 14:32" this year, "Dec 14 2025, 14:32" before.
-fn clock(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone, format: TimeFormat) -> String {
+// "14:32" today, "Dec 14, 14:32" this year, "Dec 14 2025, 14:32" before.
+pub fn clock(at: Timestamp, now: Timestamp, format: TimeFormat) -> String {
+    clock_in(&jiff::tz::TimeZone::system(), at, now, format)
+}
+
+fn clock_in(tz: &jiff::tz::TimeZone, at: Timestamp, now: Timestamp, format: TimeFormat) -> String {
     let zoned = |at: Timestamp| {
         jiff::Timestamp::from_millisecond(at.0)
             .ok()
@@ -324,38 +572,35 @@ fn clock(at: Timestamp, now: Timestamp, tz: &jiff::tz::TimeZone, format: TimeFor
     at.strftime(&format!("{date}{time}")).to_string()
 }
 
-fn copy_button(
-    id: String,
-    copied: bool,
-    key: MessageKey,
-    text: String,
-    cx: &Context<ThreadView>,
-) -> AnyElement {
-    let (icon, tooltip) = match copied {
-        true => (IconName::Check, "Copied"),
-        false => (IconName::Copy, "Copy"),
-    };
-    let button = Button::new(ElementId::Name(id.into()))
-        .icon(icon)
+fn copy_button(id: String, key: MessageKey, text: String, cx: &Context<ThreadView>) -> CopyButton {
+    CopyButton::new(ElementId::Name(id.into()), text)
         .size(ButtonSize::Small)
-        .variant(ButtonVariant::Ghost)
-        .with_tooltip(Tooltip::new(tooltip))
-        .on_click(cx.listener(move |this, _, _, cx| this.copy(key, text.clone(), cx)));
-    keep_press(button).into_any_element()
+        .on_change(cx.listener(move |this, copied, _, cx| this.mark_copied(key, *copied, cx)))
 }
 
-pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyElement {
-    let (mode, color, label) = match status.waiting {
-        true => (MarkSpinnerMode::Waiting, Color::Warning, "Waiting for you"),
-        false => (MarkSpinnerMode::Working, Color::Muted, status.label),
+/// `stops`: whether pointing at it tells the keys that stop the turn.
+pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, stops: bool, cx: &App) -> AnyElement {
+    let (mode, color) = match status.waiting {
+        true => (MarkSpinnerMode::Waiting, Color::Warning),
+        false => (MarkSpinnerMode::Working, Color::Muted),
     };
     let label = match status.waiting {
         true => (div().flex_none())
             .text_color(cx.theme().colors.muted)
-            .child(label)
+            .child("Waiting for you")
             .into_any_element(),
-        false => Shimmer::new("turn-status-label", label).into_any_element(),
+        false => (div().min_w_0().flex())
+            .child(Shimmer::new("turn-status-label", status.label.clone()).truncate(true))
+            .into_any_element(),
     };
+    let stop = (stops.then(|| keymap::keys_for(&Interrupt, cx)).flatten()).map(|keys| {
+        div()
+            .flex_none()
+            .text_color(faint(cx))
+            .opacity(0.)
+            .group_hover("turn-status", |style| style.opacity(1.))
+            .child(format!("{} to stop", keys_text(&keys)))
+    });
     let elapsed = elapsed.then(|| {
         div()
             .flex_none()
@@ -363,6 +608,7 @@ pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyEl
             .child(tools::duration(Timestamp::now().0 - status.since.0))
     });
     div()
+        .group("turn-status")
         .h(ROW_HEIGHT)
         .w_full()
         .flex()
@@ -381,11 +627,17 @@ pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyEl
         )
         .child(label)
         .children(elapsed)
+        .children(stop)
         .into_any_element()
 }
 
 enum Target {
     Text(SharedString),
+    // A tool's name and what the call was about.
+    Call(SharedString, SharedString),
+    // What a command is for, and the command.
+    Purpose(SharedString, SharedString),
+    Pattern(SharedString),
     Soft(SharedString),
     Path(String),
     Files(Vec<(String, Change)>),
@@ -396,11 +648,14 @@ enum Note {
     Danger(SharedString),
     Warning(SharedString),
     Counts(Change),
+    // Sites' own pages, for their icons.
+    Sites(Vec<SharedString>),
 }
 
 struct Row {
     id: SharedString,
     icon: IconName,
+    // Empty when the target says it.
     verb: SharedString,
     live: bool,
     target: Option<Target>,
@@ -408,6 +663,7 @@ struct Row {
     // How open it is, and what a click does, for a row that opens.
     toggle: Option<(f32, Fold)>,
     copy: Option<(&'static str, String)>,
+    file: Option<FilePlace>,
 }
 
 impl Row {
@@ -421,6 +677,7 @@ impl Row {
             notes: Vec::new(),
             toggle: None,
             copy: None,
+            file: None,
         }
     }
 
@@ -466,58 +723,58 @@ impl Row {
             .child(icon)
             .children(caret);
 
-        let verb = if self.live {
-            Shimmer::new(format!("{}-verb", self.id), self.verb).into_any_element()
-        } else {
-            div()
+        let verb = (!self.verb.is_empty()).then(|| match self.live {
+            true => Shimmer::new(format!("{}-verb", self.id), self.verb).into_any_element(),
+            false => div()
                 .flex_none()
                 .text_color(colors.muted)
                 .child(self.verb)
-                .into_any_element()
-        };
+                .into_any_element(),
+        });
 
+        let live = self.live.then(|| self.id.clone());
         let target = self
             .target
-            .map(|target| render_target(target, &group, timeline, cx));
-        let notes = div()
-            .ml_auto()
-            .pl(px(10.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(GAP)
-            .text_size(NOTE)
-            .text_color(faint(cx))
-            .children(self.notes.into_iter().map(|note| render_note(note, cx)));
-
-        let copy = self.copy.map(|(label, text)| {
-            let bg = colors.bg;
+            .map(|target| render_target(target, live, &group, timeline, cx));
+        let notes = (!self.notes.is_empty()).then(|| {
             div()
-                .absolute()
-                .top_0()
-                .right_0()
-                .h(ROW_HEIGHT)
+                .ml(px(2.))
+                .flex_none()
                 .flex()
                 .items_center()
-                .pl(px(28.))
-                .bg(linear_gradient(
-                    90.,
-                    linear_color_stop(bg.opacity(0.), 0.),
-                    linear_color_stop(bg, 0.45),
-                ))
+                .gap(GAP)
+                .text_size(NOTE)
+                .text_color(faint(cx))
+                .children((self.notes.into_iter()).map(|note| render_note(note, timeline, cx)))
+        });
+
+        let open_file = self.file.map(|place| {
+            let selector = self.id.replacen("tool", "open", 1);
+            let button = Button::new(ElementId::Name(format!("{}-open", self.id).into()))
+                .icon(IconName::OpenNewTab)
+                .variant(ButtonVariant::Ghost)
+                .size(ButtonSize::XSmall)
+                .with_tooltip(Tooltip::new("Open file"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.open_file(place.clone(), cx);
+                }));
+            div().debug_selector(move || selector).child(button)
+        });
+        let copy = self.copy.map(|(label, text)| {
+            div()
+                .ml(px(-2.))
+                .flex_none()
+                .flex()
+                .items_center()
                 .opacity(0.)
                 .group_hover(group.clone(), |style| style.opacity(1.))
-                .child(keep_press(
-                    Button::new(ElementId::Name(format!("{}-copy", self.id).into()))
-                        .icon(IconName::Copy)
-                        .size(ButtonSize::XSmall)
-                        .variant(ButtonVariant::Ghost)
-                        .with_tooltip(Tooltip::new(label))
-                        .on_click(move |_, _, cx| {
-                            cx.stop_propagation();
-                            cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
-                        }),
-                ))
+                .children(open_file)
+                .child(
+                    CopyButton::new(ElementId::Name(format!("{}-copy", self.id).into()), text)
+                        .tooltip(label)
+                        .size(ButtonSize::XSmall),
+                )
         });
 
         div()
@@ -542,24 +799,41 @@ impl Row {
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
             })
             .child(glyph)
-            .child(verb)
+            .children(verb)
             .children(target)
-            .child(notes)
+            .children(notes)
             .children(copy)
             .into_any_element()
     }
 }
 
-fn soft(cx: &App) -> gpui::Hsla {
-    cx.theme().colors.text.opacity(0.82)
+fn open_link(cx: &Context<ThreadView>) -> OpenLink {
+    let this = cx.entity().downgrade();
+    Rc::new(move |url, _, cx| {
+        this.update(cx, |this, cx| this.open_link(url, cx)).ok();
+    })
 }
 
-fn faint(cx: &App) -> gpui::Hsla {
-    cx.theme().colors.muted.opacity(0.7)
+fn open_code_file(cx: &Context<ThreadView>) -> OpenLink {
+    let this = cx.entity().downgrade();
+    Rc::new(move |code, _, cx| {
+        this.update(cx, |this, cx| this.open_code_file(code, cx))
+            .ok();
+    })
+}
+
+fn soft(cx: &App) -> gpui::Hsla {
+    Color::Soft.hsla(cx)
+}
+
+pub(crate) fn faint(cx: &App) -> gpui::Hsla {
+    Color::Faint.hsla(cx)
 }
 
 fn render_target(
     target: Target,
+    // The row's ID while its call runs.
+    live: Option<SharedString>,
     group: &SharedString,
     timeline: &Timeline,
     cx: &App,
@@ -574,6 +848,57 @@ fn render_target(
     };
     match target {
         Target::Text(label) => bright(div()).truncate().child(label).into_any_element(),
+        Target::Call(name, detail) => div()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .gap(px(8.))
+            .child(bright(div()).flex_none().child(name))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(colors.muted)
+                    .child(detail),
+            )
+            .into_any_element(),
+        Target::Purpose(purpose, command) => {
+            let purpose = match live {
+                Some(id) => div()
+                    .min_w_0()
+                    .flex()
+                    .child(Shimmer::new(format!("{id}-purpose"), purpose).truncate(true)),
+                None => bright(div()).truncate().child(purpose),
+            };
+            // Gives way long before the purpose does.
+            let mut command = div()
+                .min_w_0()
+                .truncate()
+                .font_family(MONOSPACE)
+                .text_size(NOTE)
+                .text_color(colors.muted)
+                .child(command);
+            command.style().flex_shrink = Some(1000.);
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(purpose)
+                .child(command)
+                .into_any_element()
+        }
+        Target::Pattern(pattern) => bright(div())
+            .truncate()
+            .px(px(5.))
+            .rounded(px(5.))
+            .bg(colors.raised)
+            .font_family(MONOSPACE)
+            .text_size(NOTE)
+            .line_height(LINE)
+            .child(pattern)
+            .into_any_element(),
         Target::Soft(label) => div()
             .min_w_0()
             .truncate()
@@ -582,10 +907,18 @@ fn render_target(
             .into_any_element(),
         Target::Path(path) => {
             let (dir, name) = tools::split_path(&path, timeline.root);
-            bright(div())
+            let dir = dir.trim_end_matches('/').to_owned();
+            let mut folder = div().min_w_0().truncate().text_color(faint(cx)).child(dir);
+            folder.style().flex_shrink = Some(1000.);
+            div()
+                .min_w_0()
+                .overflow_hidden()
                 .flex()
-                .child(div().min_w_0().truncate().text_color(faint(cx)).child(dir))
-                .child(div().flex_none().child(name))
+                .items_center()
+                .gap(px(7.))
+                .child(FileIcon::new(&name).icon_size(GLYPH))
+                .child(bright(div()).truncate().child(name))
+                .child(folder)
                 .into_any_element()
         }
         Target::Files(files) => {
@@ -603,8 +936,11 @@ fn render_target(
                         .flex()
                         .items_center()
                         .gap(px(6.))
+                        .child(FileIcon::new(&name).icon_size(GLYPH))
                         .child(bright(div()).child(name))
-                        .child(counts(change, cx))
+                        .when(change != Change::default(), |this| {
+                            this.child(counts(change, cx))
+                        })
                 }))
                 .when(hidden > 0, |this| {
                     this.child(
@@ -620,7 +956,7 @@ fn render_target(
     }
 }
 
-fn render_note(note: Note, cx: &App) -> AnyElement {
+fn render_note(note: Note, timeline: &Timeline, cx: &App) -> AnyElement {
     let colors = &cx.theme().colors;
     match note {
         Note::Faint(text) => div().child(text).into_any_element(),
@@ -633,10 +969,40 @@ fn render_note(note: Note, cx: &App) -> AnyElement {
             .child(text)
             .into_any_element(),
         Note::Counts(change) => counts(change, cx).into_any_element(),
+        Note::Sites(homes) => div()
+            .flex()
+            .gap(px(3.))
+            .children(
+                homes
+                    .iter()
+                    .filter_map(|home| site_icon(home, timeline, cx)),
+            )
+            .into_any_element(),
     }
 }
 
-fn counts(change: Change, cx: &App) -> gpui::Div {
+// `None` until it's loaded, and for a site without one.
+fn site_icon(home: &str, timeline: &Timeline, cx: &App) -> Option<AnyElement> {
+    let icon = timeline.link_previews?.get(home)?.icon.clone()?;
+    let colors = &cx.theme().colors;
+    let faint = icon.is_faint(colors.bg);
+    let tile = div()
+        .flex_none()
+        .size(GLYPH)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(3.))
+        .when(faint, |this| this.bg(colors.text))
+        .child(
+            img(icon.image)
+                .size(if faint { px(12.) } else { GLYPH })
+                .rounded(px(3.)),
+        );
+    Some(tile.into_any_element())
+}
+
+pub(crate) fn counts(change: Change, cx: &App) -> gpui::Div {
     let colors = &cx.theme().colors;
     div()
         .flex_none()
@@ -676,8 +1042,8 @@ fn tool_call(
     let openness = timeline.openness(fold);
     let live = item.status == ItemStatus::InProgress;
     let opens = has_body(item, call);
-    let peek = (live && openness <= 0. && call.tool == ToolKind::Shell)
-        .then(|| call.output.as_deref().and_then(|output| peek(output, cx)))
+    let running = (live && openness <= 0. && call.tool == ToolKind::Shell)
+        .then(|| (call.output.as_deref()).and_then(|output| live_output(output, cx)))
         .flatten();
     let row = Row {
         toggle: opens.then_some((openness, fold)),
@@ -685,22 +1051,29 @@ fn tool_call(
     };
     let body = opens
         .then(|| {
-            timeline.body(fold, || {
-                let body = match timeline.diffs.get(&item.id) {
-                    Some(open) => diff_body(item.id, open, timeline, cx),
-                    None => tool_body(item, call, markdown, timeline, cx)
-                        .unwrap_or_else(|| div().into_any_element()),
-                };
-                div().pl(INDENT).child(body).into_any_element()
+            timeline.body(fold, || match timeline.diffs.get(&item.id) {
+                Some(open) => diff_body(item.id, open, timeline, cx),
+                None => tool_body(item, call, markdown, timeline, cx)
+                    .unwrap_or_else(|| div().into_any_element()),
             })
         })
         .flatten();
+    let well = body.map(|body| {
+        div()
+            .ml(INDENT)
+            .mt(px(2.) * openness)
+            .mb(px(8.) * openness)
+            .rounded(CARD_RADIUS)
+            .bg(cx.theme().colors.surface)
+            .overflow_hidden()
+            .child(body)
+    });
     div()
         .flex()
         .flex_col()
         .child(row.render(timeline, cx))
-        .children(peek)
-        .children(body)
+        .children(running)
+        .children(well)
         .into_any_element()
 }
 
@@ -811,33 +1184,65 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
     let live = item.status == ItemStatus::InProgress;
     let kune = tools::kune_tool(call);
     let icon = match &kune {
+        Some(_) if tools::uses_apps(call) => IconName::Pointer,
         Some(_) => IconName::Kune,
-        None if tools::is_generation(call) => IconName::Image,
-        None => tool_icon(call.tool),
+        None => call_icon(call),
     };
-    let wording = kune.or_else(|| tools::codex_step(call));
-    let (live_verb, done_verb) = match &wording {
-        Some(wording) => (wording.live, wording.done),
-        None => tools::verbs(call.tool),
+    let wording = tools::own_wording(call);
+    let mcp = mcp::mcp_call(call).filter(|_| wording.is_none());
+    let purpose = tools::purpose(call);
+    let verb: SharedString = match (&wording, &mcp, &purpose) {
+        (Some(wording), ..) => (if live { wording.live } else { wording.done }).into(),
+        (_, Some(mcp), _) => (if live { &mcp.live } else { &mcp.done }).clone().into(),
+        (.., Some(_)) => SharedString::default(),
+        _ => {
+            let (live_verb, done_verb) = tools::verbs(call.tool);
+            (if live { live_verb } else { done_verb }).into()
+        }
     };
-    let mut row = Row::new(
-        format!("tool-{}", item.id),
-        icon,
-        if live { live_verb } else { done_verb },
-    );
+    let mut row = Row::new(format!("tool-{}", item.id), icon, verb);
     row.live = live;
+    if let Some(mcp) = mcp.as_ref().filter(|_| !mcp::is_github(call)) {
+        row.notes.push(Note::Faint(mcp.server.clone().into()));
+    }
     let path = tools::path_of(call);
     row.target = match (wording, call.tool) {
         (Some(wording), _) => {
             (!wording.target.is_empty()).then(|| Target::Text(wording.target.into()))
         }
+        (None, _) if mcp.is_some() => mcp.and_then(|mcp| {
+            let target = SharedString::from(mcp.target);
+            match mcp.detail {
+                Some(detail) => Some(Target::Call(target, detail.into())),
+                None => (!target.is_empty()).then_some(Target::Text(target)),
+            }
+        }),
+        (None, ToolKind::Shell) => {
+            let command = tools::command(call).into();
+            Some(match purpose {
+                Some(purpose) => Target::Purpose(purpose.into(), command),
+                None => Target::Text(command),
+            })
+        }
+        (None, ToolKind::Search) => Some(Target::Pattern(tools::title(call).into())),
         (None, ToolKind::Read | ToolKind::Edit | ToolKind::Write) => Some(match &path {
             Some(path) => Target::Path(path.clone()),
             None => Target::Text(tools::title(call).into()),
         }),
-        (None, _) => Some(Target::Text(tools::title(call).into())),
+        (None, _) => {
+            let title = tools::title(call).into();
+            Some(match tools::detail(call) {
+                Some(detail) => Target::Call(title, detail.into()),
+                None => Target::Text(title),
+            })
+        }
     };
     row.copy = tools::copy_text(call);
+    if matches!(call.tool, ToolKind::Read | ToolKind::Edit | ToolKind::Write) {
+        let line = tools::read_start(call);
+        row.file = (path.as_deref().zip(timeline.root))
+            .and_then(|(path, root)| FilePlace::of_path(path, line, root));
+    }
 
     let failed = item.status == ItemStatus::Failed;
     let output = call.output.as_deref();
@@ -848,14 +1253,22 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
         ToolKind::Edit | ToolKind::Write if !failed => {
             row.notes.push(Note::Counts(tools::change(call)))
         }
-        ToolKind::Search if !live && !failed => row.notes.extend(
-            output
-                .and_then(tools::search_hits)
-                .map(|h| Note::Faint(h.into())),
-        ),
+        ToolKind::Search | ToolKind::Other if !failed => {
+            if let Some(found) = tools::web_answer(call) {
+                row.notes.push(Note::Sites(shown_sites(&found.pages)));
+            }
+            let hits = tools::search_hits(call).filter(|_| !live);
+            let note = hits.or_else(|| tools::steps_note(call));
+            row.notes.extend(note.map(|note| Note::Faint(note.into())))
+        }
         _ => {}
     }
-    let slow = item_duration(item).filter(|ms| timeline.elapsed && *ms >= SLOW_MS);
+    let open = timeline.openness(Fold::Tool(item.id)) > 0.;
+    let told_from = match call.tool == ToolKind::Shell && (live || open) {
+        true => 1000,
+        false => SLOW_MS,
+    };
+    let slow = item_duration(item).filter(|ms| timeline.elapsed && *ms >= told_from);
     if let Some(ms) = slow {
         row.notes.push(Note::Faint(tools::duration(ms).into()));
     }
@@ -879,11 +1292,25 @@ fn tool_row(item: &Item, call: &ToolCall, timeline: &Timeline) -> Row {
             row.notes.push(Note::Faint(note.into()))
         }
         ItemStatus::Completed if secret => row.notes.push(Note::Faint("saved".into())),
+        ItemStatus::Completed if tools::asks_for_approval(call) => {
+            row.notes.push(Note::Faint("approved".into()))
+        }
         ItemStatus::Failed => row.notes.push(Note::Danger(tools::failure(output).into())),
         ItemStatus::Interrupted => row.notes.push(Note::Faint("stopped".into())),
         _ => {}
     }
     row
+}
+
+/// The first few sites a web search found, by their own pages.
+pub(crate) fn shown_sites(pages: &[tools::WebPage]) -> Vec<SharedString> {
+    let mut homes: Vec<SharedString> = Vec::new();
+    for page in pages {
+        if homes.len() < SITES_SHOWN && !homes.iter().any(|home| *home == page.home) {
+            homes.push(page.home.clone().into());
+        }
+    }
+    homes
 }
 
 fn item_duration(item: &Item) -> Option<i64> {
@@ -894,7 +1321,19 @@ fn item_duration(item: &Item) -> Option<i64> {
     Some(end.0 - item.created_at.0)
 }
 
-fn tool_icon(kind: ToolKind) -> IconName {
+fn call_icon(call: &ToolCall) -> IconName {
+    match (call.tool, call.name.as_str()) {
+        (ToolKind::Other, "sleep") => IconName::MoonSleep,
+        (ToolKind::Other, "TaskStop") => IconName::StopCircle,
+        _ if tools::is_generation(call) => IconName::Image,
+        _ if tools::web_search(call).is_some() => IconName::ToolFetch,
+        _ if mcp::is_github(call) => IconName::Github,
+        (ToolKind::Other, name) if tools::is_mcp(name) => IconName::Plug,
+        (kind, _) => tool_icon(kind),
+    }
+}
+
+pub(crate) fn tool_icon(kind: ToolKind) -> IconName {
     match kind {
         ToolKind::Shell => IconName::ToolShell,
         ToolKind::Read => IconName::ToolRead,
@@ -922,7 +1361,7 @@ fn has_body(item: &Item, call: &ToolCall) -> bool {
 }
 
 /// What a row opens onto: a command's output, a call's input and output, or why it failed.
-/// Reads open nothing (the file is the user's); edits and writes open onto `diff_body`.
+/// Reads, edits and writes open onto `diff_body`.
 fn tool_body(
     item: &Item,
     call: &ToolCall,
@@ -944,6 +1383,9 @@ fn tool_body(
     if let Some(waited) = tools::waited(call).filter(|_| !failed) {
         return Some(waited_body(item.id, waited, markdown, timeline, cx));
     }
+    if let Some(found) = tools::web_answer(call).filter(|_| !failed) {
+        return Some(web_body(item.id, found, markdown, timeline, cx));
+    }
     if let Some(agents) = tools::listed_agents(call).filter(|_| !failed) {
         return Some(agents_body(item.id, agents, timeline, cx));
     }
@@ -954,8 +1396,14 @@ fn tool_body(
         let error = output.filter(|_| failed);
         return Some(sent_body(item.id, sent, error, timeline, cx));
     }
+    if let Some(things) = mcp::listed_things(call).filter(|_| !failed) {
+        return Some(things_body(item.id, things, timeline, cx));
+    }
+    if let Some(files) = output::found_files(call).filter(|_| !failed) {
+        return Some(found_body(item.id, call, &files, timeline, cx));
+    }
     match call.tool {
-        ToolKind::Shell => Some(shell_body(item, call, cx)),
+        ToolKind::Shell => Some(shell_body(item, call, timeline, cx)),
         ToolKind::Read | ToolKind::Edit | ToolKind::Write => {
             let output = output.filter(|_| failed)?;
             Some(output_box(None, Some(output), true, cx))
@@ -971,6 +1419,8 @@ fn tool_body(
             if invocation.is_none() && output.is_none() {
                 return None;
             }
+            let spread = output.and_then(mcp::spread_json);
+            let output = spread.as_deref().or(output);
             Some(output_box(invocation.as_deref(), output, failed, cx))
         }
     }
@@ -982,7 +1432,9 @@ fn diff_body(
     timeline: &Timeline,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
-    let mut view = DiffView::new(&open.diff, format!("diff-{id}")).selection(timeline.selection);
+    let mut view = DiffView::new(&open.diff, format!("diff-{id}"))
+        .selection(timeline.selection)
+        .frameless();
     if !timeline.whole_diffs.contains(&id) {
         let this = cx.entity().downgrade();
         view = view.max_lines(MAX_LINES).on_show_all(move |_, cx| {
@@ -990,48 +1442,292 @@ fn diff_body(
                 .ok();
         });
     }
-    div()
-        .mt(px(2.))
-        .mb(px(8.))
-        .child(view.render(cx))
-        .into_any_element()
+    div().child(view.render(cx)).into_any_element()
 }
 
-fn shell_body(item: &Item, call: &ToolCall, cx: &App) -> AnyElement {
+// The whole command, then its output without what says little (`output::digest`).
+fn shell_body(
+    item: &Item,
+    call: &ToolCall,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
     let colors = &cx.theme().colors;
     let failed = item.status == ItemStatus::Failed && !tools::is_denied(call.output.as_deref());
-    let command = format!("$ {}", tools::command(call));
-    let output = call.output.as_deref().filter(|o| !o.trim().is_empty());
-    let took = (item_duration(item))
-        .filter(|_| cx.settings().show_elapsed_time)
-        .map(|ms| format!("{:.1}s", ms as f64 / 1000.));
-    let footer = (failed || took.is_some()).then(|| {
-        div()
-            .h(px(28.))
+    let fold = Fold::More(item.id);
+    let whole = timeline.open.is_open(&fold);
+    let command: Vec<&str> = tools::whole_command(call).lines().collect();
+    let left_out = match whole {
+        true => 0,
+        false => command.len().saturating_sub(MAX_LINES),
+    };
+    let command = format!("$ {}", command[..command.len() - left_out].join("\n"));
+
+    let output = call.output.as_deref().unwrap_or_default();
+    let max = if whole { WHOLE_LINES } else { MAX_LINES };
+    let pieces = output::digest(output, failed, whole, max);
+    let can_grow = !whole
+        && (left_out > 0
+            || pieces
+                .iter()
+                .any(|piece| matches!(piece, Piece::Hidden { .. })));
+    let bar = |ix: usize, label: String| {
+        let id = SharedString::from(format!("more-{}-{ix}", item.id));
+        let (hover, text) = (colors.hover, colors.text);
+        keep_press(div().id(ElementId::Name(id.clone())))
+            .debug_selector(move || id.to_string())
+            .mx(px(-12.))
+            .my(px(4.))
+            .h(px(24.))
             .px(px(12.))
             .flex()
             .items_center()
-            .gap(px(12.))
-            .border_t_1()
-            .border_color(colors.border)
-            .text_size(NOTE)
-            .text_color(colors.muted)
-            .when(failed, |this| {
-                this.child(
-                    div()
-                        .text_color(colors.danger)
-                        .child(tools::failure(call.output.as_deref())),
-                )
-            })
-            .children(took)
+            .bg(colors.raised)
+            .font_family(ui::SANS)
+            .cursor_pointer()
+            .hover(move |style| style.bg(hover).text_color(text))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle(fold, cx)))
+            .child(label)
+            .into_any_element()
+    };
+    let shown = pieces
+        .into_iter()
+        .enumerate()
+        .map(|(ix, piece)| match piece {
+            Piece::Lines(block) => div()
+                .flex()
+                .flex_col()
+                .children(block.into_iter().map(|text| toned_line(text, cx)))
+                .into_any_element(),
+            Piece::Failure(block) => div()
+                .mx(px(-12.))
+                .my(px(2.))
+                .py(px(2.))
+                .pl(px(10.))
+                .pr(px(12.))
+                .flex()
+                .flex_col()
+                .border_l_2()
+                .border_color(colors.danger)
+                .bg(colors.danger.opacity(0.09))
+                .text_color(colors.text)
+                .children(block.into_iter().map(|text| line(text.to_owned())))
+                .into_any_element(),
+            Piece::Hidden { lines, passes } => {
+                let what = match passes {
+                    true => tools::plural(lines, "passing test", "passing tests"),
+                    false => tools::plural(lines, "more line", "more lines"),
+                };
+                match whole {
+                    true => line(what).into_any_element(),
+                    false => bar(ix, format!("Show {what}")),
+                }
+            }
+        });
+    let rest = (can_grow && left_out > 0).then(|| {
+        let what = tools::plural(left_out, "more line", "more lines");
+        bar(usize::MAX, format!("Show {what} of the command"))
     });
-    boxed(cx)
+    div()
         .child(
             code(cx)
-                .child(line(command).text_color(colors.text))
-                .children(output.map(|output| lines(output, true, !failed, failed, cx))),
+                .child(div().text_color(colors.text).child(command))
+                .children(rest)
+                .children(shown)
+                .when(whole, |this| this.child(bar(0, "Show less".into()))),
         )
-        .children(footer)
+        .into_any_element()
+}
+
+// Passes and failures in their colors.
+fn toned_line(text: &str, cx: &App) -> gpui::Div {
+    let colors = &cx.theme().colors;
+    line(text.to_owned()).when_some(tools::tone(text), |this, tone| {
+        this.text_color(match tone {
+            tools::Tone::Pass => colors.success,
+            tools::Tone::Fail => colors.danger,
+        })
+    })
+}
+
+// What a search found, by file, with what it matched marked. A click opens the file there.
+fn found_body(
+    id: ItemId,
+    call: &ToolCall,
+    files: &[FoundFile],
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let pattern = tools::title(call);
+    let any_case = call.input["-i"] == true;
+    let mark = HighlightStyle {
+        color: Some(colors.text),
+        background_color: Some(colors.warning.opacity(0.24)),
+        ..HighlightStyle::default()
+    };
+    let mut row = 0;
+    let mut opening = |path: &str, line: Option<u32>| {
+        let name = SharedString::from(format!("found-{id}-{row}"));
+        row += 1;
+        let place = (timeline.root).and_then(|root| FilePlace::of_path(path, line, root));
+        let text = colors.text;
+        div()
+            .id(ElementId::Name(name.clone()))
+            .debug_selector(move || name.to_string())
+            .flex()
+            .items_center()
+            .whitespace_nowrap()
+            .when_some(place, |this, place| {
+                keep_press(this)
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(text))
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_file(place.clone(), cx)))
+            })
+    };
+    let mut left = FOUND_LINES;
+    let mut hidden = 0;
+    let mut rows: Vec<AnyElement> = Vec::new();
+    for (ix, file) in files.iter().enumerate() {
+        let taken = file.hits.len().max(1).min(left);
+        hidden += file.hits.len().max(1) - taken;
+        left -= taken;
+        if taken == 0 {
+            continue;
+        }
+        let (dir, name) = tools::split_path(file.path, timeline.root);
+        rows.push(
+            opening(file.path, file.hits.first().and_then(|hit| hit.line))
+                .when(ix > 0 && !file.hits.is_empty(), |this| this.mt(px(6.)))
+                .h(px(22.))
+                .gap(px(7.))
+                .text_size(TextSize::Medium.px())
+                .text_color(soft(cx))
+                .child(FileIcon::new(&name).icon_size(GLYPH))
+                .child(div().min_w_0().truncate().child(name))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(NOTE)
+                        .text_color(faint(cx))
+                        .child(dir.trim_end_matches('/').to_owned()),
+                )
+                .into_any_element(),
+        );
+        for hit in file.hits.iter().take(taken) {
+            let text = hit.text.trim();
+            let marks = output::matches(&pattern, text, any_case);
+            let text = StyledText::new(text.to_owned())
+                .with_highlights(marks.into_iter().map(|range| (range, mark)));
+            rows.push(
+                opening(file.path, hit.line)
+                    .h(px(20.))
+                    .gap(px(12.))
+                    .font_family(MONOSPACE)
+                    .text_size(NOTE)
+                    .text_color(colors.muted)
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(34.))
+                            .flex()
+                            .justify_end()
+                            .text_color(faint(cx))
+                            .children(hit.line.map(|line| line.to_string())),
+                    )
+                    .child(div().min_w_0().truncate().child(text))
+                    .into_any_element(),
+            );
+        }
+    }
+    let path = output::searched_in(call);
+    let asked = (path.is_some() || pattern.chars().count() > LONG_PATTERN).then(|| {
+        let asked = match path {
+            Some(path) => format!("{pattern} in {path}"),
+            None => pattern.clone(),
+        };
+        div()
+            .pb(px(4.))
+            .font_family(MONOSPACE)
+            .text_size(NOTE)
+            .line_height(LINE)
+            .text_color(faint(cx))
+            .child(asked)
+    });
+    let more = (hidden > 0).then(|| {
+        div()
+            .text_size(NOTE)
+            .text_color(colors.muted)
+            .child(tools::plural(hidden, "more line", "more lines"))
+    });
+    let body = (div().flex().flex_col())
+        .children(asked)
+        .children(rows)
+        .children(more);
+    let (body, more) = cut_card(id, body, timeline, cx);
+    div()
+        .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
+        .into_any_element()
+}
+
+// The things an MCP server listed, a row each. One with a page opens it.
+fn things_body(
+    id: ItemId,
+    things: Vec<mcp::ListedThing>,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let hidden = things.len().saturating_sub(FOUND_LINES);
+    let none = things.is_empty().then(|| {
+        Text::new("Nothing found")
+            .size(TextSize::Medium)
+            .color(Color::Muted)
+    });
+    let note = |text: String| {
+        div()
+            .flex_none()
+            .text_size(NOTE)
+            .text_color(colors.muted)
+            .child(text)
+    };
+    let text = colors.text;
+    let rows = (things.into_iter().take(FOUND_LINES).enumerate()).map(|(ix, thing)| {
+        let name = SharedString::from(format!("listed-{id}-{ix}"));
+        div()
+            .id(ElementId::Name(name.clone()))
+            .debug_selector(move || name.to_string())
+            .h(px(24.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .whitespace_nowrap()
+            .text_color(soft(cx))
+            .when_some(thing.url, |this, url| {
+                keep_press(this)
+                    .cursor_pointer()
+                    .hover(move |style| style.text_color(text))
+                    .on_click(move |_, _, cx| cx.open_url(&url))
+            })
+            .children(thing.number.map(note))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(TextSize::Medium.px())
+                    .child(thing.title),
+            )
+            .children(thing.state.map(note))
+    });
+    let body = (div().flex().flex_col())
+        .children(none)
+        .children(rows)
+        .children((hidden > 0).then(|| note(format!("{hidden} more"))));
+    let (body, more) = cut_card(id, body, timeline, cx);
+    div()
+        .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
         .into_any_element()
 }
 
@@ -1042,15 +1738,12 @@ fn output_box(
     cx: &App,
 ) -> AnyElement {
     let colors = &cx.theme().colors;
-    boxed(cx)
+    div()
         .child(
             code(cx)
                 .gap(px(6.))
-                .children(
-                    invocation
-                        .map(|text| lines(text, false, false, false, cx).text_color(colors.text)),
-                )
-                .children(output.map(|text| lines(text, false, false, failed, cx))),
+                .children(invocation.map(|text| lines(text, false, cx).text_color(colors.text)))
+                .children(output.map(|text| lines(text, failed, cx))),
         )
         .into_any_element()
 }
@@ -1095,7 +1788,7 @@ fn question_body(asked: Vec<tools::Asked>, error: Option<&str>, cx: &App) -> Any
             .children((asked.options.into_iter()).map(|(label, picked)| choice(label, picked)))
             .children(asked.own.map(|own| choice(format!("“{own}”"), true)))
     });
-    boxed(cx)
+    div()
         .child(
             div()
                 .px(px(12.))
@@ -1105,7 +1798,7 @@ fn question_body(asked: Vec<tools::Asked>, error: Option<&str>, cx: &App) -> Any
                 .gap(px(12.))
                 .children(questions),
         )
-        .children(error.map(|error| code(cx).child(lines(error, false, false, true, cx))))
+        .children(error.map(|error| code(cx).child(lines(error, true, cx))))
         .into_any_element()
 }
 
@@ -1141,7 +1834,7 @@ fn facts_body(facts: Vec<tools::Fact>, cx: &App) -> AnyElement {
             )
             .child(div().flex_1().min_w_0().child(value))
     });
-    boxed(cx)
+    div()
         .child(
             div()
                 .px(px(12.))
@@ -1209,7 +1902,7 @@ fn threads_body(threads: Vec<tools::ListedThread>, cx: &App) -> AnyElement {
         ),
         _ => body.children(rows),
     };
-    boxed(cx).child(body).into_any_element()
+    div().child(body).into_any_element()
 }
 
 // The other thread as a short transcript: messages up to three lines each, a quiet line per tool
@@ -1274,7 +1967,11 @@ fn read_thread_body(read: tools::ReadThread, cx: &App) -> AnyElement {
             }
             tools::ReadKind::Edit(file) => (quiet(IconName::ToolEdit), call("Edited".into(), file)),
             tools::ReadKind::Tool { kind, name, title } => {
-                (quiet(tool_icon(kind)), call(name, title))
+                let icon = match tools::is_mcp(&name) {
+                    true => IconName::Plug,
+                    false => tool_icon(kind),
+                };
+                (quiet(icon), call(name, title))
             }
             tools::ReadKind::Error(text) => (
                 Icon::new(IconName::DangerCircle)
@@ -1306,7 +2003,7 @@ fn read_thread_body(read: tools::ReadThread, cx: &App) -> AnyElement {
         ),
         _ => body.children(earlier).children(rows),
     };
-    boxed(cx).child(body).into_any_element()
+    div().child(body).into_any_element()
 }
 
 // The other thread's answer as it came back, its mark beside it; while it still works (or waits
@@ -1347,8 +2044,10 @@ fn waited_body(
                     format!("markdown-{id}"),
                     MarkdownStyle::default(),
                     timeline.selection,
-                    &|_, _| None,
-                    &|_| None,
+                    Embeds {
+                        open: Some(&open_link(cx)),
+                        ..Embeds::default()
+                    },
                     cx,
                 ),
                 None => text(answer, colors.text).into_any_element(),
@@ -1362,7 +2061,7 @@ fn waited_body(
                 .children(more)
         }
     };
-    boxed(cx)
+    div()
         .child(
             div()
                 .px(px(12.))
@@ -1417,7 +2116,7 @@ fn sent_body(
             )
     });
     let (body, more) = cut_card(id, text(&sent.text, colors.text), timeline, cx);
-    boxed(cx)
+    div()
         .child(
             div()
                 .px(px(12.))
@@ -1487,7 +2186,7 @@ fn agents_body(
         _ => div().flex().flex_col().gap(px(6.)).children(groups),
     };
     let (body, more) = cut_card(id, body, timeline, cx);
-    boxed(cx)
+    div()
         .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
         .into_any_element()
 }
@@ -1506,7 +2205,7 @@ fn stopped_body(stopped: tools::Stopped, cx: &App) -> AnyElement {
             .text_color(cx.theme().colors.muted)
             .child(agent)
     });
-    boxed(cx)
+    div()
         .child(
             div()
                 .px(px(12.))
@@ -1542,16 +2241,102 @@ fn cut_card(
     cut_short(cut, body, timeline, cx)
 }
 
-fn boxed(cx: &App) -> gpui::Div {
+// The pages a web search found, then what the search made of them.
+fn web_body(
+    id: ItemId,
+    found: tools::WebAnswer,
+    markdown: Option<&Markdown>,
+    timeline: &Timeline,
+    cx: &Context<ThreadView>,
+) -> AnyElement {
     let colors = &cx.theme().colors;
+    let text = colors.text;
+    let none = found.pages.is_empty().then(|| {
+        Text::new("No results")
+            .size(TextSize::Medium)
+            .color(Color::Muted)
+    });
+    let pages = found.pages.into_iter().enumerate().map(|(ix, page)| {
+        let icon = timeline.link_previews.map(|_| {
+            site_icon(&page.home, timeline, cx).unwrap_or_else(|| {
+                Icon::new(IconName::Globe)
+                    .icon_size(IconSize::Small)
+                    .color(Color::Muted)
+                    .into_any_element()
+            })
+        });
+        let name = SharedString::from(format!("web-{id}-{ix}"));
+        let url = page.url;
+        keep_press(
+            div()
+                .id(ElementId::Name(name.clone()))
+                .debug_selector(|| name.to_string())
+                .group(name.clone())
+                .h(px(24.))
+                .flex()
+                .items_center()
+                .gap(px(9.))
+                .whitespace_nowrap()
+                .cursor_pointer()
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .children(icon)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(TextSize::Medium.px())
+                        .text_color(soft(cx))
+                        .group_hover(name, move |style| style.text_color(text))
+                        .child(page.title),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .max_w(px(220.))
+                        .truncate()
+                        .text_size(NOTE)
+                        .text_color(colors.muted)
+                        .child(page.site),
+                ),
+        )
+    });
+    let summary = found.summary.map(|summary| match markdown {
+        Some(markdown) => render_markdown_in(
+            markdown,
+            format!("markdown-{id}"),
+            MarkdownStyle::default(),
+            timeline.selection,
+            Embeds {
+                open: Some(&open_link(cx)),
+                ..Embeds::default()
+            },
+            cx,
+        ),
+        None => div()
+            .text_size(TextSize::Medium.px())
+            .line_height(px(20.))
+            .child(summary)
+            .into_any_element(),
+    });
+    let body = div()
+        .flex()
+        .flex_col()
+        .children(none)
+        .children(pages)
+        .children(summary.map(|summary| {
+            div()
+                .mt(px(8.))
+                .pt(px(8.))
+                .border_t_1()
+                .border_color(colors.border)
+                .text_color(soft(cx))
+                .child(summary)
+        }));
+    let (body, more) = cut_card(id, body, timeline, cx);
     div()
-        .mt(px(2.))
-        .mb(px(8.))
-        .rounded(px(9.))
-        .border_1()
-        .border_color(colors.border)
-        .bg(colors.surface)
-        .overflow_hidden()
+        .child(div().px(px(12.)).py(px(8.)).child(body).children(more))
+        .into_any_element()
 }
 
 fn code(cx: &App) -> gpui::Div {
@@ -1575,69 +2360,65 @@ fn line(text: impl Into<SharedString>) -> gpui::Div {
         .child(text.into())
 }
 
-/// Verbatim lines, at most `MAX_LINES`: the last ones for a command (its errors come at the
-/// end), else the first. `toned` colours passes and failures; `failed` shows it all in red.
-fn lines(text: &str, tail: bool, toned: bool, failed: bool, cx: &App) -> gpui::Div {
+/// Verbatim lines, at most `MAX_LINES`; all in red if `failed`.
+fn lines(text: &str, failed: bool, cx: &App) -> gpui::Div {
     let colors = &cx.theme().colors;
     let all: Vec<&str> = text.trim_end().lines().collect();
     let hidden = all.len().saturating_sub(MAX_LINES);
-    let shown = if tail {
-        &all[hidden..]
-    } else {
-        &all[..all.len() - hidden]
-    };
-    let more = (hidden > 0).then(|| {
-        let what = if tail { "earlier" } else { "more" };
-        let noun = if hidden == 1 { "line" } else { "lines" };
-        line(format!("{hidden} {what} {noun}")).text_color(colors.muted)
-    });
-    let (before, after) = if tail { (more, None) } else { (None, more) };
+    let more = (hidden > 0)
+        .then(|| line(tools::plural(hidden, "more line", "more lines")).text_color(colors.muted));
     div()
         .flex()
         .flex_col()
         .when(failed, |this| this.text_color(colors.danger))
-        .children(before)
-        .children(shown.iter().map(|text| {
-            let tone = toned.then(|| tools::tone(text)).flatten();
-            line(text.to_string()).when_some(tone, |this, tone| {
-                this.text_color(match tone {
-                    tools::Tone::Pass => colors.success,
-                    tools::Tone::Fail => colors.danger,
-                })
-            })
-        }))
-        .children(after)
+        .children((all.iter().take(MAX_LINES)).map(|text| line(text.to_string())))
+        .children(more)
 }
 
-/// The last lines of a command still running, under its row.
-fn peek(output: &str, cx: &App) -> Option<AnyElement> {
+/// The last lines of a command still running, under its row: the newest bright, the oldest
+/// fading out once there's more above.
+fn live_output(output: &str, cx: &App) -> Option<AnyElement> {
     let colors = &cx.theme().colors;
-    let all: Vec<&str> = output.trim_end().lines().collect();
-    if all.is_empty() {
-        return None;
-    }
-    let shown = &all[all.len().saturating_sub(PEEK_LINES)..];
+    let all: Vec<&str> = (output.lines())
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let (last, _) = all.split_last()?;
+    let from = all.len().saturating_sub(LIVE_LINES);
+    let fade = (from > 0).then(|| {
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(LINE * 3.)
+            .rounded_t(CARD_RADIUS - px(1.))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(colors.surface, 0.),
+                linear_color_stop(colors.surface.opacity(0.), 1.),
+            ))
+    });
     Some(
         div()
             .ml(INDENT)
-            .mb(px(4.))
-            .pl(px(10.))
-            .border_l_1()
+            .mt(px(2.))
+            .mb(px(8.))
+            .relative()
+            .rounded(CARD_RADIUS)
+            .border_1()
             .border_color(colors.border)
-            .h(px(17. * PEEK_LINES as f32))
+            .bg(colors.surface)
             .overflow_hidden()
-            .flex()
-            .flex_col()
-            .justify_end()
-            .font_family(MONOSPACE)
-            .text_size(px(11.5))
-            .line_height(px(17.))
-            .text_color(faint(cx))
-            .children(
-                shown
-                    .iter()
-                    .map(|text| line(text.to_string()).min_h(px(17.))),
+            .child(
+                code(cx)
+                    .children(
+                        all[from..all.len() - 1]
+                            .iter()
+                            .map(|text| line(text.to_string())),
+                    )
+                    .child(line(last.to_string()).text_color(colors.text)),
             )
+            .children(fade)
             .into_any_element(),
     )
 }
@@ -1664,8 +2445,21 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
                     .filter(|(_, call)| kinds.contains(&call.tool))
                     .count()
             };
+            let mut files: Vec<(String, Change)> = Vec::new();
+            for (_, call) in calls.iter().filter(|(_, call)| call.tool == ToolKind::Read) {
+                let path = tools::path_of(call).unwrap_or_else(|| tools::title(call));
+                if !files.iter().any(|(known, _)| is_same_path(known, &path)) {
+                    files.push((path, Change::default()));
+                }
+            }
+            // Named on the row, so not counted beside it.
+            let reads = if files.is_empty() {
+                count(&[ToolKind::Read])
+            } else {
+                0
+            };
             let summary = [
-                (count(&[ToolKind::Read]), "file", "files"),
+                (reads, "file", "files"),
                 (count(&[ToolKind::Search]), "search", "searches"),
                 (count(&[ToolKind::Fetch]), "page", "pages"),
             ]
@@ -1680,7 +2474,14 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
                 if live { "Exploring" } else { "Explored" },
             );
             row.live = live;
-            row.target = Some(Target::Soft(summary.into()));
+            if files.is_empty() {
+                row.target = Some(Target::Soft(summary.into()));
+            } else {
+                row.target = Some(Target::Files(files));
+                if !summary.is_empty() {
+                    row.notes.push(Note::Faint(summary.into()));
+                }
+            }
             row
         }
         RunKind::Edits => {
@@ -1699,11 +2500,7 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
                 } else {
                     tools::change(call)
                 };
-                let key = path.replace('\\', "/").to_lowercase();
-                match files
-                    .iter_mut()
-                    .find(|(p, _)| p.replace('\\', "/").to_lowercase() == key)
-                {
+                match (files.iter_mut()).find(|(known, _)| is_same_path(known, &path)) {
                     Some((_, total)) => *total += change,
                     None => files.push((path, change)),
                 }
@@ -1724,9 +2521,22 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
                 .count()
                 - denied;
             let mut row = Row::new(format!("run-{}", first.id), IconName::ToolShell, "Ran");
-            row.target = Some(Target::Soft(
-                tools::plural(calls.len(), "command", "commands").into(),
-            ));
+            let mut programs: Vec<String> = Vec::new();
+            for program in calls.iter().filter_map(|(_, call)| tools::program(call)) {
+                if !programs.contains(&program) {
+                    programs.push(program);
+                }
+            }
+            let count = tools::plural(calls.len(), "command", "commands");
+            if programs.is_empty() {
+                row.target = Some(Target::Soft(count.into()));
+            } else {
+                if programs.len() > PROGRAMS_SHOWN || programs.len() < calls.len() {
+                    row.notes.push(Note::Faint(count.into()));
+                }
+                programs.truncate(PROGRAMS_SHOWN);
+                row.target = Some(Target::Text(programs.join(", ").into()));
+            }
             if failed > 0 {
                 row.notes
                     .push(Note::Danger(format!("{failed} failed").into()));
@@ -1741,17 +2551,13 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
     row.toggle = Some((timeline.openness(fold), fold));
     let body = timeline.body(fold, || {
         div()
-            .ml(px(6.))
-            .pl(px(15.))
-            .border_l_1()
-            .border_color(cx.theme().colors.border)
+            .pl(INDENT)
             .flex()
             .flex_col()
-            .children(
-                calls
-                    .iter()
-                    .map(|(item, call)| tool_call(item, call, None, timeline, cx)),
-            )
+            .children(calls.iter().map(|(item, call)| {
+                let markdown = timeline.markdown.get(&item.id);
+                tool_call(item, call, markdown, timeline, cx)
+            }))
             .into_any_element()
     });
     div()
@@ -1760,6 +2566,11 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
         .child(row.render(timeline, cx))
         .children(body)
         .into_any_element()
+}
+
+fn is_same_path(a: &str, b: &str) -> bool {
+    a.replace('\\', "/")
+        .eq_ignore_ascii_case(&b.replace('\\', "/"))
 }
 
 fn worked(
@@ -1819,6 +2630,9 @@ fn reasoning(
     row.live = live;
     if openness <= 0. {
         row.target = tools::thought_preview(text, live).map(|p| Target::Soft(p.into()));
+        if row.target.is_some() && !live {
+            row.verb = SharedString::default();
+        }
     }
     row.toggle = (!text.trim().is_empty()).then_some((openness, fold));
     let body = markdown.and_then(|markdown| {
@@ -1835,8 +2649,10 @@ fn reasoning(
                     format!("markdown-{}", item.id),
                     style,
                     timeline.selection,
-                    &|_, _| None,
-                    &|_| None,
+                    Embeds {
+                        open: Some(&open_link(cx)),
+                        ..Embeds::default()
+                    },
                     cx,
                 ))
                 .into_any_element()
@@ -1854,27 +2670,40 @@ pub(crate) fn user_text(content: &[ContentBlock]) -> String {
     message_text(content, |_, _| {})
 }
 
-// `mention` gets each file's (`@`) and skill's (`$`) range in the text.
+#[derive(Clone, Copy)]
+enum Mention {
+    File,
+    Skill,
+    Secret,
+}
+
+// `mention` gets each one's range in the text.
 fn message_text(
     content: &[ContentBlock],
-    mut mention: impl FnMut(std::ops::Range<usize>, char),
+    mut mention: impl FnMut(std::ops::Range<usize>, Mention),
 ) -> String {
     let mut text = String::new();
     let mut separate = false;
     for block in content {
         match block {
-            ContentBlock::FileRef { path } => {
+            ContentBlock::FileRef { path, lines } => {
+                let start = text.len();
+                text.push_str(&file_mention(path.as_str(), *lines));
+                mention(start..text.len(), Mention::File);
+                separate = false;
+            }
+            ContentBlock::Secret { name, .. } => {
                 let start = text.len();
                 text.push('@');
-                text.push_str(path.as_str());
-                mention(start..text.len(), '@');
+                text.push_str(name);
+                mention(start..text.len(), Mention::Secret);
                 separate = false;
             }
             ContentBlock::Skill { name } => {
                 let start = text.len();
                 text.push('$');
                 text.push_str(name);
-                mention(start..text.len(), '$');
+                mention(start..text.len(), Mention::Skill);
                 separate = false;
             }
             ContentBlock::Text { .. } | ContentBlock::Image { .. } => {
@@ -1896,10 +2725,11 @@ fn message_text(
 
 pub(crate) fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>) {
     let mut ranges = Vec::new();
-    let mut skills = Vec::new();
-    let text = message_text(content, |range, sigil| match sigil {
-        '$' => skills.push(range),
-        _ => ranges.push(range),
+    let mut named = Vec::new();
+    let text = message_text(content, |range, mention| match mention {
+        Mention::File => ranges.push(range),
+        Mention::Skill => named.push((range, crate::commands::SKILL_ICON)),
+        Mention::Secret => named.push((range, SECRET_ICON)),
     });
     // Older messages stored mentions as plain text with no file boundaries.
     if ranges.is_empty() {
@@ -1922,9 +2752,9 @@ pub(crate) fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>)
     }
     let command = crate::commands::leading(&text)
         .map(|(range, command)| ui::Pill::new(range, command.name, command.icon));
-    let skills = skills.into_iter().map(|range| {
+    let named = named.into_iter().map(|(range, icon)| {
         let name = text[range.start + 1..range.end].to_owned();
-        ui::Pill::new(range, name, crate::commands::SKILL_ICON)
+        ui::Pill::new(range, name, icon)
     });
     let files = ranges.into_iter().filter_map(|range| {
         let path = &text[range.start + 1..range.end];
@@ -1935,10 +2765,10 @@ pub(crate) fn message_pills(content: &[ContentBlock]) -> (String, Vec<ui::Pill>)
         Some(ui::Pill::new(
             range,
             name.to_owned(),
-            assets::file_icon(name, false),
+            ui::FileIcon::new(split_mention(name).0),
         ))
     });
-    let mut pills: Vec<ui::Pill> = command.into_iter().chain(files).chain(skills).collect();
+    let mut pills: Vec<ui::Pill> = command.into_iter().chain(files).chain(named).collect();
     pills.sort_by_key(|pill| pill.range().start);
     (text, pills)
 }
@@ -2062,11 +2892,22 @@ fn cut_short(
 fn user_message(
     item: &Item,
     content: &[ContentBlock],
+    waiting: Option<&Waiting>,
     timeline: &Timeline,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
     let colors = &cx.theme().colors;
     let id = item.id;
+    let key = MessageKey::Message(id);
+    let shown = timeline.actions_shown(key);
+    let queued = waiting.is_some_and(|waiting| !waiting.steering);
+    let beside_waiting = waiting.map(|waiting| {
+        div().flex_none().child(fade_in(
+            format!("user-{id}-actions"),
+            shown,
+            waiting_actions(waiting, cx),
+        ))
+    });
     let (text, pills) = message_pills(content);
     let attached: Vec<&Attachment> = (content.iter())
         .filter_map(|block| match block {
@@ -2077,6 +2918,7 @@ fn user_message(
     let attached = (!attached.is_empty()).then(|| {
         div()
             .max_w(relative(0.8))
+            .when(queued, |this| this.opacity(0.7))
             .child(attachments::message_attachments(
                 &attached,
                 timeline.thumbnails,
@@ -2088,6 +2930,9 @@ fn user_message(
         return div()
             .flex()
             .justify_end()
+            .items_center()
+            .gap(px(6.))
+            .children(beside_waiting)
             .children(attached)
             .into_any_element();
     }
@@ -2098,49 +2943,62 @@ fn user_message(
         fold: Fold::Item(id),
         height: line * MESSAGE_LINES,
         fade: line * 1.5,
-        background: raised,
+        background: match waiting {
+            Some(waiting) if waiting.steering => colors.surface,
+            Some(_) => colors.bg,
+            None => raised,
+        },
     };
     let body = timeline.selection.text_with_pills(text.clone(), pills);
     let (body, toggle) = cut_short(cut, body, timeline, cx);
 
-    let key = MessageKey::Message(id);
-    let copy = copy_button(
-        format!("copy-message-{id}"),
-        timeline.copied == Some(key),
-        key,
-        text,
-        cx,
-    );
-    let actions = div()
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .child(message_time(item.created_at, cx))
-        .child(copy);
+    let beside = beside_waiting.unwrap_or_else(|| {
+        let copy = copy_button(format!("copy-message-{id}"), key, text, cx);
+        let actions = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(message_time(item.created_at, cx))
+            .child(copy);
+        div()
+            .flex_none()
+            .child(fade_in(format!("user-{id}-actions"), shown, actions))
+    });
+    let bubble = div()
+        .max_w(relative(0.8))
+        .rounded(px(18.))
+        .text_size(message_font_size(cx))
+        .line_height(line)
+        .map(|bubble| match waiting {
+            // The border takes a pixel of the padding, so it's as big once it's sent.
+            Some(waiting) => bubble
+                .min_w_0()
+                .px(px(14.))
+                .py(px(8.))
+                .border_1()
+                .map(|bubble| match waiting.steering {
+                    true => bubble.border_color(colors.border).bg(colors.surface),
+                    false => (bubble.border_dashed()).border_color(colors.muted.opacity(0.5)),
+                })
+                .text_color(if shown { colors.text } else { soft(cx) }),
+            None => bubble
+                .px(px(15.))
+                .py(px(9.))
+                .bg(raised)
+                .text_color(colors.text),
+        })
+        .child(body)
+        .children(toggle);
     let bubble_row = div()
         .w_full()
         .flex()
         .justify_end()
-        .items_end()
-        .gap(px(4.))
-        .child(fade_in(
-            format!("user-{id}-actions"),
-            timeline.actions_shown(key),
-            actions,
-        ))
-        .child(
-            div()
-                .max_w(relative(0.8))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(12.))
-                .bg(raised)
-                .text_size(message_font_size(cx))
-                .line_height(line)
-                .text_color(colors.text)
-                .child(body)
-                .children(toggle),
-        );
+        .map(|row| match waiting {
+            Some(_) => row.items_center().gap(px(6.)),
+            None => row.items_end().gap(px(4.)),
+        })
+        .child(beside)
+        .child(bubble);
     div()
         .flex()
         .flex_col()
@@ -2149,6 +3007,38 @@ fn user_message(
         .children(attached)
         .child(bubble_row)
         .into_any_element()
+}
+
+fn waiting_actions(waiting: &Waiting, cx: &Context<ThreadView>) -> impl IntoElement {
+    let id = waiting.id;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .when(waiting.steer, |this| {
+            this.child(row_action(
+                format!("message-steer-{id}"),
+                IconName::ArrowRight,
+                "Steer",
+                cx.listener(move |this, _, _, cx| this.steer_queued(id, cx)),
+            ))
+        })
+        .when(waiting.interrupt, |this| {
+            this.child(row_action(
+                format!("message-interrupt-{id}"),
+                IconName::ArrowUp,
+                "Stop and send",
+                cx.listener(move |this, _, _, cx| this.stop_and_send(id, cx)),
+            ))
+        })
+        .when(waiting.remove, |this| {
+            this.child(row_action(
+                format!("message-remove-{id}"),
+                IconName::WindowClose,
+                "Remove",
+                cx.listener(move |this, _, _, cx| this.remove_message(id, cx)),
+            ))
+        })
 }
 
 fn assistant_message(
@@ -2160,6 +3050,10 @@ fn assistant_message(
     let draw_image = |number: usize, link: &ImageLink| {
         let (thumbnails, viewing) = (timeline.thumbnails, timeline.viewing);
         attachments::linked_image(item.id, number, link, thumbnails, viewing, cx)
+    };
+    let draw_diagram = |number: usize, source: &SharedString| {
+        let (drawn, viewing) = (timeline.diagrams, timeline.viewing);
+        diagrams::diagram(item.id, number, source, drawn, viewing, cx)
     };
     div()
         .debug_selector(|| format!("answer-{}", item.id))
@@ -2175,8 +3069,16 @@ fn assistant_message(
                     text_size: message_font_size(cx),
                 },
                 timeline.selection,
-                &draw_image,
-                &|url| timeline.link_previews?.get(url).cloned(),
+                Embeds {
+                    image: &draw_image,
+                    diagram: &draw_diagram,
+                    preview: &|url| timeline.link_previews?.get(url).cloned(),
+                    open: Some(&open_link(cx)),
+                    files: Some(markdown::CodeFiles {
+                        find: &|code| timeline.code_files.find(code),
+                        open: &open_code_file(cx),
+                    }),
+                },
                 cx,
             )
         }))
@@ -2191,116 +3093,26 @@ fn assistant_message(
 }
 
 fn error_banner(message: &str, cx: &App) -> AnyElement {
-    let danger = cx.theme().colors.danger;
     div()
         .flex()
         .items_start()
-        .gap(px(8.))
-        .px(px(12.))
-        .py(px(10.))
-        .rounded(px(8.))
-        .bg(danger.opacity(0.1))
-        .border_1()
-        .border_color(danger.opacity(0.4))
+        .gap(GAP)
+        .py(px(3.))
         .child(
-            Icon::new(IconName::Danger)
-                .icon_size(IconSize::Small)
-                .color(Color::Danger),
-        )
-        .child(
-            div().flex_1().min_w_0().child(
-                Text::new(message.to_owned())
-                    .size(TextSize::Small)
+            div().flex_none().pt(px(3.)).child(
+                Icon::new(IconName::Danger)
+                    .icon_size(IconSize::Small)
                     .color(Color::Danger),
             ),
         )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(TEXT)
+                .line_height(px(20.))
+                .text_color(soft(cx))
+                .child(message.to_owned()),
+        )
         .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn clock_adds_the_date_only_when_it_is_not_today() {
-        let at = |s: &str| Timestamp(s.parse::<jiff::Timestamp>().unwrap().as_millisecond());
-        let now = at("2026-12-16T18:00:00Z");
-        let clock = |s: &str, format| clock(at(s), now, &jiff::tz::TimeZone::UTC, format);
-        let (h24, h12) = (TimeFormat::TwentyFourHour, TimeFormat::TwelveHour);
-        assert_eq!(clock("2026-12-16T09:05:00Z", h24), "09:05");
-        assert_eq!(clock("2026-12-16T09:05:00Z", h12), "9:05 AM");
-        assert_eq!(clock("2026-12-16T00:30:00Z", h12), "12:30 AM");
-        assert_eq!(clock("2026-12-04T23:59:00Z", h24), "Dec 4, 23:59");
-        assert_eq!(clock("2026-12-04T23:59:00Z", h12), "Dec 4, 11:59 PM");
-        assert_eq!(clock("2025-03-01T14:32:00Z", h24), "Mar 1 2025, 14:32");
-    }
-
-    #[test]
-    fn old_file_mentions_keep_their_copy_text_and_skip_email_addresses() {
-        let original = "@.gitignore just testing file mentions\nEmail dev@example.org about @src/main.rs, @team";
-        let content = [ContentBlock::Text {
-            text: original.into(),
-        }];
-        let (text, pills) = message_pills(&content);
-        assert_eq!(text, original);
-        assert_eq!(pills.len(), 2);
-    }
-
-    #[test]
-    fn file_refs_keep_spaces_and_punctuation_inline() {
-        let content = [
-            ContentBlock::Text {
-                text: "Check ".into(),
-            },
-            ContentBlock::FileRef {
-                path: "my project/README".into(),
-            },
-            ContentBlock::Text {
-                text: ", then ".into(),
-            },
-            ContentBlock::FileRef {
-                path: "lib.rs".into(),
-            },
-            ContentBlock::Text { text: ".".into() },
-        ];
-        let (text, pills) = message_pills(&content);
-        assert_eq!(text, "Check @my project/README, then @lib.rs.");
-        assert_eq!(user_text(&content), text);
-        assert_eq!(pills.len(), 2);
-    }
-
-    #[test]
-    fn a_leading_command_is_a_pill_with_the_files_after_it() {
-        let pills = |text: &str| {
-            let content = [ContentBlock::Text { text: text.into() }];
-            message_pills(&content).1.len()
-        };
-        assert_eq!(pills("/compact"), 1);
-        assert_eq!(pills("/compact but keep @src/main.rs"), 2);
-        assert_eq!(pills("/usr/bin is missing"), 0);
-        assert_eq!(pills("run /compact"), 0);
-    }
-
-    #[test]
-    fn skills_are_pills_in_order_with_the_files() {
-        let content = [
-            ContentBlock::Text {
-                text: "/compact then ".into(),
-            },
-            ContentBlock::Skill {
-                name: "deploy".into(),
-            },
-            ContentBlock::Text {
-                text: " with ".into(),
-            },
-            ContentBlock::FileRef {
-                path: "a.rs".into(),
-            },
-        ];
-        let (text, pills) = message_pills(&content);
-        assert_eq!(text, "/compact then $deploy with @a.rs");
-        assert_eq!(user_text(&content), text);
-        let ranges: Vec<_> = pills.iter().map(ui::Pill::range).collect();
-        assert_eq!(ranges, [0..8, 14..21, 27..32]);
-    }
 }

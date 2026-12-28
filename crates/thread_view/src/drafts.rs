@@ -8,7 +8,7 @@ use std::{
 
 use client::{ProjectRef, ThreadRef};
 use gpui::{App, AppContext, Context, Entity, Global, SharedString, Task};
-use protocol::{ContentBlock, HarnessId, RunConfig, WorktreeBase};
+use protocol::{ContentBlock, ForkedFrom, HarnessId, RunConfig, WorktreeBase};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -61,6 +61,7 @@ pub(crate) struct Start {
     pub harness: HarnessId,
     pub worktree: Option<WorktreeBase>,
     pub config: RunConfig,
+    pub from: Option<ForkedFrom>,
 }
 
 #[derive(Clone)]
@@ -99,16 +100,23 @@ pub fn init_drafts(cx: &mut App) {
     let drafts = cx.new(|_| Drafts::load(paths::drafts_file()));
     cx.set_global(GlobalDrafts(drafts.clone()));
     cx.on_app_quit(move |cx| {
-        drafts.update(cx, |drafts, _| {
-            drafts.save = None;
-            drafts.save_now();
-        });
+        drafts.update(cx, |drafts, _| drafts.flush());
         async {}
     })
     .detach();
 }
 
+// Before another process takes over: writes what's still waiting to be saved.
+pub fn flush_drafts(cx: &mut App) {
+    Drafts::global(cx).update(cx, |drafts, _| drafts.flush());
+}
+
 impl Drafts {
+    fn flush(&mut self) {
+        self.save = None;
+        self.save_now();
+    }
+
     pub fn global(cx: &mut App) -> Entity<Self> {
         if let Some(drafts) = cx.try_global::<GlobalDrafts>() {
             return drafts.0.clone();
@@ -122,8 +130,12 @@ impl Drafts {
         self.kept.contains_key(&key)
     }
 
+    // `None` for one with nothing written on it, kept only for the thread it continues.
     pub fn summary(&self, id: DraftId) -> Option<DraftSummary> {
         let kept = self.kept.get(&DraftKey::New(id))?;
+        if kept.outgoing.is_empty() {
+            return None;
+        }
         let start = kept.start.as_ref()?;
         let title: String = kept.outgoing.preview().chars().take(TITLE_CHARS).collect();
         Some(DraftSummary {
@@ -218,6 +230,7 @@ impl Drafts {
                     harness: start.harness.clone(),
                     worktree: start.worktree.clone(),
                     config: start.config.clone(),
+                    from: start.from,
                     content,
                 }),
                 (DraftKey::Thread(thread), _) => saved.threads.push(SavedThread {
@@ -270,6 +283,7 @@ impl Drafts {
                 harness: new.harness,
                 worktree: new.worktree,
                 config: new.config,
+                from: new.from,
             });
             (this.kept).insert(DraftKey::New(new.id), Kept { outgoing, start });
         }
@@ -301,6 +315,8 @@ struct SavedNew {
     worktree: Option<WorktreeBase>,
     #[serde(default)]
     config: RunConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    from: Option<ForkedFrom>,
     content: Vec<ContentBlock>,
 }
 
@@ -312,7 +328,7 @@ struct SavedThread {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{Attachment, AttachmentKind, DeviceId, ProjectId, ThreadId};
+    use protocol::{Attachment, AttachmentKind, DeviceId, LineRange, ProjectId, ThreadId, TurnId};
 
     use super::*;
 
@@ -341,6 +357,10 @@ mod tests {
                 model: Some("opus".into()),
                 ..RunConfig::default()
             },
+            from: Some(ForkedFrom {
+                thread_id: ThreadId::generate(),
+                turn_id: TurnId::generate(),
+            }),
         };
         let written = [
             ContentBlock::Text {
@@ -348,6 +368,14 @@ mod tests {
             },
             ContentBlock::FileRef {
                 path: "src/a file.rs".into(),
+                lines: Some(LineRange { start: 4, end: 4 }),
+            },
+            ContentBlock::Text {
+                text: " with ".into(),
+            },
+            ContentBlock::Secret {
+                name: "TOKEN".into(),
+                path: None,
             },
             ContentBlock::Text {
                 text: " and\n\nthis".into(),
@@ -377,7 +405,7 @@ mod tests {
         assert_eq!(new.outgoing.content(), written);
         assert_eq!(
             loaded.summary(id).unwrap().title,
-            "Look at @src/a file.rs and"
+            "Look at @src/a file.rs:4 with @TOKEN and"
         );
         assert!(loaded.has(thread));
 

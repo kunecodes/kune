@@ -56,6 +56,9 @@ strong { color: var(--text); font-weight: 600; }
 .error { color: var(--danger); }
 footer, .error, .divider { display: flex; align-items: center; justify-content: center; gap: 8px; }
 footer { margin-top: 20px; font-size: 13px; color: var(--muted); }
+.legal { margin-top: 10px; font-size: 12px; text-wrap: balance; }
+.legal a { color: inherit; text-underline-offset: 3px; }
+.legal a:hover { color: var(--text); }
 span { flex: none; }
 svg { display: block; width: 18px; height: 18px; }
 a.button svg { width: 22px; height: 22px; }

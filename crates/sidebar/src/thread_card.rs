@@ -35,6 +35,12 @@ fn details(thread: ThreadRef, project_icon: Option<ImageSource>, cx: &App) -> Op
         let icon = project_icon::mark(project_icon, &project.name, cx);
         rows.push((icon, project.name.clone()));
     }
+    if !client.is_local() {
+        rows.push((
+            muted_icon(IconName::Devices).into_any_element(),
+            client.host().name.clone(),
+        ));
+    }
     if let Some(worktree) = &thread.worktree {
         rows.push((
             muted_icon(IconName::GitBranch).into_any_element(),

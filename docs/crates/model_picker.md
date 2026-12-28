@@ -7,7 +7,7 @@ The chip and card that pick a model, its effort and fast mode. Used by the compo
 Everything is in `src/lib.rs`:
 
 - `ModelPicker`: the builder callers use, a `RenderOnce`. `Props` is what it was given for this frame; `State` is kept per element ID with `use_keyed_state` (open, search, highlighted row, side card, scroll).
-- `chip`, `slim_chip`: the default triggers. A caller's own goes in `ModelPicker::trigger` and gets a `TriggerState`.
+- `chip`, `slim_chip`: the default triggers. Both draw `mark`, `model_word` and `effort_word`, which animate a change with `IconSwap` and `Roll` from [`ui`](ui.md). A caller's own goes in `ModelPicker::trigger` and gets a `TriggerState`.
 - `State::rows` (starred first, then each harness's), `State::shown` (after the search), `State::card`, `State::row`, `State::footer_row` (fast mode, effort), `State::side_card` (their choices).
 - `State::pick` (a model), `State::change` (the same harness's config), `State::toggle_star` (`settings.starred_models`).
 - `harness_mark` and `effort_label` are also used by the sidebar, settings and `thread_view`.

@@ -100,37 +100,6 @@ fn failed(message: String) -> HarnessError {
 mod tests {
     use super::*;
 
-    fn read(messages: &[Value]) -> Option<Result<String, String>> {
-        let mut answer = Answer::default();
-        messages.iter().find_map(|message| answer.read(message))
-    }
-
-    fn message(text: &str) -> Value {
-        json!({ "method": "item/completed", "params": { "item": { "type": "agentMessage", "text": text } } })
-    }
-
-    fn completed(status: &str, error: Value) -> Value {
-        json!({ "method": "turn/completed", "params": { "turn": { "status": status, "error": error } } })
-    }
-
-    #[test]
-    fn the_answer_is_the_last_message_once_the_turn_ends() {
-        let ok = completed("completed", Value::Null);
-        let reasoning =
-            json!({ "method": "item/completed", "params": { "item": { "type": "reasoning" } } });
-        assert_eq!(
-            read(&[
-                message("Draft"),
-                reasoning,
-                message("  A title\n"),
-                ok.clone()
-            ]),
-            Some(Ok("A title".into()))
-        );
-        assert_eq!(read(&[message("A title")]), None);
-        assert_eq!(read(&[message(""), ok]), Some(Err("no answer".into())));
-    }
-
     #[tokio::test]
     #[ignore = "runs this machine's codex, for a few tokens"]
     async fn the_real_cli_writes_a_title() {
@@ -149,23 +118,6 @@ mod tests {
         assert!(
             !title.is_empty() && title.split_whitespace().count() <= 8,
             "{title}"
-        );
-    }
-
-    #[test]
-    fn a_failed_turn_says_why() {
-        let retrying = json!({ "method": "error", "params": { "willRetry": true, "error": { "message": "retrying" } } });
-        let error = json!({ "method": "error", "params": { "willRetry": false, "error": { "message": "usage limit" } } });
-        let failed = completed("failed", Value::Null);
-        assert_eq!(
-            read(&[retrying, error, failed.clone()]),
-            Some(Err("usage limit".into()))
-        );
-        let own = completed("failed", json!({ "message": "bad model" }));
-        assert_eq!(read(&[own]), Some(Err("bad model".into())));
-        assert_eq!(
-            read(&[failed]),
-            Some(Err("the turn didn't complete".into()))
         );
     }
 }

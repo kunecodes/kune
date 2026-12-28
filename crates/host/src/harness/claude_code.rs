@@ -1,9 +1,12 @@
 mod cli;
 mod generate;
+mod goal;
 mod models;
 mod parser;
+mod recent;
 mod skills;
 mod subagents;
+mod usage;
 mod wire;
 
 use std::{
@@ -12,17 +15,14 @@ use std::{
     process::Stdio,
 };
 
-use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
+use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill, UsageLimit};
 use serde_json::json;
 use tempfile::NamedTempFile;
-use tokio::process::Command;
 
 use self::parser::Parser;
-#[cfg(windows)]
-use super::cli::CREATE_NO_WINDOW;
 use super::{
     GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
-    HarnessSession, SignIn, StartOptions, cli::Binary, process::Process,
+    HarnessSession, RecentUse, SignIn, StartOptions, cli::Binary, process::Process,
 };
 
 // `--permission-prompt-tool stdio` is undocumented but needed: without it `--permission-prompts
@@ -110,6 +110,11 @@ impl Harness for ClaudeCode {
         })
     }
 
+    fn load(&self) -> HarnessFuture<bool> {
+        let binary = self.binary.clone();
+        Box::pin(async move { binary.load().await })
+    }
+
     fn check(&self) -> HarnessFuture<HarnessCheck> {
         let binary = self.binary.clone();
         Box::pin(async move {
@@ -144,6 +149,19 @@ impl Harness for ClaudeCode {
         }
     }
 
+    fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
+        let binary = self.binary();
+        Box::pin(async move { usage::read(&binary.ok_or_else(Self::not_installed)?).await })
+    }
+
+    fn recent_folders(&self, limit: usize) -> HarnessFuture<Vec<RecentUse>> {
+        Box::pin(async move {
+            let find = move || cli::config_dir().map(|dir| recent::find(&dir, limit));
+            let found = tokio::task::spawn_blocking(find).await;
+            found.ok().flatten().unwrap_or_default()
+        })
+    }
+
     fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {
         let binary = self.binary();
         Box::pin(async move { cli::sign_in(binary.ok_or_else(Self::not_installed)?).await })
@@ -163,15 +181,26 @@ impl Harness for ClaudeCode {
         self.binary.set_path(path);
     }
 
-    // A new session gets the Kune session ID as its `--session-id`; a resumed one keeps its
-    // ID. Either way the ID is reported first, so it's saved before any output.
+    // A new session gets the Kune session ID as its `--session-id`, a copy of another one too; a
+    // resumed one keeps its ID. Either way the ID is reported first, so it's saved before any output.
     fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError> {
         let Some(binary) = self.binary() else {
             return Err(Self::not_installed());
         };
-        let (flag, harness_session_id) = match options.resume {
-            Some(id) => ("--resume", id),
-            None => ("--session-id", options.session_id.to_string()),
+        let new_id = options.session_id.to_string();
+        let mut session_args = Vec::new();
+        if let Some(id) = &options.resume {
+            session_args.extend(["--resume", id]);
+        }
+        let harness_session_id = match &options.resume {
+            Some(id) if !options.fork => id.clone(),
+            resume => {
+                if resume.is_some() {
+                    session_args.push("--fork-session");
+                }
+                session_args.extend(["--session-id", &new_id]);
+                new_id.clone()
+            }
         };
         let mcp_config = (options.mcp.as_ref()).and_then(|endpoint| {
             (mcp_config(endpoint))
@@ -180,7 +209,7 @@ impl Harness for ClaudeCode {
                 })
                 .ok()
         });
-        let mut command = Command::new(binary);
+        let mut command = super::cli::command(&binary);
         command.args(ARGS);
         if options.suggest {
             command.args(["--prompt-suggestions", "true"]);
@@ -196,8 +225,7 @@ impl Harness for ClaudeCode {
                 .arg(format!("--allowedTools=mcp__{}", mcp::NAME));
         }
         command
-            .arg(flag)
-            .arg(&harness_session_id)
+            .args(session_args)
             .current_dir(&options.cwd)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -207,8 +235,6 @@ impl Harness for ClaudeCode {
         for dir in options.add_dirs.iter().filter(|dir| dir.is_dir()) {
             command.arg("--add-dir").arg(dir);
         }
-        #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
         let child = command.spawn().map_err(|source| HarnessError::Spawn {
             name: Self::NAME.to_owned(),
             source,
@@ -220,7 +246,8 @@ impl Harness for ClaudeCode {
             model: None,
         });
         let thread_id = options.thread_id;
-        let parser = Parser::new(options.session_id, Some(harness_session_id));
+        let parser =
+            Parser::new(options.session_id, Some(harness_session_id)).continuing(options.resume);
         tokio::spawn(async move {
             let _mcp_config = mcp_config;
             Process::new("claude", thread_id, child, parser, io)
@@ -299,6 +326,7 @@ mod tests {
             cwd: PathBuf::from("/"),
             add_dirs: Vec::new(),
             resume: None,
+            fork: false,
             config: Default::default(),
             mcp: None,
             suggest: false,

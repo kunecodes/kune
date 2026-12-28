@@ -1,31 +1,28 @@
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, App, ClipboardItem, Corners, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
+    AnyElement, App, Corners, Div, ElementId, FontStyle, FontWeight, HighlightStyle,
     InteractiveElement, InteractiveText, IntoElement, ParentElement, Pixels, SharedString,
     StatefulInteractiveElement, StrikethroughStyle, Styled, TransformationMatrix, UnderlineStyle,
-    div, fill, prelude::FluentBuilder, px, relative,
+    Window, div, fill, prelude::FluentBuilder, px, relative,
 };
 use link_preview::LinkIcon;
 use theme::{ActiveTheme, SyntaxColors, ThemeColors};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InlineIcon, MONOSPACE,
-    PaintIcon, RowContent, Scrollbar, ScrollbarSize, Text, TextSelection, TextSize, Tooltip,
-    TooltipExt, keep_press,
+    ButtonSize, Color, CopyButton, Icon, IconName, IconSize, InlineIcon, MONOSPACE, PaintIcon,
+    RowContent, Scrollbar, ScrollbarSize, Text, TextSelection, TextSize, Tooltip, TooltipExt,
 };
 
 use crate::{
     Markdown,
     highlight::Token,
     links::{self, FindPreview},
-    parse::{Alignment, Block, ImageLink, Inline, InlineStyle, ListItem},
+    parse::{Alignment, Block, ImageLink, Inline, InlineStyle, ListItem, is_diagram},
 };
 
 const LINE_HEIGHT: f32 = 1.55;
 const BLOCK_GAP: Pixels = px(10.);
 const ITEM_GAP: Pixels = px(4.);
-// An icon this close to the background in lightness gets a tile in the text's color under it.
-const FAINT: f32 = 0.25;
 const MAX_TOOLTIP: usize = 120;
 const BULLETS: [&str; 3] = ["•", "◦", "▪"];
 
@@ -46,6 +43,43 @@ impl Default for MarkdownStyle {
 // loading, or can't be shown.
 pub type DrawImage<'a> = &'a dyn Fn(usize, &ImageLink) -> Option<AnyElement>;
 
+// Draws a mermaid code block, given its number among the code blocks and its source. `None`
+// leaves the code: it's loading, or isn't valid.
+pub type DrawDiagram<'a> = &'a dyn Fn(usize, &SharedString) -> Option<AnyElement>;
+
+// What the caller draws or looks up for what a message refers to.
+#[derive(Clone, Copy)]
+pub struct Embeds<'a> {
+    pub image: DrawImage<'a>,
+    pub diagram: DrawDiagram<'a>,
+    pub preview: FindPreview<'a>,
+    // For a link that isn't a web page's or an email address.
+    pub open: Option<&'a OpenLink>,
+    pub files: Option<CodeFiles<'a>>,
+}
+
+// Inline code that names a file is a link to it.
+#[derive(Clone, Copy)]
+pub struct CodeFiles<'a> {
+    // Where the code leads, for its tooltip. `None` leaves it as code.
+    pub find: &'a dyn Fn(&str) -> Option<SharedString>,
+    pub open: &'a OpenLink,
+}
+
+pub type OpenLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+impl Default for Embeds<'_> {
+    fn default() -> Self {
+        Self {
+            image: &|_, _| None,
+            diagram: &|_, _| None,
+            preview: &|_| None,
+            open: None,
+            files: None,
+        }
+    }
+}
+
 // Text color comes from the parent, so a muted container gives muted markdown. `id` must be
 // unique among its siblings; links, code blocks' scrolling and copy buttons key off it.
 pub fn render_markdown(
@@ -58,7 +92,7 @@ pub fn render_markdown(
     markdown
         .selection()
         .area(ElementId::NamedInteger(id.clone(), 0), cx, |selection| {
-            render_blocks(markdown, id, style, selection, &|_, _| None, &|_| None, cx)
+            render_blocks(markdown, id, style, selection, Embeds::default(), cx)
         })
         .text_size(style.text_size)
         .line_height(relative(LINE_HEIGHT))
@@ -71,8 +105,7 @@ pub fn render_markdown_in(
     id: impl Into<SharedString>,
     style: MarkdownStyle,
     selection: &TextSelection,
-    draw_image: DrawImage,
-    find_preview: FindPreview,
+    embeds: Embeds,
     cx: &App,
 ) -> AnyElement {
     div()
@@ -83,8 +116,7 @@ pub fn render_markdown_in(
             id.into(),
             style,
             selection,
-            draw_image,
-            find_preview,
+            embeds,
             cx,
         ))
         .into_any_element()
@@ -98,8 +130,10 @@ pub fn row_content(markdown: &Markdown, find_preview: FindPreview, cx: &App) -> 
         "row".into(),
         MarkdownStyle::default(),
         &selection,
-        &|_, _| None,
-        find_preview,
+        Embeds {
+            preview: find_preview,
+            ..Embeds::default()
+        },
         cx,
     );
     RowContent::Texts(selection)
@@ -110,8 +144,7 @@ fn render_blocks(
     id: SharedString,
     style: MarkdownStyle,
     selection: &TextSelection,
-    draw_image: DrawImage,
-    find_preview: FindPreview,
+    embeds: Embeds,
     cx: &App,
 ) -> Div {
     let mut renderer = Renderer {
@@ -120,8 +153,7 @@ fn render_blocks(
         next: 0,
         code_blocks: 0,
         images: 0,
-        draw_image,
-        find_preview,
+        embeds,
         style,
         colors: cx.theme().colors.clone(),
         syntax: cx.theme().syntax.clone(),
@@ -136,8 +168,7 @@ struct Renderer<'a> {
     next: u64,
     code_blocks: usize,
     images: usize,
-    draw_image: DrawImage<'a>,
-    find_preview: FindPreview<'a>,
+    embeds: Embeds<'a>,
     style: MarkdownStyle,
     colors: ThemeColors,
     syntax: SyntaxColors,
@@ -190,7 +221,7 @@ impl Renderer<'_> {
             Block::List { start, items } => self.list(*start, items, depth),
             Block::Quote(blocks) => div()
                 .border_l_2()
-                .border_color(self.colors.border)
+                .border_color(self.colors.muted.opacity(0.45))
                 .pl(px(12.))
                 .text_color(self.colors.muted)
                 .child(self.blocks(blocks, depth, BLOCK_GAP))
@@ -209,7 +240,7 @@ impl Renderer<'_> {
     }
 
     fn inline(&mut self, inline: &Inline, separator: &'static str) -> AnyElement {
-        let titled = links::titled(inline, self.find_preview);
+        let titled = links::titled(inline, self.embeds.preview);
         let has_previews = titled.is_some();
         let shown;
         let (inline, copies, icons) = match titled {
@@ -219,8 +250,18 @@ impl Renderer<'_> {
             }
             None => (inline, Vec::new(), Vec::new()),
         };
-        let highlights: Vec<_> = (inline.spans.iter())
-            .map(|span| (span.range.clone(), self.highlight(span.style)))
+        let files: Vec<(usize, SharedString)> = match self.embeds.files {
+            Some(files) => (inline.codes())
+                .filter_map(|(span, code)| Some((span, (files.find)(code)?)))
+                .collect(),
+            None => Vec::new(),
+        };
+        let highlights: Vec<_> = (inline.spans.iter().enumerate())
+            .map(|(ix, span)| {
+                let mut style = span.style;
+                style.link |= files.iter().any(|(file, _)| *file == ix);
+                (span.range.clone(), self.highlight(style))
+            })
             .collect();
         let monospace: Vec<_> = (inline.spans.iter())
             .filter(|span| span.style.code)
@@ -238,27 +279,47 @@ impl Renderer<'_> {
         if !monospace.is_empty() {
             text = text.with_font_family_overrides(monospace);
         }
-        if inline.links.is_empty() {
+        if inline.links.is_empty() && files.is_empty() {
             return text.into_any_element();
         }
-        let ranges: Vec<_> = inline.links.iter().map(|link| link.range.clone()).collect();
+        let mut ranges: Vec<_> = inline.links.iter().map(|link| link.range.clone()).collect();
         let urls: Vec<SharedString> = inline.links.iter().map(|link| link.url.clone()).collect();
         let id = self.next_id();
         let selection = self.selection.clone();
+        let open = self.embeds.open.cloned();
+        let mut tooltips = Vec::new();
         // A title can say anything; this is where it goes.
         if has_previews {
             let addresses = (urls.iter()).map(|url| Tooltip::new(links::shorten(url, MAX_TOOLTIP)));
-            let tooltips = ranges.iter().cloned().zip(addresses).collect();
+            tooltips.extend(ranges.iter().cloned().zip(addresses));
+        }
+        let open_file = self.embeds.files.map(|files| files.open.clone());
+        let mut codes: Vec<SharedString> = Vec::new();
+        for (span, leads_to) in files {
+            let range = inline.spans[span].range.clone();
+            codes.push(inline.text[range.clone()].to_owned().into());
+            tooltips.push((range.clone(), Tooltip::new(leads_to)));
+            ranges.push(range);
+        }
+        if !tooltips.is_empty() {
             text = text.with_tooltips(self.next_id(), tooltips);
         }
         text.wrap(|text| {
-            InteractiveText::new(id, text).on_click(ranges, move |ix, _, cx| {
+            InteractiveText::new(id, text).on_click(ranges, move |ix, window, cx| {
                 // A drag that starts and ends on the same link selects rather than opens it.
                 if selection.has_selection() {
                     return;
                 }
-                if let Some(url) = urls.get(ix).filter(|url| opens_in_browser(url)) {
+                let Some(url) = urls.get(ix) else {
+                    if let (Some(code), Some(open)) = (codes.get(ix - urls.len()), &open_file) {
+                        open(code, window, cx);
+                    }
+                    return;
+                };
+                if opens_in_browser(url) {
                     cx.open_url(url);
+                } else if let Some(open) = &open {
+                    open(url, window, cx);
                 }
             })
         })
@@ -268,15 +329,15 @@ impl Renderer<'_> {
     fn paint_icon(&self, icon: Option<LinkIcon>) -> PaintIcon {
         let (muted, text, background) = (self.colors.muted, self.colors.text, self.colors.bg);
         Box::new(move |bounds, window, cx| {
-            let Some(LinkIcon { image, lightness }) = icon else {
+            let Some(icon) = icon else {
                 let globe = IconName::Globe.path().into();
                 let unit = TransformationMatrix::unit();
                 window.paint_svg(bounds, globe, None, unit, muted, cx).ok();
                 return;
             };
             let radius = bounds.size.width * 0.2;
-            let faint = lightness.is_some_and(|l| (l - background.l).abs() < FAINT);
-            let inner = match faint {
+            // A faint one gets a tile in the text's color under it.
+            let inner = match icon.is_faint(background) {
                 true => {
                     window.paint_quad(fill(bounds, text).corner_radii(radius));
                     bounds.dilate(-bounds.size.width * 0.1)
@@ -284,7 +345,7 @@ impl Renderer<'_> {
                 false => bounds,
             };
             window
-                .paint_image(inner, inner, Corners::all(radius), image, 0, false)
+                .paint_image(inner, inner, Corners::all(radius), icon.image, 0, false)
                 .ok();
         })
     }
@@ -294,7 +355,7 @@ impl Renderer<'_> {
     fn image(&mut self, image: &ImageLink) -> AnyElement {
         let number = self.images;
         self.images += 1;
-        if let Some(drawn) = (self.draw_image)(number, image) {
+        if let Some(drawn) = (self.embeds.image)(number, image) {
             return drawn;
         }
         let name = match image.alt.is_empty() {
@@ -324,7 +385,7 @@ impl Renderer<'_> {
             color: style.link.then_some(link),
             font_weight: style.bold.then_some(FontWeight::SEMIBOLD),
             font_style: style.italic.then_some(FontStyle::Italic),
-            background_color: style.code.then_some(self.colors.raised),
+            background_color: (style.code && !style.link).then_some(self.colors.raised),
             underline: style.link.then_some(UnderlineStyle {
                 thickness: px(1.),
                 color: Some(link.opacity(0.4)),
@@ -360,45 +421,55 @@ impl Renderer<'_> {
         text: SharedString,
         highlights: &[(Range<usize>, Token)],
     ) -> AnyElement {
-        let copied = text.clone();
+        let number = self.code_blocks;
+        self.code_blocks += 1;
+        // By its number, as `next_id` moves when a link before it gets its preview.
+        let copy_id = SharedString::from(format!("{}-copy", self.id));
+        let copy = CopyButton::new((copy_id, number), text.clone()).size(ButtonSize::XSmall);
+        let diagram = (lang.as_deref().is_some_and(is_diagram))
+            .then(|| (self.embeds.diagram)(number, &text))
+            .flatten();
         let highlights: Vec<_> = (highlights.iter())
             .map(|(range, token)| (range.clone(), token_style(*token, &self.syntax)))
             .collect();
+        // Added for a diagram too, so selecting across one copies its source and the offsets stay.
         let code = self.selection.text(text, highlights, "\n");
-        let header = div()
+        let group = SharedString::from(format!("{}-code-{number}", self.id));
+        let corner = div()
+            .absolute()
+            .top(px(6.))
+            .right(px(6.))
+            .h(px(24.))
+            .pl(px(8.))
             .flex()
             .items_center()
-            .justify_between()
-            .h(px(28.))
-            .pl(px(12.))
-            .pr(px(4.))
-            .border_b_1()
-            .border_color(self.colors.border)
-            .child(
-                Text::new(lang.unwrap_or_default())
-                    .size(TextSize::XSmall)
-                    .color(Color::Muted),
-            )
-            .child(keep_press(
-                Button::new(self.next_id())
-                    .icon(IconName::Copy)
-                    .size(ButtonSize::XSmall)
-                    .variant(ButtonVariant::Ghost)
-                    .with_tooltip(Tooltip::new("Copy"))
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()))
-                    }),
-            ));
-        let scroll = self.markdown.code_scroll(self.code_blocks);
-        self.code_blocks += 1;
+            .gap(px(6.))
+            .rounded(px(6.))
+            .bg(self.colors.surface)
+            .opacity(0.)
+            .group_hover(group.clone(), |style| style.opacity(1.))
+            .children(lang.map(|lang| Text::new(lang).size(TextSize::XSmall).color(Color::Muted)))
+            .child(copy);
+        let frame = div()
+            .group(group)
+            .relative()
+            .flex()
+            .flex_col()
+            .rounded(px(10.))
+            .bg(self.colors.surface)
+            .overflow_hidden();
+        if let Some(diagram) = diagram {
+            return frame.child(diagram).child(corner).into_any_element();
+        }
+        let scroll = self.markdown.code_scroll(number);
         let body = div()
             .id(self.next_id())
             .flex()
             .overflow_x_scroll()
             .restrict_scroll_to_axis()
             .track_scroll(&scroll)
-            .px(px(12.))
-            .py(px(10.))
+            .px(px(14.))
+            .py(px(12.))
             .child(
                 div()
                     .flex_none()
@@ -408,17 +479,10 @@ impl Renderer<'_> {
                     .whitespace_nowrap()
                     .child(code),
             );
-        div()
-            .flex()
-            .flex_col()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(self.colors.border)
-            .bg(self.colors.surface)
-            .overflow_hidden()
-            .child(header)
+        frame
             .child(body)
             .child(Scrollbar::horizontal(&scroll).size(ScrollbarSize::Small))
+            .child(corner)
             .into_any_element()
     }
 
@@ -505,10 +569,6 @@ impl Renderer<'_> {
         div()
             .flex()
             .flex_col()
-            .rounded(px(6.))
-            .border_1()
-            .border_color(self.colors.border)
-            .overflow_hidden()
             .children(children)
             .into_any_element()
     }
@@ -524,18 +584,15 @@ impl Renderer<'_> {
         let border = self.colors.border;
         let cells: Vec<_> = (0..columns)
             .map(|ix| {
-                let cell = div()
-                    .flex_1()
-                    .min_w_0()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .when(ix > 0, |this| this.border_l_1().border_color(border));
+                let last = ix + 1 == columns;
+                let cell =
+                    (div().flex_1().min_w_0().py(px(7.))).when(!last, |this| this.pr(px(14.)));
                 let cell = match alignments.get(ix) {
                     Some(Alignment::Center) => cell.text_center(),
                     Some(Alignment::Right) => cell.text_right(),
                     _ => cell,
                 };
-                let separator = if ix + 1 == columns { "\n" } else { "\t" };
+                let separator = if last { "\n" } else { "\t" };
                 cell.children(cells.get(ix).map(|content| self.inline(content, separator)))
             })
             .collect();
@@ -543,8 +600,9 @@ impl Renderer<'_> {
             .flex()
             .when(!first, |this| this.border_t_1().border_color(border))
             .when(header, |this| {
-                this.bg(self.colors.surface)
-                    .font_weight(FontWeight::SEMIBOLD)
+                this.text_color(self.colors.muted)
+                    .text_size(self.style.text_size - px(1.))
+                    .font_weight(FontWeight::MEDIUM)
             })
             .children(cells)
     }

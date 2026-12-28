@@ -61,6 +61,11 @@ pub fn drafts_file() -> &'static Path {
     &PATH
 }
 
+pub fn unsaved_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("unsaved.json"));
+    &PATH
+}
+
 pub fn account_file() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("account.json"));
     &PATH
@@ -68,6 +73,11 @@ pub fn account_file() -> &'static Path {
 
 pub fn identity_dir() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("identity"));
+    &PATH
+}
+
+pub fn refresh_token_file() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| identity_dir().join("refresh-token"));
     &PATH
 }
 
@@ -96,9 +106,25 @@ pub fn worktrees_dir() -> &'static Path {
     &PATH
 }
 
+pub fn speech_models_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| data_dir().join("speech_models"));
+    &PATH
+}
+
 pub fn link_previews_dir() -> &'static Path {
     static PATH: LazyLock<PathBuf> =
         LazyLock::new(|| home_dir().join("cache").join("link_previews"));
+    &PATH
+}
+
+pub fn webview_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("cache").join("webview"));
+    &PATH
+}
+
+pub fn page_pictures_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> =
+        LazyLock::new(|| home_dir().join("cache").join("page_pictures"));
     &PATH
 }
 

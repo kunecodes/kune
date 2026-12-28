@@ -1,6 +1,6 @@
 # logging
 
-`tracing` setup, all in `src/lib.rs`. `init` writes a daily file named after the component in `logs_dir()` ([`paths`](paths.md)), and to stderr in debug builds. `crates/kune/src/main.rs` calls it right after `paths::ensure_dirs`. Elsewhere, just use `tracing`'s macros.
+`tracing` setup, all in `src/lib.rs`. `init` writes a daily file named after the component in `logs_dir()` ([`paths`](paths.md)), and to stderr in debug builds. Only the newest `MAX_LOG_FILES` are kept; older ones are deleted when the app starts or a new day's file opens. `crates/kune/src/main.rs` calls it right after `paths::ensure_dirs`. Elsewhere, just use `tracing`'s macros.
 
 `KUNE_LOG` filters both (`EnvFilter` syntax, default `info`): `KUNE_LOG=info,host=debug`.
 

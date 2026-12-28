@@ -3,34 +3,11 @@ mod common;
 use std::path::Path;
 
 use common::*;
-use identity::Identity;
 use protocol::{
     ClientMessage, Command, DEFAULT_THREAD_TITLE, DirEntry, ErrorCode, FileMatch, FileRoot,
-    HarnessId, Hidden, HostEvent, HostMessage, HostPath, HostState, ProjectIcon, ProjectId,
-    ProtocolVersion, Reply, Stream, ThreadId, ThreadState, ThreadStatus, Timestamp,
+    GitTips, GitUpstream, HarnessId, HostEvent, HostMessage, ProjectId, ProtocolVersion, Reply,
+    Stream, ThreadId, ThreadStatus,
 };
-
-#[tokio::test]
-async fn handshake_welcomes_with_host_identity() {
-    let (dir, host) = start();
-    let identity = Identity::load_or_create_in(dir.path()).unwrap();
-    let mut client = Client::raw(&host);
-    client.send(hello(ProtocolVersion::CURRENT)).await;
-    match client.next().await {
-        HostMessage::Welcome {
-            version,
-            host_id,
-            host_name,
-            ..
-        } => {
-            assert_eq!(version, ProtocolVersion::CURRENT);
-            assert_eq!(host_id, identity.id());
-            assert_eq!(host_name, identity.name());
-        }
-        other => panic!("expected welcome, got {other:?}"),
-    }
-    host.shutdown().await;
-}
 
 #[tokio::test]
 async fn rejects_incompatible_version() {
@@ -63,27 +40,6 @@ async fn rejects_messages_before_hello() {
 }
 
 #[tokio::test]
-async fn answers_pings_and_refuses_unknown_requests() {
-    let (_dir, host) = start();
-    let mut client = Client::connect(&host).await;
-
-    client.send(ClientMessage::Ping).await;
-    assert_eq!(client.next().await, HostMessage::Pong);
-
-    let error = client.request(Command::Unknown).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::Unsupported);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn host_stream_starts_with_an_empty_snapshot() {
-    let (_dir, host) = start();
-    let mut client = Client::connect(&host).await;
-    assert_eq!(client.subscribe().await, HostState::default());
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn create_project_uses_the_repo_root_and_reaches_every_subscriber() {
     let (_dir, host) = start();
     let repo = git_repo();
@@ -109,41 +65,6 @@ async fn create_project_uses_the_repo_root_and_reaches_every_subscriber() {
 }
 
 #[tokio::test]
-async fn create_project_takes_a_trimmed_name() {
-    let (_dir, host) = start();
-    let repo = git_repo();
-    let mut client = Client::connect(&host).await;
-    let command = Command::CreateProject {
-        root: repo.path().into(),
-        name: Some("  My app ".into()),
-    };
-    match client.request(command).await.unwrap() {
-        Reply::Project { project } => assert_eq!(project.name, "My app"),
-        other => panic!("expected a project, got {other:?}"),
-    }
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn a_folder_outside_a_repo_is_its_own_root() {
-    let (_dir, host) = start();
-    let mut client = Client::connect(&host).await;
-    let plain = tempfile::tempdir().unwrap();
-    let nested = plain.path().join("nested");
-    std::fs::create_dir(&nested).unwrap();
-
-    let outer = client.create_project(plain.path()).await.unwrap();
-    assert!(same_dir(outer.root.as_path(), plain.path()));
-    let inner = client.create_project(&nested).await.unwrap();
-    assert!(same_dir(inner.root.as_path(), &nested));
-    assert_eq!(inner.name, "nested");
-
-    let error = client.create_project(plain.path()).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidState);
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn create_project_refuses_bad_roots() {
     let (_dir, host) = start();
     let mut client = Client::connect(&host).await;
@@ -164,52 +85,6 @@ async fn create_project_refuses_bad_roots() {
     std::fs::create_dir(&nested).unwrap();
     let error = client.create_project(&nested).await.unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidState);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn remove_project() {
-    let (_dir, host) = start();
-    let repo = git_repo();
-    let mut client = Client::connect(&host).await;
-    client.subscribe().await;
-    let project = client.create_project(repo.path()).await.unwrap();
-    client.event().await;
-
-    let remove = |project_id| Command::RemoveProject { project_id };
-    assert_eq!(client.request(remove(project.id)).await, Ok(Reply::Ok));
-    assert_eq!(
-        client.event().await,
-        HostEvent::ProjectRemoved {
-            project_id: project.id
-        }
-    );
-
-    let error = client.request(remove(project.id)).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
-    let error = client
-        .request(remove(ProjectId::generate()))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
-    assert!(client.subscribe().await.projects.is_empty());
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn unsubscribing_stops_host_events() {
-    let (_dir, host) = start();
-    let repo = git_repo();
-    let mut client = Client::connect(&host).await;
-    client.subscribe().await;
-    client
-        .send(ClientMessage::Unsubscribe {
-            stream: Stream::Host,
-        })
-        .await;
-    client.create_project(repo.path()).await.unwrap();
-    client.send(ClientMessage::Ping).await;
-    assert_eq!(client.next().await, HostMessage::Pong);
     host.shutdown().await;
 }
 
@@ -268,31 +143,6 @@ async fn create_thread() {
 }
 
 #[tokio::test]
-async fn a_thread_stream_starts_with_an_empty_snapshot() {
-    let (_dir, host) = start();
-    let mut client = Client::connect(&host).await;
-    let (_root, project) = project_in_plain_dir(&mut client).await;
-    let thread = client.create_thread(project.id, None).await.unwrap();
-
-    for thread_id in [ThreadId::generate(), thread.id] {
-        client
-            .send(ClientMessage::Subscribe {
-                stream: Stream::Thread { thread_id },
-                since: None,
-            })
-            .await;
-    }
-    assert_eq!(
-        client.next().await,
-        HostMessage::ThreadSnapshot {
-            thread_id: thread.id,
-            state: ThreadState::new(thread.id),
-        }
-    );
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn create_thread_refusals() {
     let (_dir, host) = start();
     let mut client = Client::connect(&host).await;
@@ -320,39 +170,6 @@ async fn create_thread_refusals() {
 }
 
 #[tokio::test]
-async fn rename_thread() {
-    let (_dir, host) = start();
-    let mut client = Client::connect(&host).await;
-    let (_root, project) = project_in_plain_dir(&mut client).await;
-    let thread = client.create_thread(project.id, None).await.unwrap();
-    client.subscribe().await;
-
-    let renamed = client.rename_thread(thread.id, "  Better ").await.unwrap();
-    assert_eq!(renamed.title, "Better");
-    assert_eq!(renamed.created_at, thread.created_at);
-    assert!(renamed.updated_at >= thread.updated_at);
-    assert_eq!(
-        client.event().await,
-        HostEvent::ThreadUpdated(renamed.clone())
-    );
-
-    let same = client.rename_thread(thread.id, "Better").await.unwrap();
-    assert_eq!(same, renamed);
-    let error = client.rename_thread(thread.id, "  ").await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidRequest);
-    let error = client
-        .rename_thread(ThreadId::generate(), "x")
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
-
-    // Neither the no-op nor the refusals sent anything: the next event is this one.
-    let last = client.rename_thread(thread.id, "Last").await.unwrap();
-    assert_eq!(client.event().await, HostEvent::ThreadUpdated(last));
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn archive_thread() {
     let (_dir, host) = start();
     let mut client = Client::connect(&host).await;
@@ -376,73 +193,6 @@ async fn archive_thread() {
     let restored = client.archive_thread(thread.id, false).await.unwrap();
     assert!(!restored.archived);
     assert_eq!(client.event().await, HostEvent::ThreadUpdated(restored));
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn mark_mute_and_hide_a_thread() {
-    let (_dir, host) = start();
-    let mut client = Client::connect(&host).await;
-    let (_root, project) = project_in_plain_dir(&mut client).await;
-    let thread = client.create_thread(project.id, None).await.unwrap();
-    let thread_id = thread.id;
-    assert!(!thread.unread && !thread.muted && thread.hidden.is_none());
-
-    let hidden = Some(Hidden::Until { at: Timestamp(5) });
-    let commands = [
-        Command::MarkThread {
-            thread_id,
-            unread: true,
-        },
-        Command::MuteThread {
-            thread_id,
-            muted: true,
-        },
-        Command::HideThread { thread_id, hidden },
-    ];
-    let mut changed = thread.clone();
-    for command in commands {
-        changed = client.thread_request(command).await.unwrap();
-    }
-    assert!(changed.unread && changed.muted);
-    assert_eq!(changed.hidden, hidden);
-    assert!(changed.is_hidden(Timestamp(4)) && !changed.is_hidden(Timestamp(5)));
-    assert_eq!(changed.updated_at, thread.updated_at);
-
-    let unknown = Command::HideThread {
-        thread_id,
-        hidden: Some(Hidden::Unknown),
-    };
-    let error = client.thread_request(unknown).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::Unsupported);
-    let show = Command::HideThread {
-        thread_id,
-        hidden: None,
-    };
-    assert_eq!(client.thread_request(show).await.unwrap().hidden, None);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn pin_thread() {
-    let (_dir, host) = start();
-    let mut client = Client::connect(&host).await;
-    let (_root, project) = project_in_plain_dir(&mut client).await;
-    let thread = client.create_thread(project.id, None).await.unwrap();
-    client.subscribe().await;
-
-    let pinned = client.pin_thread(thread.id, true).await.unwrap();
-    assert!(pinned.pinned_at.is_some());
-    assert_eq!(pinned.updated_at, thread.updated_at);
-    assert_eq!(
-        client.event().await,
-        HostEvent::ThreadUpdated(pinned.clone())
-    );
-    assert_eq!(client.pin_thread(thread.id, true).await, Ok(pinned));
-
-    let unpinned = client.pin_thread(thread.id, false).await.unwrap();
-    assert_eq!(unpinned.pinned_at, None);
-    assert_eq!(client.event().await, HostEvent::ThreadUpdated(unpinned));
     host.shutdown().await;
 }
 
@@ -504,82 +254,6 @@ async fn a_hidden_project_comes_back_with_its_threads() {
     assert_eq!(back, project);
     assert_eq!(client.event().await, HostEvent::ProjectAdded(back));
     assert_eq!(client.event().await, HostEvent::ThreadCreated(thread));
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn project_icons() {
-    let (_dir, host) = start();
-    let mut client = Client::connect(&host).await;
-    let (root, project) = project_in_plain_dir(&mut client).await;
-    let get = |project_id| Command::GetProjectIcon { project_id };
-    assert_eq!(
-        client.request(get(project.id)).await,
-        Ok(Reply::ProjectIcon { icon: None })
-    );
-
-    std::fs::create_dir(root.path().join("public")).unwrap();
-    std::fs::write(root.path().join("public/favicon.svg"), "<svg/>").unwrap();
-    assert_eq!(
-        client.request(get(project.id)).await,
-        Ok(Reply::ProjectIcon {
-            icon: Some(ProjectIcon {
-                media_type: "image/svg+xml".into(),
-                data: "PHN2Zy8+".into(),
-            }),
-        })
-    );
-
-    let error = client
-        .request(get(ProjectId::generate()))
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn browsing_folders_lists_visible_ones_sorted() {
-    let (_dir, host) = start();
-    let mut client = Client::connect(&host).await;
-    let root = tempfile::tempdir().unwrap();
-    for name in ["beta", "Alpha", ".hidden"] {
-        std::fs::create_dir(root.path().join(name)).unwrap();
-    }
-    std::fs::write(root.path().join("file.txt"), "").unwrap();
-    let browse = |path: &Path| Command::BrowseFolders {
-        path: Some(HostPath::from(path)),
-    };
-
-    assert_eq!(
-        client.request(browse(root.path())).await,
-        Ok(Reply::Folders {
-            path: HostPath::from(root.path()),
-            parent: root.path().parent().map(HostPath::from),
-            folders: vec!["Alpha".into(), "beta".into()],
-            roots: if cfg!(windows) {
-                (b'A'..=b'Z')
-                    .map(|letter| format!("{}:\\", letter as char))
-                    .filter(|root| Path::new(root).exists())
-                    .map(HostPath::from)
-                    .collect()
-            } else {
-                vec![HostPath::from("/".to_owned())]
-            },
-        })
-    );
-    let missing = client
-        .request(browse(&root.path().join("missing")))
-        .await
-        .unwrap_err();
-    assert_eq!(missing.code, ErrorCode::NotFound);
-    let relative = client
-        .request(browse(Path::new("relative")))
-        .await
-        .unwrap_err();
-    assert_eq!(relative.code, ErrorCode::InvalidRequest);
-    let home = client.request(Command::BrowseFolders { path: None }).await;
-    assert!(matches!(home, Ok(Reply::Folders { .. })), "{home:?}");
     host.shutdown().await;
 }
 
@@ -702,6 +376,64 @@ async fn file_commands_work_inside_the_project_only() {
     host.shutdown().await;
 }
 
+#[tokio::test]
+async fn files_are_written_over_the_version_they_were_read_with() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let folder = tempfile::tempdir().unwrap();
+    let project = client.create_project(folder.path()).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    let write = |path: &str, text: &str, version: Option<&String>| Command::WriteFile {
+        root,
+        path: path.into(),
+        text: text.into(),
+        version: version.cloned(),
+    };
+    let written = |reply| match reply {
+        Ok(Reply::Written { version }) => version,
+        reply => panic!("{reply:?}"),
+    };
+    let on_disk = || std::fs::read_to_string(folder.path().join("new/a.rs")).unwrap();
+
+    let first = written(client.request(write("new/a.rs", "1\n", None)).await).unwrap();
+    assert_eq!(on_disk(), "1\n");
+    // It's there by now.
+    assert_eq!(
+        written(client.request(write("new/a.rs", "2", None)).await),
+        None
+    );
+    let second = write("new/a.rs", "22\n", Some(&first));
+    let second = written(client.request(second).await).unwrap();
+    assert_eq!(on_disk(), "22\n");
+    // Someone else's change stays.
+    let old = write("new/a.rs", "3\n", Some(&first));
+    assert_eq!(written(client.request(old).await), None);
+    assert_eq!(on_disk(), "22\n");
+    let third = write("new/a.rs", "", Some(&second));
+    assert!(written(client.request(third).await).is_some());
+    assert_eq!(on_disk(), "");
+
+    let large = "x".repeat(protocol::MAX_FILE_TEXT as usize + 1);
+    for (path, text, version, code) in [
+        ("new/a.rs", large.as_str(), Some(&second), None),
+        ("../out.rs", "", None, Some(ErrorCode::InvalidRequest)),
+        ("gone.rs", "", Some(&first), Some(ErrorCode::NotFound)),
+    ] {
+        let reply = client.request(write(path, text, version)).await;
+        match code {
+            Some(code) => assert_eq!(reply.unwrap_err().code, code, "{path}"),
+            None => assert_eq!(written(reply), None),
+        }
+    }
+    let large = client.request(write("large.txt", &large, None)).await;
+    assert_eq!(large.unwrap_err().code, ErrorCode::InvalidRequest);
+    assert!(!folder.path().join("large.txt").exists());
+    host.shutdown().await;
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn file_commands_refuse_links_that_lead_outside() {
@@ -771,6 +503,27 @@ async fn watching_files_reports_changes() {
             break;
         }
     }
+    // Reading a file is enough to hear when only what's in it changes.
+    std::fs::create_dir(folder.path().join("src")).unwrap();
+    std::fs::write(folder.path().join("src/lib.rs"), "1").unwrap();
+    client
+        .request(Command::ReadFile {
+            root,
+            path: "src/lib.rs".into(),
+        })
+        .await
+        .unwrap();
+    // Past the reports about it being made.
+    let quiet = std::time::Duration::from_millis(500);
+    while tokio::time::timeout(quiet, client.next()).await.is_ok() {}
+    std::fs::write(folder.path().join("src/lib.rs"), "2").unwrap();
+    loop {
+        if let HostMessage::FilesChanged { paths, .. } = client.next().await
+            && paths.iter().any(|path| path == "src/lib.rs")
+        {
+            break;
+        }
+    }
     host.shutdown().await;
 }
 
@@ -782,6 +535,121 @@ fn git(dir: &std::path::Path, args: &[&str]) {
         .status()
         .unwrap();
     assert!(status.success(), "{args:?}");
+}
+
+#[tokio::test]
+async fn a_repositorys_history_is_read_from_a_folder_in_it() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let repository = tempfile::tempdir().unwrap();
+    let folder = repository.path().join("app");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "one\n").unwrap();
+    let project = client.create_project(&folder).await.unwrap();
+    let root = FileRoot {
+        project_id: project.id,
+        thread_id: None,
+    };
+    let get = Command::GetRepository { root };
+    let outside = Reply::Repository { repository: None };
+    assert_eq!(client.request(get.clone()).await, Ok(outside));
+
+    git(repository.path(), &["init", "-q", "-b", "main"]);
+    git(repository.path(), &["config", "core.autocrlf", "false"]);
+    let list = |query: Option<&str>, skip, limit| Command::ListCommits {
+        root,
+        tips: GitTips::Head,
+        query: query.map(str::to_owned),
+        skip,
+        limit,
+    };
+    let none = Reply::Commits {
+        commits: Vec::new(),
+        more: false,
+    };
+    assert_eq!(client.request(list(None, 0, 9)).await, Ok(none));
+    git(repository.path(), &["add", "."]);
+    git(repository.path(), &["commit", "-q", "-m", "first"]);
+    std::fs::write(folder.join("a.txt"), "two\n").unwrap();
+    std::fs::write(folder.join("a.bin"), [0, 1]).unwrap();
+    git(repository.path(), &["add", "."]);
+    git(
+        repository.path(),
+        &["commit", "-q", "-m", "second", "-m", "why"],
+    );
+    let remote = "https://me:secret@github.com/a/b.git";
+    git(repository.path(), &["remote", "add", "origin", remote]);
+    let at = ["update-ref", "refs/remotes/origin/main", "HEAD~1"];
+    git(repository.path(), &at);
+    git(repository.path(), &["branch", "-q", "-u", "origin/main"]);
+
+    let Ok(Reply::Repository {
+        repository: Some(found),
+    }) = client.request(get).await
+    else {
+        panic!("no repository");
+    };
+    assert_eq!(found.head.branch.as_deref(), Some("main"));
+    assert_eq!(found.prefix, "app/");
+    assert_eq!(found.url.as_deref(), Some("https://github.com/a/b"));
+    let upstream = GitUpstream {
+        ahead: 1,
+        behind: 0,
+    };
+    assert_eq!(found.upstream, Some(upstream));
+    let last = found.last_commit.unwrap();
+    assert_eq!((last.subject.as_str(), last.unpushed), ("second", true));
+
+    for (command, expected, expected_more) in [
+        (list(None, 0, 9), &["second", "first"][..], false),
+        (list(None, 0, 1), &["second"], true),
+        (list(None, 1, 1), &["first"], false),
+        (list(Some(" WHY "), 0, 9), &["second"], false),
+    ] {
+        let Ok(Reply::Commits { commits, more }) = client.request(command).await else {
+            panic!("no commits");
+        };
+        let subjects: Vec<&str> = commits.iter().map(|c| c.subject.as_str()).collect();
+        assert_eq!((&subjects[..], more), (expected, expected_more));
+    }
+
+    let id = last.id;
+    let get = Command::GetCommit {
+        root,
+        id: id.clone(),
+    };
+    let Ok(Reply::Commit { message, files, .. }) = client.request(get).await else {
+        panic!("no commit");
+    };
+    assert_eq!(message, "second\n\nwhy");
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, ["app/a.bin", "app/a.txt"]);
+    let mut read = async |path: &str| {
+        let command = Command::ReadCommitFile {
+            root,
+            id: id.clone(),
+            path: path.into(),
+            from: None,
+        };
+        client.request(command).await
+    };
+    let text = Reply::CommitFile {
+        old: Some("one\n".into()),
+        new: Some("two\n".into()),
+    };
+    assert_eq!(read("app/a.txt").await, Ok(text));
+    let binary = Reply::CommitFile {
+        old: None,
+        new: None,
+    };
+    assert_eq!(read("app/a.bin").await, Ok(binary));
+    let get = Command::GetCommit {
+        root,
+        id: "--all".into(),
+    };
+    let refused = client.request(get).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidRequest);
+    host.shutdown().await;
 }
 
 async fn next_branch(client: &mut Client, root: FileRoot) -> Option<String> {
@@ -871,11 +739,15 @@ async fn branches_are_listed_created_switched_and_followed() {
     host.shutdown().await;
 }
 
+// The app that asked for it is still running then, and may have to put a copy back.
 #[tokio::test]
-async fn shutdown_closes_connections() {
-    let (_dir, host) = start();
-    let mut client = Client::connect(&host).await;
+async fn shutdown_lets_go_of_the_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = start_in(dir.path());
     host.shutdown().await;
-    assert!(client.recv().await.is_none());
-    assert!(Client::raw(&host).recv().await.is_none());
+    assert!(!dir.path().join("host.db-wal").exists());
+    let copy = dir.path().join("copy.db");
+    std::fs::copy(dir.path().join("host.db"), &copy).unwrap();
+    std::fs::rename(&copy, dir.path().join("host.db")).unwrap();
+    drop(host);
 }

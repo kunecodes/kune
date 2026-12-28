@@ -1,12 +1,10 @@
-mod folder_browser;
 mod list;
 mod model;
 mod row;
 mod sidebar;
 mod thread_card;
 
-use client::Client;
-use gpui::{App, KeyBinding, PathPromptOptions, actions};
+use gpui::{App, KeyBinding, actions};
 
 pub use sidebar::{NavItem, Sidebar};
 
@@ -23,32 +21,4 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("left", Collapse, context),
         KeyBinding::new("right", Expand, context),
     ]);
-}
-
-pub fn add_project(cx: &mut App) {
-    let paths = cx.prompt_for_paths(PathPromptOptions {
-        files: false,
-        directories: true,
-        multiple: false,
-        prompt: Some("Add project".into()),
-    });
-    cx.spawn(async move |cx| {
-        let path = match paths.await {
-            Ok(Ok(Some(paths))) => paths.into_iter().next(),
-            Ok(Err(err)) => {
-                tracing::error!("folder picker failed: {err:#}");
-                None
-            }
-            _ => None,
-        };
-        let Some(path) = path else {
-            return;
-        };
-        let created =
-            cx.update(|cx| Client::local(cx).create_project(path.as_path().into(), None, cx));
-        if let Err(err) = created.await {
-            tracing::warn!(path = %path.display(), "couldn't add project: {err}");
-        }
-    })
-    .detach();
 }

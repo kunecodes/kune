@@ -7,6 +7,7 @@ use crate::{
     HostError,
     harness::{CodeSubmitter, Harness, HarnessError, SignIn},
     shared::{Core, Shared},
+    usage,
 };
 
 pub(crate) struct ActiveSignIn {
@@ -71,21 +72,31 @@ pub(crate) async fn refresh_one(core: Shared, id: HarnessId) {
             |error| tracing::debug!(harness = %id, %error, "couldn't get the latest version"),
         )
         .ok();
+    let signed_out = (check.account.as_ref()).is_some_and(|account| !account.signed_in);
     let _ = core
-        .with(move |core| {
-            core.update_status(&id, |status| {
-                status.checked = true;
-                if status.activity == Some(HarnessActivity::Checking) {
-                    status.activity = None;
+        .with({
+            let id = id.clone();
+            move |core| {
+                core.update_status(&id, |status| {
+                    status.checked = true;
+                    if status.activity == Some(HarnessActivity::Checking) {
+                        status.activity = None;
+                    }
+                    status.account = check.account;
+                    status.error = check.error;
+                    if let Some(latest) = latest {
+                        status.latest_version = latest;
+                    }
+                });
+                if signed_out {
+                    usage::forget(core, &id);
                 }
-                status.account = check.account;
-                status.error = check.error;
-                if let Some(latest) = latest {
-                    status.latest_version = latest;
-                }
-            })
+            }
         })
         .await;
+    if !signed_out {
+        usage::refresh(core, id).await;
+    }
 }
 
 pub(crate) async fn sign_in(core: &Shared, id: HarnessId) -> Result<Reply, HostError> {

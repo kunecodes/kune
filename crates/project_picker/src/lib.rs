@@ -1216,7 +1216,7 @@ impl State {
             .pl(px(0.))
             .when(elsewhere, |this| this.opacity(0.5).cursor_default())
             .child(slot().children(mark))
-            .child(name(label.clone()))
+            .child(name(label.clone()).text_ellipsis_middle())
             .children(aside.map(note))
             .when(label.chars().count() > LONG_NAME, |this| {
                 this.with_tooltip(Tooltip::new(label).side(Side::Right))
@@ -1434,7 +1434,11 @@ fn chip(
             })
     };
     let label = |text: String, id, times| {
-        let label = div().min_w_0().max_w(NAME_WIDTH).truncate();
+        let label = div()
+            .min_w_0()
+            .max_w(NAME_WIDTH)
+            .truncate()
+            .when(id == "branch", |this| this.text_ellipsis_middle());
         fade_new(label.child(SharedString::from(text)), id, times)
     };
     let then = || {
@@ -1442,7 +1446,7 @@ fn chip(
             .icon_size(IconSize::XSmall)
             .color(Color::Muted)
     };
-    let device = (enabled && !props.client.is_local()).then(|| props.client.host().name.clone());
+    let device = (!props.client.is_local()).then(|| props.client.host().name.clone());
     // A thread's own root is its worktree.
     let branch_icon = match worktree || props.root.thread_id.is_some() {
         true => IconName::Worktree,

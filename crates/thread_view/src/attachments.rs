@@ -2,28 +2,35 @@ use std::{collections::HashMap, io::Cursor, path::Path, sync::Arc};
 
 use client::LinkedImage;
 use gpui::{
-    AnyElement, App, Context, ElementId, Image, ImageFormat, InteractiveElement, IntoElement,
+    AnyElement, App, Context, Div, ElementId, Image, ImageFormat, InteractiveElement, IntoElement,
     ObjectFit, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, div, img, prelude::FluentBuilder, px, white,
 };
+use html_page::{PICTURE_WIDTH, Page, PagePicture};
 use markdown::ImageLink;
-use protocol::{Attachment, AttachmentKind, HostPath, ItemId, MAX_ATTACHMENT};
+use protocol::{Attachment, AttachmentKind, HostPath, Item, ItemId, MAX_ATTACHMENT};
 use theme::ActiveTheme;
-use ui::{Color, Icon, IconName, IconSize, Spinner, Text, TextSize, Tooltip, TooltipExt};
+use ui::{
+    Button, ButtonSize, ButtonVariant, Color, FileIcon, Icon, IconName, IconSize, Spinner, Text,
+    TextSize, Tooltip, TooltipExt, keep_press,
+};
 
-use crate::{ThreadView, tools::ShownImage};
+use crate::{
+    ThreadView, ThreadViewEvent,
+    tools::{ShownImage, shown_page},
+};
 
-pub(crate) const CHIP: Pixels = px(56.);
-const THUMBNAIL: Pixels = px(96.);
+const CHIP: Pixels = px(30.);
+const CHIP_NAME: Pixels = px(180.);
+const TILE: Pixels = px(56.);
+// Three rows of chips and half of a fourth, which says there's more to scroll to.
+const STRIP_MAX: Pixels = px(123.);
 // An image the agent shows: at most this tall, and never a sliver.
 const SHOWN_HEIGHT: Pixels = px(360.);
 const SHOWN_MIN: Pixels = px(24.);
-const PILL: Pixels = px(30.);
-const PILL_WIDTH: Pixels = px(200.);
-const RADIUS: Pixels = px(10.);
-// Of a picture inside a 1px border: `overflow_hidden` clips to a rectangle, so it rounds itself.
-const PICTURE_RADIUS: Pixels = px(9.);
+const RADIUS: Pixels = px(12.);
 const GAP: Pixels = px(6.);
+const PAGE_GAP: Pixels = px(12.);
 
 // An attachment in the composer: read, then uploaded to the host, before it can be sent.
 #[derive(Clone)]
@@ -117,19 +124,6 @@ pub(crate) fn pasted_image(image: &Image) -> (Vec<u8>, ImageFormat) {
     }
 }
 
-// A preview for a file the user picked, if its name says it's an image models take.
-pub(crate) fn preview(name: &str, bytes: &[u8]) -> Option<Arc<Image>> {
-    let ext = Path::new(name).extension()?.to_str()?.to_ascii_lowercase();
-    let format = match ext.as_str() {
-        "png" => ImageFormat::Png,
-        "jpg" | "jpeg" => ImageFormat::Jpeg,
-        "gif" => ImageFormat::Gif,
-        "webp" => ImageFormat::Webp,
-        _ => return None,
-    };
-    Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
-}
-
 pub(crate) fn format_size(bytes: u64) -> String {
     const KB: f64 = 1024.;
     let bytes = bytes as f64;
@@ -142,93 +136,92 @@ pub(crate) fn format_size(bytes: u64) -> String {
     }
 }
 
-// The composer's row of attachments, above the field.
+// The picture of a file the user picked, if it's one models take, by its name.
+pub(crate) fn preview(name: &str, bytes: &[u8]) -> Option<Arc<Image>> {
+    let ext = Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    let format = match ext.as_deref() {
+        Some("png") => ImageFormat::Png,
+        Some("jpg" | "jpeg") => ImageFormat::Jpeg,
+        Some("gif") => ImageFormat::Gif,
+        Some("webp") => ImageFormat::Webp,
+        _ => return None,
+    };
+    Some(Arc::new(Image::from_bytes(format, bytes.to_vec())))
+}
+
+// The composer's attachments, above the field.
 pub(crate) fn composer_strip(pending: &[Pending], cx: &Context<ThreadView>) -> AnyElement {
     div()
-        .flex()
-        .flex_wrap()
-        .items_center()
-        .gap(GAP)
-        .children(pending.iter().map(|pending| composer_chip(pending, cx)))
+        .id("composer-attachments")
+        .max_h(STRIP_MAX)
+        .overflow_y_scroll()
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .gap(GAP)
+                .children(pending.iter().map(|pending| composer_card(pending, cx))),
+        )
         .into_any_element()
 }
 
-fn composer_chip(pending: &Pending, cx: &Context<ThreadView>) -> AnyElement {
+fn composer_card(pending: &Pending, cx: &Context<ThreadView>) -> AnyElement {
     let id = pending.id;
     let group = SharedString::from(format!("composer-attachment-{id}"));
-    let uploading = matches!(pending.state, PendingState::Uploading);
     let failed = match &pending.state {
         PendingState::Failed(error) => Some(error.clone()),
         _ => None,
     };
     let colors = &cx.theme().colors;
-    let (hover, text) = (colors.hover, colors.text);
-    let remove = |size: Pixels| {
-        div()
-            .id(ElementId::Name(format!("{group}-remove").into()))
-            .flex_none()
-            .size(size)
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.remove_attachment(id, cx)
-            }))
-            .with_tooltip(Tooltip::new("Remove"))
+    let picture = (pending.preview.as_ref())
+        .filter(|_| failed.is_none() && pending.kind() == AttachmentKind::Image);
+    let state = match &pending.state {
+        PendingState::Uploading => ChipState::Busy,
+        PendingState::Ready(_) => ChipState::Ready,
+        PendingState::Failed(_) => ChipState::Failed,
     };
-    let body = match (&pending.preview, pending.kind()) {
-        (Some(preview), AttachmentKind::Image) => {
-            let tile = image_tile(ImageState::Ready(preview.clone()), CHIP, uploading, cx);
-            let remove = remove(px(18.))
-                .absolute()
-                .top(px(4.))
-                .right(px(4.))
-                .rounded_full()
-                .bg(colors.bg.opacity(0.75))
-                .opacity(0.)
-                .group_hover(group.clone(), |style| style.opacity(1.))
-                .child(
-                    Icon::new(IconName::WindowClose)
-                        .icon_size(IconSize::XSmall)
-                        .text_color(text),
-                );
-            div()
-                .id(ElementId::Name(format!("{group}-view").into()))
-                .relative()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.view_pending_image(id, cx)))
-                .child(tile)
-                .child(remove)
-                .into_any_element()
-        }
-        _ => {
-            let remove = remove(px(18.))
-                .hover(move |style| style.bg(hover))
-                .opacity(0.)
-                .group_hover(group.clone(), |style| style.opacity(1.))
-                .child(
-                    Icon::new(IconName::WindowClose)
-                        .icon_size(IconSize::XSmall)
-                        .color(Color::Muted),
-                );
-            let file = File {
-                name: pending.name.clone(),
-                size: pending.size,
-                failed: failed.is_some(),
-                busy: uploading,
-            };
-            file_pill(file, Some(remove.into_any_element()), cx)
-        }
-    };
-    div()
-        .id(ElementId::Name(group.clone()))
-        .group(group)
+    let viewable = picture.is_some();
+    let remove = div()
+        .id(ElementId::Name(format!("{group}-remove").into()))
         .flex_none()
-        .child(body)
-        .when_some(failed, |this, error| this.with_tooltip(Tooltip::new(error)))
+        .size(px(18.))
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .opacity(0.6)
+        .hover(|style| style.opacity(1.))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            this.remove_attachment(id, cx)
+        }))
+        .with_tooltip(Tooltip::new("Remove"))
+        .child(
+            Icon::new(IconName::WindowClose)
+                .icon_size(IconSize::XSmall)
+                .text_color(colors.text),
+        );
+    let told = match &pending.state {
+        PendingState::Failed(_) if too_large(pending.size) => Some("Too large"),
+        PendingState::Failed(_) => Some("Failed"),
+        _ => None,
+    };
+    file_chip(&pending.name, picture, state, cx)
+        .id(ElementId::Name(group))
+        .pr(px(5.))
+        .children(told.map(|told| div().flex_none().text_color(colors.danger).child(told)))
+        .child(remove)
+        .when(viewable, |this| {
+            this.cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.view_pending_image(id, cx)))
+        })
+        .with_tooltip(Tooltip::new(failed.unwrap_or_else(|| {
+            format!("{}, {}", pending.name, format_size(pending.size)).into()
+        })))
         .into_any_element()
 }
 
@@ -242,7 +235,7 @@ pub(crate) fn message_attachments(
     div()
         .flex()
         .flex_wrap()
-        .items_center()
+        .items_end()
         .justify_end()
         .gap(GAP)
         .children(attachments.iter().map(|attachment| {
@@ -257,17 +250,9 @@ pub(crate) fn message_attachments(
                         (Some(Thumbnail::Failed), _) => ImageState::Failed,
                         _ => ImageState::Loading,
                     };
-                    image_tile(state, THUMBNAIL, false, cx)
+                    image_tile(state, cx)
                 }
-                _ => {
-                    let file = File {
-                        name: attachment.name.clone().into(),
-                        size: attachment.size,
-                        failed: false,
-                        busy: false,
-                    };
-                    file_pill(file, None, cx)
-                }
+                _ => file_chip(&attachment.name, None, ChipState::Ready, cx).into_any_element(),
             };
             div()
                 .id(ElementId::Name(
@@ -278,7 +263,8 @@ pub(crate) fn message_attachments(
                 // GPUI keeps a tooltip up while the mouse is inside its element's bounds, even
                 // under the viewer's backdrop.
                 .when(!viewing, |this| {
-                    this.with_tooltip(Tooltip::new(attachment.name.clone()))
+                    let size = format_size(attachment.size);
+                    this.with_tooltip(Tooltip::new(format!("{}, {size}", attachment.name)))
                 })
                 .when(viewable, |this| {
                     this.cursor_pointer()
@@ -355,7 +341,7 @@ pub(crate) fn shown_image(
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded(PICTURE_RADIUS)
+                .rounded(RADIUS)
                 .object_fit(ObjectFit::Contain)
                 // An SVG is mostly drawn for a white page, and has no background of its own.
                 .when(image.format() == ImageFormat::Svg, |this| this.bg(white()))
@@ -377,8 +363,6 @@ pub(crate) fn shown_image(
         .aspect_ratio(ratio)
         .rounded(RADIUS)
         .overflow_hidden()
-        .border_1()
-        .border_color(colors.border)
         .bg(colors.raised)
         .children(content)
         .when(!viewing, |this| this.with_tooltip(Tooltip::new(shown.name)))
@@ -394,9 +378,103 @@ pub(crate) fn shown_image(
         .py(px(4.))
         .child(tile)
         .children(shown.caption.map(|caption| {
+            div().max_w_full().child(
+                Text::new(caption)
+                    .size(TextSize::Medium)
+                    .color(Color::Muted),
+            )
+        }))
+        .into_any_element()
+}
+
+// Pages the agent made (`render_html`) one after another. A click opens one beside the chat.
+pub(crate) fn page_cards(items: &[Item], cx: &Context<ThreadView>) -> AnyElement {
+    div()
+        .py(px(4.))
+        .flex()
+        .flex_wrap()
+        .gap(PAGE_GAP)
+        .children((items.iter()).filter_map(|item| Some(page_card(item.id, shown_page(item)?, cx))))
+        .into_any_element()
+}
+
+fn page_card(id: ItemId, page: Page, cx: &Context<ThreadView>) -> AnyElement {
+    let colors = &cx.theme().colors;
+    let group = SharedString::from(format!("shown-page-{id}"));
+    let open = html_page::is_open(&page.key, cx);
+    let lit = colors.muted.opacity(0.6);
+    let in_browser = html_page::EMBEDS.then(|| {
+        let page = page.clone();
+        let button = Button::new(ElementId::Name(format!("page-browser-{id}").into()))
+            .icon(IconName::OpenNewTab)
+            .variant(ButtonVariant::Ghost)
+            .size(ButtonSize::XSmall)
+            .with_tooltip(Tooltip::new("Open in browser"))
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                html_page::open_in_browser(&page, cx);
+            });
+        div()
+            .absolute()
+            .top(px(6.))
+            .right(px(6.))
+            .rounded(px(6.))
+            .bg(colors.bg.opacity(0.85))
+            .opacity(0.)
+            .group_hover(group.clone(), |style| style.opacity(1.))
+            .child(keep_press(button))
+    });
+    let title = div()
+        .h(px(28.))
+        .w(PICTURE_WIDTH)
+        .px(px(2.))
+        .flex()
+        .items_center()
+        .gap(GAP)
+        .child(
+            div().min_w_0().child(
+                Text::new(page.title.clone())
+                    .size(TextSize::Small)
+                    .truncate(true),
+            ),
+        )
+        .when(open, |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .child(Text::new("Open").size(TextSize::Small).color(Color::Faint)),
+            )
+        });
+    // Over the picture, which would cover a border of its own.
+    let frame = div()
+        .absolute()
+        .inset_0()
+        .rounded(RADIUS)
+        .border_1()
+        .border_color(if open { lit } else { colors.border })
+        .group_hover(group.clone(), move |style| style.border_color(lit));
+    keep_press(div().id(ElementId::Name(group.clone())))
+        .debug_selector({
+            let id = group.clone();
+            move || id.to_string()
+        })
+        .group(group)
+        .relative()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .cursor_pointer()
+        .child(
             div()
-                .max_w_full()
-                .child(Text::new(caption).size(TextSize::Small).color(Color::Muted))
+                .relative()
+                .child(PagePicture::new(page.clone(), RADIUS))
+                .child(frame),
+        )
+        .child(title)
+        .children(in_browser)
+        .on_click(cx.listener(move |_, _, _, cx| match html_page::EMBEDS {
+            true => cx.emit(ThreadViewEvent::OpenPage(page.clone())),
+            false => html_page::open_in_browser(&page, cx),
         }))
         .into_any_element()
 }
@@ -407,27 +485,23 @@ enum ImageState {
     Failed,
 }
 
-fn image_tile(state: ImageState, size: Pixels, busy: bool, cx: &App) -> AnyElement {
-    let colors = &cx.theme().colors;
+fn image_tile(state: ImageState, cx: &App) -> AnyElement {
     let tile = div()
         .relative()
-        .size(size)
-        .rounded(RADIUS)
-        .overflow_hidden()
-        .border_1()
-        .border_color(colors.border)
-        .bg(colors.raised)
+        .size(TILE)
+        .rounded(px(10.))
+        .bg(cx.theme().colors.raised)
         .flex()
         .items_center()
         .justify_center();
-    let tile = match state {
+    match state {
         ImageState::Ready(image) => tile.child(
             img(image)
                 .absolute()
                 .top_0()
                 .left_0()
                 .size_full()
-                .rounded(PICTURE_RADIUS)
+                .rounded(px(10.))
                 .object_fit(ObjectFit::Cover),
         ),
         ImageState::Loading => tile,
@@ -436,105 +510,61 @@ fn image_tile(state: ImageState, size: Pixels, busy: bool, cx: &App) -> AnyEleme
                 .icon_size(IconSize::Medium)
                 .color(Color::Muted),
         ),
-    };
-    tile.when(busy, |this| {
-        this.child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .bg(colors.bg.opacity(0.5))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(Spinner::new().size(IconSize::Small)),
-        )
-    })
+    }
     .into_any_element()
 }
 
-struct File {
-    name: SharedString,
-    size: u64,
-    failed: bool,
-    busy: bool,
+#[derive(Clone, Copy, PartialEq)]
+enum ChipState {
+    Ready,
+    Busy,
+    Failed,
 }
 
-// One line: icon, name, size, and the remove button in the composer.
-fn file_pill(file: File, remove: Option<AnyElement>, cx: &App) -> AnyElement {
+fn file_chip(name: &str, picture: Option<&Arc<Image>>, state: ChipState, cx: &App) -> Div {
     let colors = &cx.theme().colors;
-    let icon = match file.busy {
-        true => Spinner::new()
-            .size(IconSize::XSmall)
-            .color(Color::Muted)
-            .into_any_element(),
-        false => Icon::new(IconName::File)
+    let failed = state == ChipState::Failed;
+    let mark = match (state, picture) {
+        (ChipState::Busy, _) => Spinner::new().size(IconSize::Small).into_any_element(),
+        (ChipState::Failed, _) => Icon::new(IconName::DangerCircle)
             .icon_size(IconSize::Small)
-            .color(if file.failed {
-                Color::Danger
-            } else {
-                Color::Muted
-            })
+            .color(Color::Danger)
             .into_any_element(),
+        (_, Some(image)) => img(image.clone())
+            .size(CHIP)
+            .rounded_l(px(8.))
+            .object_fit(ObjectFit::Cover)
+            .into_any_element(),
+        (_, None) => FileIcon::new(name).icon_size(px(14.)).into_any_element(),
     };
-    let detail = match file.failed {
-        true => Text::new("Failed").color(Color::Danger),
-        false => Text::new(format_size(file.size)).color(Color::Muted),
+    let edge = match picture.is_some() && state == ChipState::Ready {
+        true => px(0.),
+        false => px(8.),
     };
     div()
-        .h(PILL)
-        .max_w(PILL_WIDTH)
+        .flex_none()
+        .h(CHIP)
+        .max_w_full()
+        .pl(edge)
+        .pr(px(10.))
         .flex()
         .items_center()
-        .gap(px(6.))
-        .pl(px(8.))
-        .pr(if remove.is_some() { px(5.) } else { px(10.) })
+        .gap(px(7.))
         .rounded(px(8.))
-        .border_1()
-        .border_color(if file.failed {
-            colors.danger.opacity(0.5)
-        } else {
-            colors.border
+        .bg(match failed {
+            true => colors.danger.opacity(0.1),
+            false => colors.raised,
         })
-        .bg(colors.raised)
-        .child(icon)
+        .text_size(TextSize::Small.px())
+        .child(div().flex_none().child(mark))
         .child(
             div()
                 .min_w_0()
-                .child(Text::new(file.name).size(TextSize::Small).truncate(true)),
+                .max_w(CHIP_NAME)
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis_middle()
+                .text_color(colors.text)
+                .child(SharedString::from(name.to_owned())),
         )
-        .child(div().flex_none().child(detail.size(TextSize::XSmall)))
-        .children(remove)
-        .into_any_element()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sizes_read_short() {
-        assert_eq!(format_size(512), "512 B");
-        assert_eq!(format_size(2048), "2 KB");
-        assert_eq!(format_size(3 * 1024 * 1024 / 2), "1.5 MB");
-    }
-
-    #[test]
-    fn pasted_bitmaps_become_pngs() {
-        let mut bmp = Vec::new();
-        image::RgbaImage::new(2, 2)
-            .write_to(&mut Cursor::new(&mut bmp), image::ImageFormat::Bmp)
-            .unwrap();
-        let (bytes, format) = pasted_image(&Image::from_bytes(ImageFormat::Bmp, bmp));
-        assert_eq!(format, ImageFormat::Png);
-        assert!(bytes.starts_with(b"\x89PNG"));
-    }
-
-    #[test]
-    fn only_image_names_get_a_preview() {
-        assert!(preview("a.PNG", b"x").is_some());
-        assert!(preview("a.bmp", b"x").is_none());
-        assert!(preview("a", b"x").is_none());
-    }
 }

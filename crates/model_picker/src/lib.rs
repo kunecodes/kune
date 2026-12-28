@@ -11,8 +11,8 @@ use protocol::{Effort, HarnessId, HarnessInfo, ModelInfo, RunConfig};
 use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
-    Align, Anchor, Icon, IconName, IconSize, InputSize, Placement, Popover, Side, TextInput,
-    TextInputEvent, Tooltip, TooltipExt, harness_icon,
+    Align, Anchor, Icon, IconName, IconSize, IconSwap, InputSize, Placement, Popover, Roll, Side,
+    TextInput, TextInputEvent, Tooltip, TooltipExt, harness_icon,
 };
 
 actions!(model_picker, [SelectNext, SelectPrev, PageDown, PageUp]);
@@ -871,15 +871,7 @@ impl State {
 fn chip(props: &Props, radius: Pixels, anchor: Anchor, cx: &App) -> impl IntoElement {
     let colors = &cx.theme().colors;
     let (hover, text) = (colors.hover, colors.text);
-    let mark = match props.config.fast_mode && !props.model_only {
-        true => Icon::new(IconName::Bolt)
-            .icon_size(IconSize::Small)
-            .text_color(text)
-            .into_any_element(),
-        false => harness_mark(&props.harness.id).into_any_element(),
-    };
-    let effort =
-        (props.config.effort).filter(|_| !props.model_only && !props.model.efforts.is_empty());
+    let bolt = move |icon: Icon| icon.icon_size(IconSize::Small).text_color(text);
     div()
         .id("model-picker-trigger")
         .group("model-picker-trigger")
@@ -895,14 +887,18 @@ fn chip(props: &Props, radius: Pixels, anchor: Anchor, cx: &App) -> impl IntoEle
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(move |style| style.bg(hover).text_color(text))
-        .child(mark)
+        .child(mark(props, bolt))
         .child(
             div()
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(text)
-                .child(props.model.label.clone()),
+                .flex()
+                .child(
+                    div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(text)
+                        .child(model_word(props)),
+                )
+                .child(effort_word(props)),
         )
-        .children(effort.map(effort_label))
         .child(
             Icon::new(IconName::ChevronDown)
                 .icon_size(IconSize::XSmall)
@@ -928,13 +924,6 @@ fn slim_chip(
             .text_color(color)
             .group_hover(group, move |style| style.text_color(text))
     };
-    // The harness's mark keeps its brand color.
-    let mark = match props.config.fast_mode && !props.model_only {
-        true => quiet(Icon::new(IconName::Bolt)),
-        false => harness_mark(&props.harness.id),
-    };
-    let effort =
-        (props.config.effort).filter(|_| !props.model_only && !props.model.efforts.is_empty());
     div()
         .id("model-picker-trigger")
         .group(group)
@@ -951,10 +940,48 @@ fn slim_chip(
         .cursor_pointer()
         .when(open, |this| this.bg(hover))
         .hover(move |style| style.bg(hover).text_color(text))
-        .child(mark)
-        .child(props.model.label.clone())
-        .children(effort.map(effort_label))
+        .child(mark(props, quiet))
+        .child(
+            div()
+                .flex()
+                .child(model_word(props))
+                .child(effort_word(props)),
+        )
         .child(anchor.probe())
+}
+
+// The harness's mark, which keeps its brand color, or a bolt in fast mode.
+fn mark(props: &Props, bolt: impl Fn(Icon) -> Icon + 'static) -> impl IntoElement {
+    let fast = props.config.fast_mode && !props.model_only;
+    let harness = (!fast).then(|| props.harness.id.clone());
+    IconSwap::new("model-picker-mark", harness, move |harness| match harness {
+        Some(id) => harness_mark(id),
+        None => bolt(Icon::new(IconName::Bolt)),
+    })
+}
+
+// Rolls the way the models are listed.
+fn model_word(props: &Props) -> Roll {
+    let rank = (props.harnesses.iter())
+        .flat_map(|harness| (harness.models.iter()).map(move |model| (&harness.id, &model.id)))
+        .position(|listed| listed == (&props.harness.id, &props.model.id));
+    Roll::new(
+        "model-picker-model",
+        props.model.label.clone(),
+        rank.unwrap_or(0),
+    )
+}
+
+// Drawn without an effort too, so the last one can roll away.
+fn effort_word(props: &Props) -> Roll {
+    let effort =
+        (props.config.effort).filter(|_| !props.model_only && !props.model.efforts.is_empty());
+    Roll::new(
+        "model-picker-effort",
+        effort.map_or("", effort_label),
+        effort.map_or(0, |effort| effort as usize + 1),
+    )
+    .lead(px(6.))
 }
 
 pub fn harness_mark(id: &HarnessId) -> Icon {

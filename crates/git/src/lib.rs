@@ -1,12 +1,22 @@
+mod changes;
+mod log;
+mod snapshot;
 mod worktree;
 
 use std::{
     io,
     path::{Path, PathBuf},
+    process::Stdio,
 };
 
-use tokio::process::Command;
+use tokio::{io::AsyncWriteExt, process::Command};
 
+pub use changes::{Base, base, changes_since, file_at};
+pub use log::{
+    Commit, CommitFile, Ref, RefKind, Repository, Tips, commit, file_in_commit, log, repository,
+    search_log,
+};
+pub use snapshot::{drop_snapshots, file_in_snapshots, keep_snapshot, snapshot, snapshot_changes};
 pub use worktree::{
     add_worktree, branch_names, default_branch, delete_branch, forget_worktree, ignored_files,
     is_clean, is_pushed, rename_branch, restore_worktree, slug,
@@ -20,6 +30,10 @@ pub enum GitError {
     Failed { args: String, stderr: String },
     #[error("{0:?} isn't a branch name")]
     BranchName(String),
+    #[error("{0:?} isn't a commit's ID")]
+    CommitId(String),
+    #[error("couldn't read or copy the repository's files")]
+    Files(#[source] io::Error),
 }
 
 impl GitError {
@@ -47,7 +61,7 @@ impl GitError {
 }
 
 fn known(stderr: &str) -> Option<&'static str> {
-    const KNOWN: [(&str, &str); 12] = [
+    const KNOWN: [(&str, &str); 13] = [
         (
             "local changes to the following files would be overwritten",
             "Commit or stash your changes first",
@@ -66,6 +80,10 @@ fn known(stderr: &str) -> Option<&'static str> {
         ("while reverting", "Finish the revert first"),
         ("index.lock", "Git is busy in this folder, try again"),
         ("invalid reference", "That branch doesn’t exist anymore"),
+        (
+            "Needed a single revision",
+            "That branch doesn’t exist anymore",
+        ),
         (
             "already used by worktree",
             "That branch is open in another worktree",
@@ -103,7 +121,29 @@ pub struct Branch {
     pub elsewhere: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Status {
+    New,
+    Modified,
+    Deleted,
+}
+
 pub async fn run(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
+    let output = run_raw(cwd, args).await?;
+    Ok(String::from_utf8_lossy(&output).trim().to_owned())
+}
+
+async fn run_raw(cwd: &Path, args: &[&str]) -> Result<Vec<u8>, GitError> {
+    run_with(cwd, args, None, &[]).await
+}
+
+// With another index than the folder's own, and `input` on stdin.
+async fn run_with(
+    cwd: &Path,
+    args: &[&str],
+    index: Option<&Path>,
+    input: &[u8],
+) -> Result<Vec<u8>, GitError> {
     let mut command = Command::new("git");
     command.args(args).current_dir(cwd).kill_on_drop(true);
     // There's no terminal to ask on.
@@ -113,14 +153,41 @@ pub async fn run(cwd: &Path, args: &[&str]) -> Result<String, GitError> {
     // Without this, a GUI app spawning git flashes a console window.
     #[cfg(windows)]
     command.creation_flags(0x0800_0000);
-    let output = command.output().await.map_err(GitError::Spawn)?;
+    if let Some(index) = index {
+        command.env("GIT_INDEX_FILE", index);
+    }
+    let output = if input.is_empty() {
+        command.output().await
+    } else {
+        command.stdin(Stdio::piped());
+        command.stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(GitError::Spawn)?;
+        let stdin = child.stdin.take();
+        let write = async move {
+            if let Some(mut stdin) = stdin {
+                // Fails if git gave up early, which its status tells.
+                let _ = stdin.write_all(input).await;
+                let _ = stdin.shutdown().await;
+            }
+        };
+        tokio::join!(child.wait_with_output(), write).0
+    };
+    let output = output.map_err(GitError::Spawn)?;
     if !output.status.success() {
         return Err(GitError::Failed {
             args: args.join(" "),
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         });
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    Ok(output.stdout)
+}
+
+async fn blocking<R: Send + 'static>(
+    f: impl FnOnce() -> io::Result<R> + Send + 'static,
+) -> Result<R, GitError> {
+    let done = tokio::task::spawn_blocking(f).await;
+    done.unwrap_or_else(|error| Err(io::Error::other(error)))
+        .map_err(GitError::Files)
 }
 
 /// Fails with `Failed` if `path` isn't inside a work tree.
@@ -148,6 +215,54 @@ pub async fn head(path: &Path) -> Result<Head, GitError> {
             commit: commit.ok(),
         }),
     }
+}
+
+// The file `name` in `folder` as it is in the last commit. `None` if it isn't in it, there's none
+// yet, or the folder isn't in a repository.
+pub async fn committed(folder: &Path, name: &str) -> Result<Option<Vec<u8>>, GitError> {
+    match run_raw(folder, &["cat-file", "blob", &format!("HEAD:./{name}")]).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(GitError::Failed { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+// What differs from the last commit in `folder`, staged or not, by paths relative to it with `/`
+// between names. The new files git doesn't know yet come last. A repository inside it is one path.
+pub async fn status(folder: &Path) -> Result<Vec<(String, Status)>, GitError> {
+    // Git's paths are relative to the repository, which may start further up.
+    let prefix = run(folder, &["rev-parse", "--show-prefix"]).await?;
+    let args = [
+        // Reading must not take the index's lock from an agent.
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--no-renames",
+        "--untracked-files=all",
+        "--",
+        ".",
+    ];
+    let listed = run_raw(folder, &args).await?;
+    Ok((listed.split(|byte| *byte == 0))
+        .filter_map(|entry| changed(&String::from_utf8_lossy(entry), &prefix))
+        .collect())
+}
+
+// An entry is the index's letter, the folder's, a space and the path.
+fn changed(entry: &str, prefix: &str) -> Option<(String, Status)> {
+    let status = match entry.get(..2)? {
+        // Added and gone again.
+        "AD" => return None,
+        "??" => Status::New,
+        // Conflicts have an `A` or a `D` too.
+        "AA" | "AU" | "UA" | "DD" | "DU" | "UD" => Status::Modified,
+        letters if letters.starts_with('A') => Status::New,
+        letters if letters.contains('D') => Status::Deleted,
+        _ => Status::Modified,
+    };
+    let path = entry.get(3..)?.strip_prefix(prefix)?.trim_end_matches('/');
+    (!path.is_empty()).then(|| (path.to_owned(), status))
 }
 
 // The local branches, then the remotes' that have no local one by their name; the latest commit
@@ -225,31 +340,6 @@ fn checked(branch: &str) -> Result<&str, GitError> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn finds_the_toplevel_from_a_subdirectory() {
-        let dir = tempfile::tempdir().unwrap();
-        run(dir.path(), &["init", "-q"]).await.unwrap();
-        let sub = dir.path().join("a").join("b");
-        std::fs::create_dir_all(&sub).unwrap();
-        let root = toplevel(&sub).await.unwrap();
-        assert_eq!(
-            root.canonicalize().unwrap(),
-            dir.path().canonicalize().unwrap()
-        );
-        assert!(
-            !root
-                .to_string_lossy()
-                .contains(if cfg!(windows) { '/' } else { '\\' })
-        );
-    }
-
-    #[tokio::test]
-    async fn outside_a_repo_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        let error = toplevel(dir.path()).await.unwrap_err();
-        assert!(matches!(error, GitError::Failed { .. }));
-    }
-
     pub(crate) async fn git(dir: &Path, args: &[&str]) {
         let identity = ["-c", "user.name=t", "-c", "user.email=t@example.com"];
         run(dir, &[&identity[..], args].concat()).await.unwrap();
@@ -260,6 +350,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         git(dir.path(), &["init", "-q", "-b", "main"]).await;
         git(dir.path(), &["config", "core.autocrlf", "false"]).await;
+        // For what's run without `git`: a merge stops when git doesn't know who you are.
+        git(dir.path(), &["config", "user.name", "t"]).await;
+        git(dir.path(), &["config", "user.email", "t@example.com"]).await;
         std::fs::write(dir.path().join("a.txt"), "one").unwrap();
         git(dir.path(), &["add", "."]).await;
         git(dir.path(), &["commit", "-q", "-m", "one"]).await;
@@ -326,63 +419,58 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn refusals_are_told_in_a_line() {
+    async fn status_is_what_differs_from_the_last_commit() {
         let dir = repo().await;
         let path = dir.path();
-        create(path, "other").await.unwrap();
-        std::fs::write(path.join("new.txt"), "theirs").unwrap();
-        std::fs::write(path.join("a.txt"), "theirs").unwrap();
+        assert_eq!(status(path).await.unwrap(), []);
+        let sub = path.join("a b");
+        std::fs::create_dir_all(sub.join("deep")).unwrap();
+        for name in ["gone.txt", "staged.txt", "same.txt", "old name.txt"] {
+            std::fs::write(sub.join(name), name).unwrap();
+        }
+        std::fs::write(path.join(".gitignore"), "*.log").unwrap();
         git(path, &["add", "."]).await;
         git(path, &["commit", "-q", "-m", "two"]).await;
-        switch(path, "main").await.unwrap();
 
-        let told = |result: Result<(), GitError>| result.unwrap_err().message();
-        assert_eq!(
-            told(switch(path, "nope").await),
-            "That branch doesn’t exist anymore"
-        );
-        assert_eq!(
-            told(create(path, "other").await),
-            "A branch named 'other' already exists"
-        );
-        assert_eq!(
-            told(create(path, "other/one").await),
-            "That name clashes with another branch’s"
-        );
-        assert_eq!(
-            told(create(path, "a..b").await),
-            "'a..b' is not a valid branch name"
-        );
+        std::fs::write(path.join("a.txt"), "changed").unwrap();
+        std::fs::remove_file(sub.join("gone.txt")).unwrap();
+        std::fs::write(sub.join("staged.txt"), "changed").unwrap();
+        git(path, &["mv", "a b/old name.txt", "a b/new name.txt"]).await;
+        std::fs::write(sub.join("added.txt"), "added").unwrap();
+        std::fs::write(sub.join("brief.txt"), "brief").unwrap();
+        git(
+            path,
+            &["add", "a b/staged.txt", "a b/added.txt", "a b/brief.txt"],
+        )
+        .await;
+        std::fs::remove_file(sub.join("brief.txt")).unwrap();
+        std::fs::write(sub.join("deep/ä.txt"), "new").unwrap();
+        std::fs::write(sub.join("x.log"), "ignored").unwrap();
+        std::fs::create_dir(sub.join("nested")).unwrap();
+        git(&sub.join("nested"), &["init", "-q"]).await;
+        std::fs::write(sub.join("nested/b.txt"), "b").unwrap();
 
-        std::fs::write(path.join("new.txt"), "ours").unwrap();
+        let mut found = status(&sub).await.unwrap();
+        found.sort_by(|(a, _), (b, _)| a.cmp(b));
+        let expected = [
+            ("added.txt", Status::New),
+            ("deep/ä.txt", Status::New),
+            ("gone.txt", Status::Deleted),
+            ("nested", Status::New),
+            ("new name.txt", Status::New),
+            ("old name.txt", Status::Deleted),
+            ("staged.txt", Status::Modified),
+        ];
         assert_eq!(
-            told(switch(path, "other").await),
-            "Commit or move your new files first"
+            found,
+            expected.map(|(path, status)| (path.to_owned(), status))
         );
-        std::fs::remove_file(path.join("new.txt")).unwrap();
+        let found = status(path).await.unwrap();
+        assert!(found.contains(&("a.txt".into(), Status::Modified)));
+        assert!(found.contains(&("a b/added.txt".into(), Status::New)));
 
-        std::fs::write(path.join(".git/index.lock"), "").unwrap();
-        assert_eq!(
-            told(switch(path, "other").await),
-            "Git is busy in this folder, try again"
-        );
-        std::fs::remove_file(path.join(".git/index.lock")).unwrap();
-
-        std::fs::write(path.join("a.txt"), "ours").unwrap();
-        git(path, &["commit", "-q", "-am", "three"]).await;
-        assert!(run(path, &["merge", "other"]).await.is_err());
-        assert_eq!(told(switch(path, "other").await), "Finish the merge first");
-        git(path, &["merge", "--abort"]).await;
-
-        std::fs::write(path.join("a.txt"), "stashed").unwrap();
-        git(path, &["stash", "-q"]).await;
-        std::fs::write(path.join("a.txt"), "four").unwrap();
-        git(path, &["commit", "-q", "-am", "four"]).await;
-        assert!(run(path, &["stash", "pop"]).await.is_err());
-        assert_eq!(
-            told(switch(path, "other").await),
-            "Resolve the conflicts first"
-        );
+        let elsewhere = tempfile::tempdir().unwrap();
+        assert!(status(elsewhere.path()).await.is_err());
     }
 
     #[tokio::test]

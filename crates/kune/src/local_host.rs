@@ -11,14 +11,17 @@ use std::{
 use anyhow::Context as _;
 use client::{ClientInfo, Connection, HostInfo, Hosts, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
-use gpui::{App, Global};
+use gpui::{App, Global, Hsla, Rgba};
 use host::{
-    AutoCompact, Caller, ClaudeCode, Codex, FakeHarness, Host, HostConfig, WorktreeConfig,
-    WorktreeLocation,
+    AutoCompact, Caller, ClaudeCode, Codex, ComputerUse, CursorLook, FakeHarness, Host, HostConfig,
+    HostError, KnownApp, Shell, WorktreeConfig, WorktreeLocation,
 };
 use identity::Identity;
 use protocol::{HarnessId, WorktreeBase, WorktreeOptions};
-use settings::{DeviceSettings, IdleCompact, Settings as _, SyncedSettings, WorktreeStart};
+use settings::{
+    DeviceSettings, IdleCompact, Settings as _, SyncedSettings, TerminalShell, WorktreeStart,
+};
+use theme::{ActiveTheme as _, Theme};
 
 /// GPUI only waits 200 ms for quit handlers; stopping the host can take longer.
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -36,7 +39,7 @@ impl Transport for InProcessTransport {
     }
 }
 
-/// Call after `settings::init`.
+/// Call after `settings::init` and `theme::init`.
 pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     let info = ClientInfo {
         device_id: identity.id(),
@@ -52,9 +55,24 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     let config = harnesses(HostConfig::new(identity, paths::host_db_file()), cx)
         .worktrees(worktrees(cx))
         .auto_compact(auto_compact(cx))
-        .compact_idle(compact_idle(cx));
+        .compact_idle(compact_idle(cx))
+        .shell(shell(cx))
+        .computer_use(computer_use(cx))
+        .watch_usage(true);
     let mut applied = device.harness_paths.clone();
-    let host = Arc::new(Host::start(config).context("failed to start the host")?);
+    let host = Host::start(config).map_err(|err| {
+        let what = match &err {
+            HostError::Store(_) => {
+                format!(
+                    "failed to open the database {}",
+                    paths::host_db_file().display()
+                )
+            }
+            _ => "failed to start the host".into(),
+        };
+        anyhow::Error::new(err).context(what)
+    })?;
+    let host = Arc::new(host);
     cx.set_global(LocalHost(host.clone()));
     cx.observe_global::<DeviceSettings>(move |cx| {
         let paths = &cx.device_settings().harness_paths;
@@ -71,6 +89,25 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
         applied = paths.clone();
     })
     .detach();
+    let mut applied = shell(cx);
+    cx.observe_global::<DeviceSettings>(move |cx| {
+        let wanted = shell(cx);
+        if applied != wanted {
+            cx.global::<LocalHost>().0.set_shell(wanted.clone());
+            applied = wanted;
+        }
+    })
+    .detach();
+    let applied = Rc::new(RefCell::new(computer_use(cx)));
+    let sync = move |cx: &mut App| {
+        let wanted = computer_use(cx);
+        if *applied.borrow() != wanted {
+            (cx.global::<LocalHost>().0).set_computer_use(wanted.clone());
+            applied.replace(wanted);
+        }
+    };
+    cx.observe_global::<DeviceSettings>(sync.clone()).detach();
+    cx.observe_global::<Theme>(sync).detach();
     let applied = Rc::new(RefCell::new(worktrees(cx)));
     let sync = move |cx: &mut App| {
         let config = worktrees(cx);
@@ -153,6 +190,56 @@ fn auto_compact(cx: &App) -> HashMap<HarnessId, AutoCompact> {
             (HarnessId::new(id.clone()), auto_compact)
         })
         .collect()
+}
+
+fn shell(cx: &App) -> Option<Shell> {
+    match &cx.device_settings().terminal_shell {
+        TerminalShell::Automatic => None,
+        TerminalShell::Program { path } => Some(Shell::Program(path.clone())),
+        TerminalShell::Wsl { distribution } => Some(Shell::Wsl(distribution.clone())),
+    }
+}
+
+// While agents may use this device's apps.
+fn computer_use(cx: &App) -> Option<ComputerUse> {
+    let device = cx.device_settings();
+    if !(host::COMPUTER_USE && device.computer_use) {
+        return None;
+    }
+    let blocked = (device.blocked_apps.iter().cloned())
+        .map(|app| KnownApp {
+            name: app.name,
+            ids: app.ids,
+            programs: app.programs,
+        })
+        .collect();
+    Some(ComputerUse {
+        look: cursor_look(cx),
+        ask: device.computer_use_asks,
+        typing: device.computer_use_types,
+        blocked,
+    })
+}
+
+fn cursor_look(cx: &App) -> CursorLook {
+    let theme = cx.theme();
+    let colors = &theme.colors;
+    CursorLook {
+        pointer: rgb(colors.text),
+        edge: rgb(colors.bg),
+        card: rgb(match theme.is_light() {
+            true => colors.bg,
+            false => colors.raised,
+        }),
+        border: rgb(colors.border),
+        text: rgb(colors.text),
+        muted: rgb(colors.muted),
+    }
+}
+
+fn rgb(color: Hsla) -> [u8; 3] {
+    let Rgba { r, g, b, .. } = color.into();
+    [r, g, b].map(|part| (part * 255.).round() as u8)
 }
 
 fn compact_idle(cx: &App) -> bool {

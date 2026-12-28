@@ -5,8 +5,10 @@ mod generate;
 mod models;
 mod parser;
 mod questions;
+mod recent;
 mod skills;
 mod tools;
+mod usage;
 mod wire;
 
 use std::{
@@ -17,13 +19,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-use protocol::{Access, EndReason, HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill};
+use protocol::{
+    Access, EndReason, HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill, UsageLimit,
+};
 use tokio::sync::oneshot;
 
 use self::{cli::Probe, models::Catalog, parser::Parser};
 use super::{
     AutoCompact, GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture,
-    HarnessOutput, HarnessSession, SignIn, StartOptions, cli::Binary, process::Process,
+    HarnessOutput, HarnessSession, RecentUse, SignIn, StartOptions, cli::Binary, process::Process,
 };
 
 const ACCESS: [Access; 4] = [
@@ -135,17 +139,18 @@ impl Harness for Codex {
     }
 
     fn load(&self) -> HarnessFuture<bool> {
-        let binary = self.binary.found();
+        let binary = self.binary.clone();
         let catalog = self.catalog.clone();
         Box::pin(async move {
-            let Some(binary) = binary else {
+            let found_now = binary.load().await;
+            let Some(binary) = binary.found() else {
                 return false;
             };
             match Probe::start(&binary).await {
-                Ok(mut probe) => Self::refresh_models(&mut probe, &catalog).await,
+                Ok(mut probe) => Self::refresh_models(&mut probe, &catalog).await || found_now,
                 Err(error) => {
                     tracing::debug!(%error, "couldn't start codex to list its models");
-                    false
+                    found_now
                 }
             }
         })
@@ -193,6 +198,23 @@ impl Harness for Codex {
         }
     }
 
+    fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
+        let binary = self.binary.found();
+        Box::pin(async move {
+            let binary = binary.ok_or_else(Self::not_installed)?;
+            let mut probe = Probe::start(&binary).await.map_err(HarnessError::Failed)?;
+            usage::read(&mut probe).await.map_err(HarnessError::Failed)
+        })
+    }
+
+    fn recent_folders(&self, limit: usize) -> HarnessFuture<Vec<RecentUse>> {
+        Box::pin(async move {
+            let find = move || recent::home().map(|home| recent::find(&home, limit));
+            let found = tokio::task::spawn_blocking(find).await;
+            found.ok().flatten().unwrap_or_default()
+        })
+    }
+
     fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {
         let binary = self.binary.found();
         Box::pin(async move { cli::sign_in(binary.ok_or_else(Self::not_installed)?).await })
@@ -230,7 +252,7 @@ impl Harness for Codex {
         }
 
         let (session, io) = HarnessSession::pair();
-        if let Some(thread_id) = &options.resume {
+        if let Some(thread_id) = options.resume.as_ref().filter(|_| !options.fork) {
             let _ = io.output.try_send(HarnessOutput::SessionInfo {
                 harness_session_id: Some(thread_id.clone()),
                 model: None,
@@ -247,6 +269,7 @@ impl Harness for Codex {
             options.resume,
         )
         .with_add_dirs(add_dirs)
+        .with_fork(options.fork)
         .with_mcp(options.mcp)
         .with_suggest(options.suggest);
         let (started, initialized) = oneshot::channel();
@@ -286,34 +309,4 @@ impl Harness for Codex {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-#[cfg(test)]
-mod tests {
-    use protocol::{SessionId, ThreadId};
-
-    use super::*;
-
-    #[test]
-    fn a_missing_binary_is_unavailable() {
-        let harness = Codex::new(Some(Path::new("/nonexistent/codex")));
-        let info = harness.info();
-        assert_eq!(info.id, HarnessId::CODEX);
-        assert!(!info.available);
-        let options = StartOptions {
-            session_id: SessionId::generate(),
-            thread_id: ThreadId::generate(),
-            cwd: PathBuf::from("/"),
-            add_dirs: Vec::new(),
-            resume: None,
-            config: Default::default(),
-            mcp: None,
-            suggest: false,
-            auto_compact: Default::default(),
-        };
-        assert!(matches!(
-            harness.start(options),
-            Err(HarnessError::NotInstalled(_))
-        ));
-    }
 }

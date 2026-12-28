@@ -1,0 +1,10 @@
+{"id":0,"method":"initialize","params":{"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"capabilities":{"experimentalApi":true,"requestAttestation":false}}}
+{"method":"initialized"}
+{"id":1,"method":"thread/start","params":{"cwd":"C:\\repo","approvalPolicy":"never","sandbox":"workspace-write","model":"gpt-6-luna"}}
+{"id":2,"method":"thread/settings/update","params":{"threadId":"01a29f13-66ce-7643-b7a8-b38167f21d41","model":"gpt-6-luna","effort":"low"}}
+{"id":3,"method":"thread/goal/set","params":{"threadId":"01a29f13-66ce-7643-b7a8-b38167f21d41","objective":"Say apple, end your turn, and say pear in your next one. Reached once both are said. No tools but the goal's.","status":"active","origin":"user"}}
+{"id":4,"method":"thread/settings/update","params":{"threadId":"01a29f13-66ce-7643-b7a8-b38167f21d41","model":"gpt-6-luna","effort":"low"}}
+{"id":5,"method":"thread/goal/set","params":{"threadId":"01a29f13-66ce-7643-b7a8-b38167f21d41","objective":"Count to 500, one number per turn: end your turn after every number. No tools but the goal's.","status":"active","origin":"user"}}
+{"id":6,"method":"thread/goal/clear","params":{"threadId":"01a29f13-66ce-7643-b7a8-b38167f21d41","origin":"user"}}
+{"id":7,"method":"turn/interrupt","params":{"threadId":"01a29f13-66ce-7643-b7a8-b38167f21d41","turnId":"01a29f13-bcb4-7ca3-8aab-c6bfdf936dfd"}}
+{"id":8,"method":"turn/start","params":{"threadId":"01a29f13-66ce-7643-b7a8-b38167f21d41","input":[{"type":"text","text":"Reply with exactly: hello","text_elements":[]}],"effort":"low"}}

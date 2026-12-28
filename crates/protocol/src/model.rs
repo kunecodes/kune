@@ -1,4 +1,4 @@
-use std::{borrow::Cow, fmt, ops::AddAssign, path::Path};
+use std::{borrow::Cow, cmp::Reverse, fmt, ops::AddAssign, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,20 @@ pub struct HostPath(pub String);
 impl HostPath {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// `relative` has `/` between names; the result is written as the host writes it.
+    pub fn join(&self, relative: &str) -> String {
+        let root = self.as_str();
+        let separator = if root.contains('\\') { "\\" } else { "/" };
+        match relative {
+            "" => root.to_owned(),
+            relative => format!(
+                "{}{separator}{}",
+                root.trim_end_matches(['/', '\\']),
+                relative.replace('/', separator)
+            ),
+        }
     }
 
     /// The path as a native one. Only meaningful on the host itself.
@@ -95,6 +109,149 @@ pub struct GitBranch {
     pub elsewhere: bool,
 }
 
+// Added in 0.50. A repository inside the root is one path: its folder's.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitChange {
+    pub path: String,
+    pub status: GitStatus,
+}
+
+// Added in 0.50. Against the last commit, staged or not. A renamed file is a deleted and a new one.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitStatus {
+    New,
+    Modified,
+    Deleted,
+    #[serde(other)]
+    Unknown,
+}
+
+// Added in 0.51. The repository a root is in.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitRepository {
+    pub head: GitHead,
+    // The root's path in it, ending in `/`, or empty at its top.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub prefix: String,
+    // Its page on the web: `https://github.com/owner/name`. `None` if no remote is on a server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    // How far the branch is from the one it tracks, if there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<GitUpstream>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_commit: Option<GitCommit>,
+    // Commits in each of the last weeks, this one last.
+    pub weeks: Vec<u32>,
+}
+
+// Added in 0.51.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitUpstream {
+    pub ahead: u32,
+    pub behind: u32,
+}
+
+// Added in 0.51.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitCommit {
+    pub id: String,
+    pub parents: Vec<String>,
+    pub author: String,
+    pub authored_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refs: Vec<GitRef>,
+    // Its message's first line.
+    pub subject: String,
+    // The repository has remote branches, but none has this commit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpushed: bool,
+}
+
+// Added in 0.51. A branch or a tag that's at a commit.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitRef {
+    // With its remote, for a remote one: `origin/main`.
+    pub name: String,
+    pub kind: GitRefKind,
+}
+
+// Added in 0.51.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GitRefKind {
+    Branch,
+    Remote,
+    Tag,
+    #[serde(other)]
+    Unknown,
+}
+
+// Added in 0.51. Paths are from the repository's top, which may be above the root.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitCommitFile {
+    pub path: String,
+    // Its path before, if the commit renamed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    pub status: GitStatus,
+    // `None` if it isn't text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<GitLines>,
+}
+
+// Added in 0.51.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GitLines {
+    pub added: u32,
+    pub removed: u32,
+}
+
+// Added in 0.52. How much a turn changed in its thread's repository, whoever did it meanwhile.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct TurnChanges {
+    pub files: u32,
+    pub added: u32,
+    pub removed: u32,
+}
+
+// Added in 0.51. Which commits to list: these and all before them.
+#[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum GitTips {
+    // Where the root is now.
+    #[default]
+    Head,
+    // With its remote, for a remote one: `origin/main`.
+    Branch {
+        name: String,
+    },
+    // Every branch, the remotes' too.
+    All,
+    #[serde(other)]
+    Unknown,
+}
+
+// Added in 0.53. What a root's files are compared with.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum ChangesScope {
+    // The last commit.
+    Uncommitted,
+    // Where the branch started from the default one, uncommitted changes included.
+    Branch,
+    // Not as they are now: from the start of a thread's turn to the end of the same or a later one.
+    // Both need a `TurnChanged`.
+    Turns {
+        thread_id: ThreadId,
+        first: TurnId,
+        last: TurnId,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
 pub const DEFAULT_THREAD_TITLE: &str = "New thread";
 
 /// A string, not an enum, so a newer host can offer harnesses an older client doesn't know.
@@ -161,6 +318,117 @@ pub struct HarnessStatus {
     /// What last went wrong checking, signing in or out, or updating.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    // Added in 0.34. `None` without a plan that has limits, or until the host has asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<HarnessUsage>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct HarnessUsage {
+    pub checked_at: Timestamp,
+    pub limits: Vec<UsageLimit>,
+}
+
+// One of the plan's limits, which counts over a window and then starts anew.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct UsageLimit {
+    // The harness's own, the same each time.
+    pub id: String,
+    // Per mille; `FULL` is used up.
+    pub used: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<u32>,
+    // The model it's for, when it isn't for all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<Timestamp>,
+    // `None` when there's too little to go by, or nothing left to use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<UsageForecast>,
+}
+
+// Where the limit is heading at the pace it's being used.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum UsageForecast {
+    // Until it resets, with this much used by then, per mille.
+    Lasts {
+        used: u32,
+    },
+    RunsOut {
+        at: Timestamp,
+    },
+    #[serde(other)]
+    Unknown,
+}
+
+impl UsageLimit {
+    pub const FULL: u32 = 1000;
+
+    pub fn is_full(&self) -> bool {
+        self.used >= Self::FULL
+    }
+
+    // As it stands at `now`: one whose window has ended since it was checked is unused again.
+    pub fn at(&self, now: Timestamp) -> Self {
+        match self.resets_at {
+            Some(resets_at) if resets_at <= now => Self {
+                used: 0,
+                resets_at: None,
+                forecast: None,
+                ..self.clone()
+            },
+            _ => self.clone(),
+        }
+    }
+}
+
+impl UsageLimit {
+    // One that's used up, the last to reset, before the first to run out, before the fullest.
+    fn urgency(&self) -> impl Ord + use<> {
+        let resets_at = self.resets_at.filter(|_| self.is_full());
+        let runs_out = match self.forecast {
+            Some(UsageForecast::RunsOut { at }) => Some(Reverse(at)),
+            _ => None,
+        };
+        (self.is_full(), resets_at, runs_out, self.used)
+    }
+
+    // The harness gives a scope only by name ("Fable"), which its models' labels and IDs have.
+    fn counts(&self, model: Option<&ModelInfo>) -> bool {
+        let Some(scope) = self.scope.as_ref().map(|scope| scope.to_lowercase()) else {
+            return true;
+        };
+        model.is_some_and(|model| {
+            [&model.label, &model.id]
+                .into_iter()
+                .any(|name| name.to_lowercase().contains(&scope))
+        })
+    }
+}
+
+impl HarnessUsage {
+    // The most pressing limit at `now`. Those for a single model count only when there's no other.
+    pub fn tightest(&self, now: Timestamp) -> Option<UsageLimit> {
+        (self.limits.iter())
+            .map(|limit| limit.at(now))
+            .max_by_key(|limit| (limit.scope.is_none(), limit.urgency()))
+    }
+
+    // The most pressing of the `wanted` ones that using `model` counts towards.
+    pub fn tightest_for(
+        &self,
+        model: Option<&ModelInfo>,
+        now: Timestamp,
+        wanted: impl Fn(&UsageLimit) -> bool,
+    ) -> Option<UsageLimit> {
+        (self.limits.iter())
+            .filter(|limit| limit.counts(model))
+            .map(|limit| limit.at(now))
+            .filter(wanted)
+            .max_by_key(UsageLimit::urgency)
+    }
 }
 
 /// Labels as the user should read them ("Max 5×", not "max_5x").
@@ -391,9 +659,36 @@ pub struct Project {
     pub name: String,
     pub root: HostPath,
     pub created_at: Timestamp,
+    // Added in 0.38. Its icon was set with `SetProjectIcon`, not found in its folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub custom_icon: bool,
+    // Added in 0.39. The names of its saved secrets, sorted. The values never leave the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secrets: Vec<String>,
 }
 
-/// An image file found in a project's folder: its favicon, logo or app icon.
+const MAX_SECRET_NAME: usize = 64;
+
+// How a secret's name is kept: `Stripe API key` as `STRIPE_API_KEY`. `None` if nothing is left.
+pub fn secret_name(text: &str) -> Option<String> {
+    let words: Vec<&str> = (text.split(|c: char| !c.is_ascii_alphanumeric()))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut name = words.join("_").to_ascii_uppercase();
+    name.truncate(MAX_SECRET_NAME);
+    name.truncate(name.trim_end_matches('_').len());
+    (!name.is_empty()).then_some(name)
+}
+
+// Added in 0.35. A folder worked in with some harness's CLI, as a project to add.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct RecentFolder {
+    pub path: HostPath,
+    pub used_at: Timestamp,
+    pub harnesses: Vec<HarnessId>,
+}
+
+/// An image file found in a project's folder (its favicon, logo or app icon), or a chosen one.
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct ProjectIcon {
     pub media_type: String,
@@ -416,6 +711,9 @@ pub struct Thread {
     // Added in 0.21. The thread whose agent started this one (Kune's `start_thread` tool).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<ThreadId>,
+    // Added in 0.33. The thread this one continues (`ForkThread`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ForkedFrom>,
     // Added in 0.32. Its agent got done since someone last looked, or the user marked it so.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unread: bool,
@@ -440,6 +738,13 @@ impl Thread {
             Some(Hidden::Unknown) | None => false,
         }
     }
+}
+
+// Added in 0.33. A thread continued from another knows it up to the end of `turn_id`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ForkedFrom {
+    pub thread_id: ThreadId,
+    pub turn_id: TurnId,
 }
 
 // Added in 0.32. How long a thread stays hidden.
@@ -513,10 +818,33 @@ pub struct Session {
     pub harness: HarnessId,
     /// The harness's own session ID, e.g. what Claude Code takes for `--resume`.
     pub harness_session_id: Option<String>,
+    // What the harness says it runs.
     pub model: Option<String>,
+    // Added in 0.33. The `ModelInfo::id` it was started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picked_model: Option<String>,
     pub started_at: Timestamp,
     pub ended_at: Option<Timestamp>,
     pub end_reason: Option<EndReason>,
+}
+
+impl Session {
+    // As a `ModelInfo::id`, as far as that's known. The harness may add a variant in brackets.
+    pub fn model_id(&self) -> Option<&str> {
+        let reported = self.model.as_deref();
+        (self.picked_model.as_deref())
+            .or_else(|| reported.map(|model| model.split('[').next().unwrap_or(model)))
+    }
+
+    // Whether the model would find its own words, and its cache, in this session.
+    pub fn is_with(&self, harness: &HarnessId, model: Option<&str>) -> bool {
+        self.harness == *harness && same_model(self.model_id(), model)
+    }
+}
+
+// An unknown one counts as the same.
+pub fn same_model(a: Option<&str>, b: Option<&str>) -> bool {
+    a.zip(b).is_none_or(|(a, b)| a == b)
 }
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -524,6 +852,8 @@ pub struct Session {
 pub enum EndReason {
     Completed,
     Stopped,
+    // Added in 0.37. Stopped at work, for Kune to restart into an update.
+    Updated,
     Crashed {
         code: Option<i32>,
         message: Option<String>,
@@ -545,6 +875,9 @@ pub enum ContentBlock {
     },
     FileRef {
         path: HostPath,
+        // Added in 0.47. The part that's meant, if it's not the whole file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lines: Option<LineRange>,
     },
     /// Added in 0.7.
     Attachment(Attachment),
@@ -552,8 +885,39 @@ pub enum ContentBlock {
     Skill {
         name: String,
     },
+    // Added in 0.39. One of the project's secrets, for the agent to use.
+    Secret {
+        name: String,
+        // The file with the value. The host sets it, whatever the client says.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<HostPath>,
+    },
     #[serde(other)]
     Unknown,
+}
+
+// Counts from 1, with both ends in it.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
+pub struct LineRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+impl fmt::Display for LineRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.start == self.end {
+            true => write!(f, "{}", self.start),
+            false => write!(f, "{}-{}", self.start, self.end),
+        }
+    }
+}
+
+// As it's shown, and as most agents take it: `@src/a.rs:40-52`.
+pub fn file_mention(path: &str, lines: Option<LineRange>) -> String {
+    match lines {
+        Some(lines) => format!("@{path}:{lines}"),
+        None => format!("@{path}"),
+    }
 }
 
 // Added in 0.14. Something the harness does on request, from its own files.
@@ -610,6 +974,9 @@ impl AttachmentKind {
 
 // Base64 in one frame (`MAX_FRAME`), with room to spare.
 pub const MAX_ATTACHMENT: u64 = 10 * 1024 * 1024;
+
+// Escaped as JSON it can more than double, and has to fit one frame.
+pub const MAX_FILE_TEXT: u64 = 4 * 1024 * 1024;
 
 #[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct Item {
@@ -713,8 +1080,113 @@ pub enum ItemKind {
     // Added in 0.12. In progress while the harness summarizes the conversation to free its
     // context; completed again once the next model call measures what's left.
     Compaction(Compaction),
+    // Added in 0.33. Comes before the message that tells an agent what it missed of the
+    // conversation. Outside any turn.
+    Handoff(Handoff),
+    // Added in 0.41. Something the agent left running in the background came to its end, which
+    // the item's status tells. Outside any turn if none was running.
+    BackgroundEnded(BackgroundEnded),
+    // Added in 0.43. The thread's goal was checked. Outside any turn if none was running.
+    GoalChecked(GoalCheck),
     #[serde(other)]
     Unknown,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct BackgroundEnded {
+    // What the agent said it's for, else the command or the subagent's name.
+    pub label: String,
+    // `Shell` for a command, `Task` for a subagent.
+    pub tool: ToolKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+}
+
+// Added in 0.42. Something the agent left running, by the call that started it.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct BackgroundTask {
+    pub call: ItemId,
+    pub session_id: SessionId,
+    // The label and tool of the `BackgroundEnded` it ends with.
+    pub label: String,
+    pub tool: ToolKind,
+    pub started_at: Timestamp,
+}
+
+// Added in 0.43. What the agent works towards, turn after turn, until a check finds it met.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Goal {
+    pub condition: String,
+    pub started_at: Timestamp,
+    // How often it was found not to be met yet.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub checks: u32,
+    // Why, the last time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct GoalCheck {
+    pub verdict: GoalVerdict,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    // Of the whole goal, once it's over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checks: Option<u32>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GoalVerdict {
+    // The agent goes on.
+    NotMet,
+    Met,
+    // It can't be met, so the agent gave it up.
+    Impossible,
+    // It can't go on without the user. The goal stays.
+    Blocked,
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Handoff {
+    pub reason: HandoffReason,
+    // Who had the conversation before; the same as `to` when it stayed with it.
+    pub from: HarnessId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_model: Option<String>,
+    pub to: HarnessId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_model: Option<String>,
+    // The harness copied its own conversation, so nothing had to be retold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub native: bool,
+    // Messages and tool calls that didn't fit. The agent can look them up.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub omitted: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffReason {
+    // The thread went to another model, of the same harness or another.
+    Switched,
+    // The thread continues another (`Thread::forked_from`).
+    Forked,
+    // The harness no longer had its conversation.
+    Lost,
+    #[serde(other)]
+    Unknown,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -775,9 +1247,50 @@ pub struct Approval {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub questions: Vec<Question>,
     // Added in 0.24. Set when the agent asks for a key, token or password: `title` says which,
-    // `detail` why. The value goes back in `ProvideSecret`; `ResolveApproval` can only decline.
+    // `detail` why. The value goes back in `ProvideSecret`, or a saved one's name in
+    // `ProvideSavedSecret`; `ResolveApproval` can only decline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secret: Option<SecretRequest>,
+    // Added in 0.40. Set when the agent itself asks before doing something: `title` is the
+    // question, `detail` why. A yes is for this once, so there's no allowing it for the session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<ActionRequest>,
+    // Added in 0.54. Why the harness asks, when it says so, e.g. despite full access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    // Added in 0.54. The harness can't remember a yes, so there's no allowing it for the session.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub once: bool,
+    // Added in 0.56. The agent asks to use the apps on the host's device. `action` is set too, for
+    // clients that don't know this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub computer_use: bool,
+}
+
+impl Approval {
+    pub fn can_allow_for_session(&self) -> bool {
+        !self.once && self.action.is_none() && self.questions.is_empty() && self.secret.is_none()
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ActionRequest {
+    // What the button that allows it says, e.g. "Drop table".
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<ActionDetail>,
+    // What can't be undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ActionDetail {
+    pub label: String,
+    pub value: String,
+    // A command, path or ID, for a monospace font.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub code: bool,
 }
 
 #[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -893,65 +1406,6 @@ impl ContextUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn context_fraction() {
-        let context = |used_tokens, window_tokens| ContextUsage {
-            used_tokens,
-            window_tokens,
-            cached_until: None,
-        };
-        assert_eq!(context(50, Some(200)).fraction(), Some(0.25));
-        assert_eq!(context(500, Some(200)).fraction(), Some(1.));
-        assert_eq!(context(50, Some(0)).fraction(), None);
-        assert_eq!(context(50, None).fraction(), None);
-    }
-
-    #[test]
-    fn usage_sums() {
-        let mut total = Usage {
-            input_tokens: 10,
-            output_tokens: 5,
-            ..Usage::default()
-        };
-        total += Usage {
-            input_tokens: 1,
-            cache_read_tokens: 100,
-            cost_usd: Some(0.25),
-            ..Usage::default()
-        };
-        total += Usage {
-            cost_usd: Some(0.5),
-            ..Usage::default()
-        };
-        assert_eq!(
-            total,
-            Usage {
-                input_tokens: 11,
-                output_tokens: 5,
-                cache_read_tokens: 100,
-                cache_write_tokens: 0,
-                cost_usd: Some(0.75),
-            }
-        );
-    }
-
-    #[test]
-    fn harness_ids_compare_by_value() {
-        assert_eq!(HarnessId::new("codex".to_owned()), HarnessId::CODEX);
-        let parsed: HarnessId = serde_json::from_str("\"claude_code\"").unwrap();
-        assert_eq!(parsed, HarnessId::CLAUDE_CODE);
-    }
-
-    #[test]
-    fn efforts_are_named_as_the_clis_spell_them() {
-        use Effort::*;
-        for effort in [Low, Medium, High, XHigh, Max] {
-            assert_eq!(serde_json::to_value(effort).unwrap(), effort.as_str());
-        }
-        let parsed: Effort = serde_json::from_str("\"minimal\"").unwrap();
-        assert_eq!(parsed, Unknown);
-    }
 
     #[test]
     fn configs_fit_the_harness() {

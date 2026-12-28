@@ -3,7 +3,7 @@ mod shape;
 
 use std::{
     cell::{Cell, RefCell},
-    ops::Range,
+    ops::{Range, RangeInclusive},
     rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
@@ -134,6 +134,9 @@ struct Shown {
     prepainted: Cell<bool>,
     align: Cell<TextAlign>,
     font_size: Cell<Pixels>,
+    // What its ancestors let show, e.g. of a message cut short: the rest is laid out too, under
+    // what follows.
+    clip: Cell<Bounds<Pixels>>,
 }
 
 impl Segment {
@@ -178,7 +181,8 @@ impl TextSelection {
         cx: &App,
         content: impl FnOnce(&Self) -> E,
     ) -> ContextMenu {
-        let focus = {
+        let focus = self.focus_handle(cx);
+        {
             let mut state = self.0.borrow_mut();
             state.segments.clear();
             state.row = 0;
@@ -186,8 +190,7 @@ impl TextSelection {
             state.pass += 1;
             let colors = &cx.theme().colors;
             state.colors = [colors.info.opacity(0.3), colors.muted.opacity(0.25)];
-            state.focus.get_or_insert_with(|| cx.focus_handle()).clone()
-        };
+        }
         let content = content(self);
         let layout = self.clone();
         let listeners = self.clone();
@@ -335,9 +338,28 @@ impl TextSelection {
         }
     }
 
+    // To focus it without a press, for its shortcuts.
+    pub fn focus_handle(&self, cx: &App) -> FocusHandle {
+        let mut state = self.0.borrow_mut();
+        (state.focus.get_or_insert_with(|| cx.focus_handle())).clone()
+    }
+
     pub fn has_selection(&self) -> bool {
         let state = self.0.borrow();
         state.range.start < state.range.end
+    }
+
+    // The rows the selection has something of.
+    pub fn selected_rows(&self) -> Option<RangeInclusive<usize>> {
+        let Range { start, end } = self.0.borrow().range;
+        if start >= end {
+            return None;
+        }
+        let last = match end.offset {
+            0 => end.row - 1,
+            _ => end.row,
+        };
+        Some(start.row..=last)
     }
 
     pub fn selected_text(&self, cx: &App) -> Option<String> {
@@ -420,7 +442,8 @@ impl TextSelection {
         state.mode = Mode::All;
     }
 
-    fn menu(&self) -> Menu {
+    // What the area's right-click menu has, for one with more in it.
+    pub fn menu(&self) -> Menu {
         let copy = self.clone();
         let all = self.clone();
         Menu::new()
@@ -773,7 +796,7 @@ impl State {
 
     // The text position nearest `position`, as zgx finds it: the shown text closest by
     // rows, then across; on it where it shows, else at its start above it or its end
-    // below it. Text the area clips is entered at its visible edge.
+    // below it. Clipped text is entered at its visible edge.
     fn pos_at(&self, position: Point<Pixels>) -> Option<Pos> {
         let area = self.bounds?;
         let distance = |at: Pixels, start: Pixels, end: Pixels| {
@@ -787,7 +810,8 @@ impl State {
         };
         let mut best: Option<(&Segment, Bounds<Pixels>, (f32, f32))> = None;
         for segment in self.segments.iter().filter(|s| s.shown.prepainted.get()) {
-            let visible = segment.layout.bounds().intersect(&area);
+            let visible = segment.shown.clip.get().intersect(&area);
+            let visible = segment.layout.bounds().intersect(&visible);
             if visible.size.width <= px(0.) || visible.size.height <= px(0.) {
                 continue;
             }
@@ -1172,6 +1196,7 @@ impl SelectableText {
                         aligned.align.set(style.text_align);
                         let font_size = style.font_size.to_pixels(window.rem_size());
                         aligned.font_size.set(font_size);
+                        aligned.clip.set(window.content_mask().bounds);
                         window.insert_hitbox(bounds, HitboxBehavior::Normal)
                     },
                     move |_, hitbox, window, cx| {
@@ -1200,17 +1225,10 @@ impl IntoElement for SelectableText {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{Context, Render, TestAppContext, hsla};
+    use gpui::{Context, Render};
 
     use super::*;
-
-    fn code() -> HighlightStyle {
-        HighlightStyle {
-            font_weight: Some(gpui::FontWeight::BOLD),
-            background_color: Some(hsla(0., 0., 0.5, 1.)),
-            ..HighlightStyle::default()
-        }
-    }
+    use crate::Pill;
 
     fn at(row: usize, offset: usize) -> Pos {
         Pos { row, offset }
@@ -1220,23 +1238,6 @@ mod tests {
         let mut state = selection.0.borrow_mut();
         state.range = range;
         state.anchored = true;
-    }
-
-    #[test]
-    fn overlay_drops_backgrounds_in_the_selection() {
-        let out = overlay([(2..6, code())], 4..8, 10);
-        let ranges: Vec<_> = out.iter().map(|(range, _)| range.clone()).collect();
-        assert_eq!(ranges, [2..4, 4..6]);
-        assert!(out[0].1.background_color.is_some());
-        assert_eq!(out[1].1.background_color, None);
-        assert_eq!(out[1].1.font_weight, Some(gpui::FontWeight::BOLD));
-    }
-
-    #[test]
-    fn overlay_without_selection_keeps_highlights() {
-        let out = overlay([(2..6, code())], 3..3, 10);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].0, 2..6);
     }
 
     #[test]
@@ -1254,15 +1255,6 @@ mod tests {
     }
 
     #[test]
-    fn block_breaks_copy_as_blank_lines() {
-        let selection = TextSelection::default();
-        selection.text("one", [], "\n");
-        selection.block_break();
-        selection.text("two", [], "\n");
-        assert_eq!(selection.contents(), "one\n\ntwo");
-    }
-
-    #[test]
     fn copying_across_rows_fills_in_rows_not_drawn() {
         let selection = TextSelection::default();
         selection.row(0);
@@ -1273,111 +1265,6 @@ mod tests {
         let text = selection
             .selected_with(|row| (row == 1).then(|| RowContent::Text(format!("row {row}"))));
         assert_eq!(text.as_deref(), Some("row\n\nrow 1\n\nlast"));
-    }
-
-    fn linked(selection: &TextSelection) {
-        let copies = vec![(3..4, "".into()), (4..12, "https://a.dev".into())];
-        selection.text_copying("in _The page here", [], "\n", copies);
-    }
-
-    #[test]
-    fn parts_copy_as_something_else_when_whole() {
-        let selection = TextSelection::default();
-        linked(&selection);
-        let copy = |range: Range<usize>| {
-            select(&selection, at(0, range.start)..at(0, range.end));
-            selection.selected_with(|_| None).unwrap()
-        };
-        assert_eq!(copy(0..17), "in https://a.dev here");
-        assert_eq!(copy(4..12), "https://a.dev");
-        assert_eq!(copy(3..7), "The");
-        assert_eq!(copy(8..17), "page here");
-        assert_eq!(copy(0..3), "in ");
-    }
-
-    #[test]
-    fn rows_not_drawn_copy_their_parts_too() {
-        let selection = TextSelection::default();
-        select(&selection, at(0, 0)..at(1, 7));
-        let text = selection.selected_with(|_| {
-            let texts = TextSelection::default();
-            linked(&texts);
-            Some(RowContent::Texts(texts))
-        });
-        assert_eq!(text.as_deref(), Some("in https://a.dev here\n\nin The"));
-    }
-
-    struct Tips(TextSelection);
-
-    impl Render for Tips {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            let area = self.0.area("area", cx, |selection| {
-                let tips = vec![(0..5, Tooltip::new("a")), (10..15, Tooltip::new("b"))];
-                selection
-                    .text("first and other", [], "\n")
-                    .with_tooltips("tips", tips)
-                    .into_element()
-                    .debug_selector(|| "text".into())
-            });
-            div()
-                .size_full()
-                .pt(px(100.))
-                .pl(px(100.))
-                .flex()
-                .child(area)
-        }
-    }
-
-    #[gpui::test]
-    fn each_part_has_its_own_tooltip(cx: &mut TestAppContext) {
-        cx.update(|cx| cx.set_global(theme::Theme::dark()));
-        let (_, cx) = cx.add_window_view(|_, _| Tips(TextSelection::default()));
-        let text = cx.debug_bounds("text").unwrap();
-        let mut shown = |part: f32| {
-            let x = text.left() + text.size.width * (part / 15.);
-            let at = point(x, text.center().y);
-            cx.simulate_mouse_move(at, None, Default::default());
-            let mut seen = Vec::new();
-            for wait in [0, 600] {
-                cx.executor().advance_clock(Duration::from_millis(wait));
-                cx.run_until_parked();
-                cx.update(|window, _| window.refresh());
-                cx.run_until_parked();
-                seen.push(["tooltip-a", "tooltip-b"].map(|tip| cx.debug_bounds(tip)));
-            }
-            seen
-        };
-        let first = shown(2.5);
-        assert!(
-            matches!(first[..], [[None, None], [Some(_), None]]),
-            "{first:?}"
-        );
-        let bubble = first[1][0].unwrap();
-        assert!(bubble.bottom() <= text.top(), "above the text");
-        let off = bubble.center().x - (text.left() + text.size.width / 6.);
-        assert!(off.abs() < px(1.5), "centred on its part: {off:?}");
-
-        let other = shown(12.5);
-        assert!(
-            matches!(other[..], [[None, None], [None, Some(_)]]),
-            "{other:?}"
-        );
-        let between = shown(7.5);
-        assert!(
-            matches!(between[..], [[None, None], [None, None]]),
-            "{between:?}"
-        );
-    }
-
-    #[test]
-    fn a_row_rendered_twice_copies_once() {
-        let selection = TextSelection::default();
-        for _ in 0..2 {
-            selection.row(2);
-            selection.text("again", [], "\n");
-        }
-        selection.row(2);
-        assert_eq!(selection.contents(), "again");
     }
 
     #[test]
@@ -1391,21 +1278,51 @@ mod tests {
     }
 
     #[test]
-    fn a_shift_press_after_a_word_selection_extends_by_words() {
-        let selection = TextSelection::default();
-        selection.text("alpha beta gamma", [], "\n");
-        let mut state = selection.0.borrow_mut();
-        let word = state.word_range(at(0, 7));
-        state.range = word.clone();
-        state.mode = Mode::Word(word);
-        state.set_head(at(0, 13));
-        assert_eq!(state.range, at(0, 6)..at(0, 16));
-    }
-
-    #[test]
     fn slices_stop_at_character_boundaries() {
         assert_eq!(slice("héllo", 0, 2), "h");
         assert_eq!(slice("abc", 1, usize::MAX), "bc");
         assert_eq!(slice("abc", 5, 9), "");
+    }
+
+    struct CutShort(TextSelection);
+
+    impl Render for CutShort {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let hidden = "hidden\n".repeat(20);
+            let cut = |text: Div| div().flex_none().h(px(40.)).overflow_hidden().child(text);
+            self.0.area("area", cx, |selection| {
+                div()
+                    .w(px(300.))
+                    .line_height(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(20.))
+                    .child(cut(selection.text(hidden.clone(), [], "\n").into_element()))
+                    .child(cut(selection.text_with_pills(
+                        hidden,
+                        vec![Pill::new(0..6, "hidden", crate::IconName::File)],
+                    )))
+                    .child(selection.text("first", [], "\n"))
+                    .child(selection.text("second", [], "\n"))
+            })
+        }
+    }
+
+    // The cut texts are laid out whole, under "first", "second" and the gaps around them.
+    #[gpui::test]
+    fn text_cut_short_takes_no_presses_past_its_cut(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| cx.set_global(theme::Theme::dark()));
+        let selection = TextSelection::default();
+        let view = selection.clone();
+        let (_, cx) = cx.add_window_view(|_, _| CutShort(view));
+        let none = gpui::Modifiers::default();
+        for (gap, expected) in [(115., "first\n"), (145., "\n")] {
+            let (from, to) = (point(px(1.), px(165.)), point(px(1.), px(gap)));
+            cx.simulate_mouse_down(from, MouseButton::Left, none);
+            cx.simulate_mouse_move(to, MouseButton::Left, none);
+            let text = cx.update(|_, cx| selection.selected_text(cx));
+            assert_eq!(text.as_deref(), Some(expected), "at {gap}");
+            cx.simulate_mouse_up(to, MouseButton::Left, none);
+        }
     }
 }

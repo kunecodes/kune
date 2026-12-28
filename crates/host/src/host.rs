@@ -8,12 +8,14 @@ use tokio::{
 };
 
 use crate::{
-    AutoCompact, Caller, HostConfig, HostError, Store, WorktreeConfig,
+    AutoCompact, Caller, ComputerUse, HostConfig, HostError, Shell, Store, WorktreeConfig,
+    computer,
     connection::{self, Connection},
     mcp_backend::McpBackend,
     providers,
     secrets::Secrets,
     shared::{Core, Shared},
+    usage,
 };
 
 const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -33,7 +35,7 @@ impl Host {
         if let Err(error) = std::fs::create_dir_all(&config.attachments_dir) {
             tracing::warn!(%error, "couldn't create the attachments folder");
         }
-        let secrets = Secrets::new(config.secrets_dir);
+        let secrets = Secrets::new(config.secrets_dir, config.project_secrets_dir);
         if let Err(error) = secrets.clear() {
             tracing::warn!(%error, "couldn't delete the secrets left from last time");
         }
@@ -53,6 +55,8 @@ impl Host {
         )?;
         core.auto_compact = config.auto_compact;
         core.compact_idle = config.compact_idle;
+        core.shell = config.shell;
+        core.computer.set(config.computer_use);
         let core = Shared::new(core);
         let identity = Arc::new(config.identity);
         let runtime = runtime::Builder::new_multi_thread()
@@ -63,6 +67,10 @@ impl Host {
         if let Some((_, listener)) = mcp {
             runtime.spawn(listener.serve(McpBackend::new(identity.clone(), core.clone())));
         }
+        if config.watch_usage {
+            runtime.spawn(usage::watch(core.clone()));
+        }
+        runtime.spawn(computer::stop_on_escape(core.clone()));
         let handle = runtime.handle().clone();
         let (stop_tx, stop_rx) = oneshot::channel();
         let (stopped_tx, stopped_rx) = oneshot::channel();
@@ -143,6 +151,44 @@ impl Host {
         });
     }
 
+    // `None` is off, which stops agents using apps at once. Open threads get or lose the tools at
+    // their next message.
+    pub fn set_computer_use(&self, computer_use: Option<ComputerUse>) {
+        self.core.computer.set(computer_use);
+    }
+
+    // For the terminals opened from now on.
+    pub fn set_shell(&self, shell: Option<Shell>) {
+        let core = self.core.clone();
+        self.runtime.spawn(async move {
+            let _ = core.with(move |core| core.shell = shell).await;
+        });
+    }
+
+    // Before a `shutdown` for an update: marks the threads that were working, and says how many.
+    pub async fn stop_threads_for_update(&self) -> usize {
+        let core = self.core.clone();
+        let stopping = self.runtime.spawn(async move {
+            let owners = core
+                .with(|core| {
+                    (core.state.threads.iter())
+                        .filter_map(|thread| core.started_owner(thread.id))
+                        .collect::<Vec<_>>()
+                })
+                .await
+                .unwrap_or_default();
+            let mut stopped = 0;
+            for owner in owners {
+                match owner.stop_for_update().await {
+                    Ok(working) => stopped += usize::from(working),
+                    Err(error) => tracing::warn!(%error, "couldn't stop a thread for the update"),
+                }
+            }
+            stopped
+        });
+        stopping.await.unwrap_or_default()
+    }
+
     /// Works on any executor. Takes `&self` so a shared host can be stopped; only the first
     /// call waits.
     pub async fn shutdown(&self) {
@@ -179,7 +225,9 @@ fn run(runtime: Runtime, stop: oneshot::Receiver<()>, core: Shared) {
     runtime.block_on(async {
         let _ = stop.await;
     });
+    core.close();
+    core.close_terminals();
     runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT);
-    core.checkpoint();
+    core.close_store();
     tracing::info!("host stopped");
 }

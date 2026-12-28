@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -18,6 +18,10 @@ use crate::{
 
 const APPROVAL_TIMEOUT: Duration = Duration::from_secs(120);
 const DECLINED_BLOCK: Duration = Duration::from_secs(5 * 60);
+// Every attempt gives someone in the middle one guess at the code the controller shows, and
+// a hacked relay can make up devices, so the cap is for all of them together.
+const PAIRING_ATTEMPTS: usize = 5;
+const PAIRING_WINDOW: Duration = Duration::from_secs(5 * 60);
 
 // A device asking to control this one, once its handshake is done and its key matches the
 // account's directory.
@@ -26,8 +30,6 @@ pub struct Peer {
     pub device: DirectoryDevice,
     // When the account last revoked this exact key, if it has.
     pub revoked_at: Option<Timestamp>,
-    // What both screens show while pairing.
-    pub code: PairingCode,
     pub app_version: String,
     pub protocol: ProtocolVersion,
 }
@@ -42,8 +44,10 @@ pub enum Admission {
 // Decides who may control this device, and connects them to its host.
 pub trait Gatekeeper: Send + Sync + 'static {
     fn open(&self, peer: &Peer) -> BoxFuture<'static, Admission>;
-    // After `PairingRequired`, when the peer asks to pair: `Ok` once the user approved.
-    fn pair(&self, peer: &Peer) -> BoxFuture<'static, Result<(), DenyReason>>;
+    // After `PairingRequired`, when the peer asks to pair and before it can learn the code.
+    fn start_pairing(&self, peer: &Peer) -> Result<(), DenyReason>;
+    // `code` is what both screens show: `Ok` once the user approved.
+    fn pair(&self, peer: &Peer, code: PairingCode) -> BoxFuture<'static, Result<(), DenyReason>>;
     fn connect(&self, peer: &Peer) -> Connection;
 }
 
@@ -77,6 +81,7 @@ pub struct TrustGate {
     requests: mpsc::UnboundedSender<PairingRequest>,
     connect: Box<dyn Fn(&Peer) -> Connection + Send + Sync>,
     declined: Arc<Mutex<HashMap<DeviceId, Instant>>>,
+    attempts: Mutex<VecDeque<Instant>>,
     approval_timeout: Duration,
 }
 
@@ -91,6 +96,7 @@ impl TrustGate {
             requests,
             connect: Box::new(connect),
             declined: Arc::default(),
+            attempts: Mutex::default(),
             approval_timeout: APPROVAL_TIMEOUT,
         };
         (gate, rx)
@@ -139,11 +145,21 @@ impl Gatekeeper for TrustGate {
         async move { admission }.boxed()
     }
 
-    fn pair(&self, peer: &Peer) -> BoxFuture<'static, Result<(), DenyReason>> {
+    fn start_pairing(&self, _peer: &Peer) -> Result<(), DenyReason> {
+        let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
+        attempts.retain(|at| at.elapsed() < PAIRING_WINDOW);
+        if attempts.len() >= PAIRING_ATTEMPTS {
+            return Err(DenyReason::RateLimited);
+        }
+        attempts.push_back(Instant::now());
+        Ok(())
+    }
+
+    fn pair(&self, peer: &Peer, code: PairingCode) -> BoxFuture<'static, Result<(), DenyReason>> {
         let (reply, answer) = oneshot::channel();
         let request = PairingRequest {
             device: peer.device.clone(),
-            code: peer.code,
+            code,
             reply,
         };
         if self.requests.send(request).is_err() {

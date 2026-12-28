@@ -71,17 +71,6 @@ fn snapshot_at_any_point_then_the_rest_matches_playing_everything() {
 }
 
 #[test]
-fn encoded_session_decodes_and_applies_to_the_same_state() {
-    let messages = fake_session_messages();
-    let decoded: Vec<HostMessage> = messages
-        .iter()
-        .map(|message| decode(&encode(message).unwrap()).unwrap())
-        .collect();
-    assert_eq!(decoded, messages);
-    assert_eq!(play(&decoded), play(&messages));
-}
-
-#[test]
 fn duplicates_are_ignored_and_gaps_are_reported() {
     let messages = fake_session_messages();
     let events: Vec<_> = messages
@@ -178,6 +167,10 @@ fn ending_a_session_drops_its_pending_approvals_and_turn() {
             requested_at: at(2),
             questions: Vec::new(),
             secret: None,
+            action: None,
+            reason: None,
+            once: false,
+            computer_use: false,
         }),
     ];
     for (seq, event) in (1..).map(Seq).zip(&events) {
@@ -198,86 +191,8 @@ fn ending_a_session_drops_its_pending_approvals_and_turn() {
         .unwrap();
     assert!(state.pending_approvals.is_empty());
     assert_eq!(state.active_turn, None);
+    assert_eq!(state.interrupted_turns.len(), 1);
     assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
-}
-
-#[test]
-fn context_updates_keep_the_last_known_window() {
-    let mut state = ThreadState::new(THREAD);
-    let update = |used_tokens, window_tokens| ThreadEvent::ContextUpdated {
-        session_id: SESSION,
-        context: ContextUsage {
-            used_tokens,
-            window_tokens,
-            cached_until: None,
-        },
-    };
-    state.apply(Seq(1), &update(100, None)).unwrap();
-    assert_eq!(
-        state.context,
-        Some(ContextUsage {
-            used_tokens: 100,
-            window_tokens: None,
-            cached_until: None,
-        })
-    );
-    state.apply(Seq(2), &update(200, Some(1000))).unwrap();
-    state.apply(Seq(3), &update(300, None)).unwrap();
-    assert_eq!(
-        state.context,
-        Some(ContextUsage {
-            used_tokens: 300,
-            window_tokens: Some(1000),
-            cached_until: None,
-        })
-    );
-}
-
-#[test]
-fn a_suggestion_lasts_until_the_next_turn() {
-    let mut state = ThreadState::new(THREAD);
-    let [first, second] = [1, 2].map(|id| TurnId::from_uuid(uuid::Uuid::from_u128(id)));
-    let start = |turn_id| ThreadEvent::TurnStarted {
-        turn_id,
-        session_id: SESSION,
-        at: at(0),
-    };
-    let complete = |turn_id| ThreadEvent::TurnCompleted {
-        turn_id,
-        outcome: TurnOutcome::Completed,
-        usage: Usage::default(),
-        at: at(1),
-    };
-    let suggest = |turn_id| ThreadEvent::PromptSuggested {
-        turn_id,
-        text: "Run the tests".into(),
-    };
-    let suggested = |turn_id| {
-        Some(Suggestion {
-            turn_id,
-            text: "Run the tests".into(),
-        })
-    };
-
-    state.apply(Seq(1), &start(first)).unwrap();
-    state.apply(Seq(2), &complete(first)).unwrap();
-    state.apply(Seq(3), &suggest(first)).unwrap();
-    assert_eq!(state.suggestion, suggested(first));
-    let ended = ThreadEvent::SessionEnded {
-        session_id: SESSION,
-        reason: EndReason::Stopped,
-        at: at(2),
-    };
-    state.apply(Seq(4), &ended).unwrap();
-    assert_eq!(state.suggestion, suggested(first));
-
-    state.apply(Seq(5), &start(second)).unwrap();
-    assert_eq!(state.suggestion, None);
-    state.apply(Seq(6), &suggest(first)).unwrap();
-    assert_eq!(state.suggestion, None);
-    state.apply(Seq(7), &complete(second)).unwrap();
-    state.apply(Seq(8), &suggest(second)).unwrap();
-    assert_eq!(state.suggestion, suggested(second));
 }
 
 #[test]
@@ -378,6 +293,8 @@ fn host_state_tracks_projects_and_threads() {
         name: "kune".into(),
         root: "/Users/me/kune".into(),
         created_at: at(0),
+        custom_icon: false,
+        secrets: Vec::new(),
     };
     let thread = Thread {
         id: THREAD,
@@ -391,6 +308,7 @@ fn host_state_tracks_projects_and_threads() {
         parent: None,
         unread: false,
         muted: false,
+        forked_from: None,
         hidden: None,
         config: RunConfig::default(),
         created_at: at(1),

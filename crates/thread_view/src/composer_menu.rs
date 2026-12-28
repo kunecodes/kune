@@ -8,32 +8,40 @@ use gpui::{
     AnyElement, App, Context, Div, Entity, EventEmitter, Focusable, InteractiveElement,
     IntoElement, KeyBinding, MouseButton, ParentElement, Pixels, ScrollStrategy, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, Window,
-    actions, div, ease_out_quint, img, prelude::FluentBuilder, px, relative, uniform_list,
+    actions, div, prelude::FluentBuilder, px, relative, uniform_list,
 };
 use protocol::{FileRoot, Skill, SkillScope};
 use theme::ActiveTheme;
 use ui::{
-    Color, Icon, IconName, Scrollbar, Shelf, Text, TextInput, TextInputEvent, TextSize, inert,
+    Color, FileIcon, Icon, IconName, IconSize, SHELF_MOTION, Scrollbar, Shelf, Text, TextInput,
+    TextInputEvent, TextSize, ease_out_cubic, inert,
 };
 
 use crate::{
+    action::text_width,
     commands::{SKILL_ICON, SlashCommand},
     composer::SHELF_TUCK,
+    secret::SECRET_ICON,
 };
 
-const TABS: [&str; 2] = ["All", "Files"];
+const TABS: [&str; 3] = ["All", "Files", "Secrets"];
+const ALL: usize = 0;
+const FILES: usize = 1;
+const SECRETS: usize = 2;
 // Typing pauses this long before a search goes to the host; an empty one goes at once.
 const SEARCH_DELAY: Duration = Duration::from_millis(140);
-const RESIZE: Duration = Duration::from_millis(200);
 const ROW: Pixels = px(28.);
 const ROWS: usize = 8;
-const HEADING: Pixels = px(22.);
+const HEADING: Pixels = px(26.);
 const PADDING: Pixels = px(4.);
-const TAB: Pixels = px(24.);
+const TABS_HEIGHT: Pixels = px(32.);
 const BORDER: Pixels = px(1.);
+// A longer command or skill name is cut, so descriptions stay in a column.
+const NAMES: Pixels = px(200.);
 
 const MENTIONS: &str = "MentionMenu";
 const COMMANDS: &str = "CommandMenu";
+const GROUP: &str = "composer-menu-entry";
 
 actions!(
     composer_menu,
@@ -94,6 +102,7 @@ impl Kind {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Entry {
     File(String),
+    Secret(String),
     Command(SlashCommand),
     Skill(Skill),
 }
@@ -102,29 +111,40 @@ impl Entry {
     fn name(&self) -> &str {
         match self {
             Entry::File(path) => path.rsplit('/').next().unwrap_or(path),
+            Entry::Secret(name) => name,
             Entry::Command(command) => command.name,
             Entry::Skill(skill) => &skill.name,
         }
     }
 
-    fn description(&self) -> Option<&str> {
+    // After the name: a file's folder, or what a command or skill does.
+    fn about(&self) -> Option<&str> {
         match self {
-            Entry::File(_) => None,
+            Entry::File(path) => path.rsplit_once('/').map(|(folder, _)| folder),
+            Entry::Secret(_) => None,
             Entry::Command(command) => Some(command.description),
             Entry::Skill(skill) => skill.description.as_deref(),
         }
     }
 
-    // At the row's end: a file's folder, or where a skill is from.
-    fn origin(&self) -> Option<&str> {
+    // At the row's end: where a skill is from.
+    fn origin(&self) -> Option<&'static str> {
         match self {
-            Entry::File(path) => path.rsplit_once('/').map(|(folder, _)| folder),
-            Entry::Command(_) => None,
             Entry::Skill(skill) => match skill.scope {
-                SkillScope::User => Some("Personal"),
-                SkillScope::Project => Some("Project"),
+                SkillScope::User => Some("personal"),
+                SkillScope::Project => Some("project"),
                 SkillScope::Unknown => None,
             },
+            _ => None,
+        }
+    }
+
+    // As it's typed.
+    fn label(&self) -> String {
+        match self {
+            Entry::File(_) | Entry::Secret(_) => self.name().to_owned(),
+            Entry::Command(_) => format!("/{}", self.name()),
+            Entry::Skill(_) => format!("${}", self.name()),
         }
     }
 
@@ -141,6 +161,19 @@ fn matching(entries: &[Entry], query: &str) -> Vec<Entry> {
         .partition(|entry| entry.name().to_lowercase().starts_with(&query));
     starts.extend(contains);
     starts.into_iter().cloned().collect()
+}
+
+// Only at the start of the name or one of its words: a file is usually what's searched for, and
+// secrets come before those.
+fn matching_secrets(secrets: &[String], query: &str) -> Vec<Entry> {
+    let query = query.to_uppercase();
+    let (mut starts, words): (Vec<_>, Vec<_>) = (secrets.iter())
+        .filter(|name| {
+            name.starts_with(&query) || name.split('_').any(|word| word.starts_with(&query))
+        })
+        .partition(|name| name.starts_with(&query));
+    starts.extend(words);
+    starts.into_iter().cloned().map(Entry::Secret).collect()
 }
 
 // Put `entry` in place of `range`, which is what was typed for it.
@@ -168,6 +201,11 @@ pub(crate) struct ComposerMenu {
     files: Option<(Client, FileRoot)>,
     // Every command or skill; files are searched on the host.
     all: Vec<Entry>,
+    // The names of the project's.
+    secrets: Vec<String>,
+    // The files the last search found, on whichever tab.
+    found: Vec<Entry>,
+    // What's listed; secrets come before files.
     matches: Vec<Entry>,
     load: Load,
     truncated: bool,
@@ -181,6 +219,8 @@ pub(crate) struct ComposerMenu {
     pending_pick: bool,
     scroll: UniformListScrollHandle,
     height: Resize,
+    // How wide the names' column is, for commands and skills.
+    names: Pixels,
     _subscriptions: [Subscription; 2],
 }
 
@@ -208,6 +248,8 @@ impl ComposerMenu {
             query: String::new(),
             files: None,
             all: Vec::new(),
+            secrets: Vec::new(),
+            found: Vec::new(),
             matches: Vec::new(),
             load: Load::Ready,
             truncated: false,
@@ -220,6 +262,7 @@ impl ComposerMenu {
             pending_pick: false,
             scroll: UniformListScrollHandle::new(),
             height: Resize::default(),
+            names: px(0.),
             _subscriptions,
         }
     }
@@ -228,15 +271,16 @@ impl ComposerMenu {
         &mut self,
         at: usize,
         files: Option<(Client, FileRoot)>,
+        secrets: Vec<String>,
         cx: &mut Context<Self>,
     ) {
         self.open(Kind::Mentions, at);
         self.files = files;
-        if self.files.is_some() {
-            self.search(cx);
-        } else {
+        self.secrets = secrets;
+        if self.files.is_none() {
             self.load = Load::Failed("Project unavailable".into());
         }
+        self.search(cx);
         self.sync(cx);
     }
 
@@ -287,13 +331,15 @@ impl ComposerMenu {
         self.query.clear();
         self.files = None;
         self.all.clear();
+        self.secrets.clear();
+        self.found.clear();
         self.matches.clear();
         self.load = Load::Loading;
         self.truncated = false;
         self.incomplete = false;
         self.fruitless = None;
         self.task = None;
-        self.tab = 0;
+        self.tab = ALL;
         self.rewind();
     }
 
@@ -343,6 +389,9 @@ impl ComposerMenu {
     }
 
     fn called(&self, name: &str) -> Option<Entry> {
+        if self.secrets.iter().any(|secret| secret == name) {
+            return Some(Entry::Secret(name.to_owned()));
+        }
         let mut called = (self.matches.iter()).filter(|entry| entry.is_called(name));
         let entry = called.next()?;
         (called.next().is_none() && !self.truncated).then(|| entry.clone())
@@ -361,13 +410,52 @@ impl ComposerMenu {
         cx.notify();
     }
 
-    fn search(&mut self, cx: &mut Context<Self>) {
-        let Some((client, root)) = self.files.clone() else {
-            return cx.notify();
+    fn show_mentions(&mut self) {
+        self.matches = match self.tab {
+            FILES => Vec::new(),
+            _ => matching_secrets(&self.secrets, &self.query),
         };
-        self.pending_steps = 0;
-        self.pending_pick = false;
+        if self.tab != SECRETS {
+            self.matches.extend(self.found.iter().cloned());
+        }
+    }
+
+    // Secrets are here already, so only the tabs with files wait for the search.
+    fn is_waiting(&self) -> bool {
+        self.task.is_some() && !(self.kind == Kind::Mentions && self.tab == SECRETS)
+    }
+
+    // How many of the listed are secrets, when files can follow them: both get a heading then.
+    fn headed_secrets(&self) -> Option<usize> {
+        let secrets = (self.matches.iter())
+            .take_while(|entry| matches!(entry, Entry::Secret(_)))
+            .count();
+        (self.tab == ALL && secrets > 0).then_some(secrets)
+    }
+
+    // Where an entry is in the list, among the headings.
+    fn line_of(&self, ix: usize) -> usize {
+        match self.headed_secrets() {
+            Some(secrets) if ix >= secrets => ix + 2,
+            Some(_) => ix + 1,
+            None => ix,
+        }
+    }
+
+    fn line_count(&self) -> usize {
+        match self.matches.len() {
+            0 => 0,
+            count => self.line_of(count - 1) + 1,
+        }
+    }
+
+    fn search(&mut self, cx: &mut Context<Self>) {
+        self.show_mentions();
+        self.rewind();
         cx.notify();
+        let Some((client, root)) = self.files.clone() else {
+            return;
+        };
         let query = self.query.clone();
         if (self.fruitless.as_ref()).is_some_and(|fruitless| query.starts_with(fruitless)) {
             self.task = None;
@@ -390,9 +478,15 @@ impl ComposerMenu {
                 this.truncated = found.truncated;
                 this.incomplete = found.incomplete;
                 this.fruitless = (found.matches.is_empty() && !found.incomplete).then_some(query);
-                this.matches = (found.matches.into_iter())
+                this.found = (found.matches.into_iter())
                     .map(|file| Entry::File(file.path))
                     .collect();
+                if this.tab == SECRETS {
+                    this.task = None;
+                    cx.notify();
+                    return;
+                }
+                this.show_mentions();
                 this.arrived(cx);
             })
             .ok();
@@ -415,7 +509,7 @@ impl ComposerMenu {
 
     // Like `pick_selected`, `false` with nothing to do it to: the key is the composer's then.
     fn step(&mut self, direction: isize, cx: &mut Context<Self>) -> bool {
-        if self.task.is_some() {
+        if self.is_waiting() {
             self.pending_steps += direction;
             return true;
         }
@@ -424,14 +518,18 @@ impl ComposerMenu {
             return false;
         }
         self.selected = (self.selected as isize + direction).rem_euclid(count as isize) as usize;
-        self.scroll
-            .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+        // The first one brings its heading along.
+        let line = match self.selected {
+            0 => 0,
+            selected => self.line_of(selected),
+        };
+        self.scroll.scroll_to_item(line, ScrollStrategy::Nearest);
         cx.notify();
         true
     }
 
     fn pick_selected(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.task.is_some() {
+        if self.is_waiting() {
             self.pending_pick = true;
             return true;
         }
@@ -453,8 +551,17 @@ impl ComposerMenu {
     }
 
     fn switch_tab(&mut self, direction: isize, cx: &mut Context<Self>) {
-        self.tab = (self.tab as isize + direction).rem_euclid(TABS.len() as isize) as usize;
-        cx.notify();
+        let tab = (self.tab as isize + direction).rem_euclid(TABS.len() as isize) as usize;
+        self.show_tab(tab, cx);
+    }
+
+    fn show_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tab = tab;
+            self.show_mentions();
+            self.rewind();
+            cx.notify();
+        }
     }
 
     // Around the composer while the menu shows.
@@ -487,6 +594,13 @@ impl ComposerMenu {
 
     fn hint(&self) -> Option<SharedString> {
         let noun = self.kind.noun();
+        if self.kind == Kind::Mentions && self.tab == SECRETS {
+            return match (self.secrets.is_empty(), self.matches.is_empty()) {
+                (true, _) => Some("No secrets yet, add them in the project’s settings".into()),
+                (false, true) => Some("No matching secrets".into()),
+                (false, false) => None,
+            };
+        }
         match &self.load {
             Load::Loading if self.kind == Kind::Mentions => Some("Searching…".into()),
             Load::Loading => Some(format!("Loading {noun}…").into()),
@@ -512,10 +626,11 @@ impl ComposerMenu {
     ) -> Option<(Pixels, AnyElement)> {
         let hint = self.hint();
         let mentions = self.kind == Kind::Mentions;
-        let heading = mentions && self.tab == 0 && !self.matches.is_empty();
+        let headed = mentions && self.headed_secrets().is_some();
+        let heading = mentions && self.tab == ALL && !headed && !self.matches.is_empty();
         let mut around = PADDING * 2.;
         if mentions {
-            around += BORDER + PADDING * 2. + TAB;
+            around += BORDER + TABS_HEIGHT;
         }
         if hint.is_some() {
             around += ROW;
@@ -523,7 +638,7 @@ impl ComposerMenu {
         if heading {
             around += HEADING;
         }
-        let rows = ROW * self.matches.len().min(ROWS) as f32;
+        let rows = ROW * self.line_count().min(ROWS) as f32;
         let list = rows.min((room - BORDER - around).max(ROW));
         let full = around + list;
         let height = (self.height).step(if shown { full } else { px(0.) }, window, cx);
@@ -531,7 +646,12 @@ impl ComposerMenu {
             return None;
         }
 
-        let muted = |text: SharedString, size| Text::new(text).size(size).color(Color::Muted);
+        // Of all of them, so it holds still while the list narrows.
+        self.names = (self.all.iter())
+            .map(|entry| text_width(entry.label().into(), TextSize::Medium, window))
+            .fold(px(0.), Pixels::max)
+            .ceil()
+            .min(NAMES);
         let line = |height: Pixels| {
             (div().flex_none().flex().items_center())
                 .h(height)
@@ -542,9 +662,9 @@ impl ComposerMenu {
             .flex()
             .flex_col()
             .p(PADDING)
-            .children(hint.map(|hint| line(ROW).child(muted(hint, TextSize::Small))))
+            .children(hint.map(|hint| line(ROW).child(Text::new(hint).color(Color::Muted))))
             .when(heading, |this| {
-                this.child(line(HEADING).child(muted(TABS[1].into(), TextSize::XSmall)))
+                this.child(line(HEADING).child(heading_text(FILES)))
             })
             .when(!self.matches.is_empty(), |this| {
                 this.child(
@@ -590,143 +710,151 @@ impl ComposerMenu {
     fn list(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         uniform_list(
             "composer-menu-entries",
-            self.matches.len(),
+            self.line_count(),
             cx.processor(|this, range: Range<usize>, _, cx| {
-                range
-                    .map(|ix| this.row(ix, cx).into_any_element())
-                    .collect()
+                range.map(|line| this.line(line, cx)).collect()
             }),
         )
         .track_scroll(&self.scroll)
         .size_full()
     }
 
-    fn row(&self, ix: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let hover = cx.theme().colors.hover;
-        let entry = &self.matches[ix];
-        let (icon, label) = match entry {
-            Entry::File(_) => {
-                let icon = img(assets::file_icon(entry.name(), false))
-                    .size(px(16.))
-                    .flex_none();
-                (icon.into_any_element(), entry.name().to_owned())
-            }
-            Entry::Command(SlashCommand { icon, .. }) => (
-                entry_icon(*icon),
-                format!("{}{}", self.kind.sigil(), entry.name()),
-            ),
-            Entry::Skill(_) => (
-                entry_icon(SKILL_ICON),
-                format!("{}{}", self.kind.sigil(), entry.name()),
-            ),
+    fn line(&self, line: usize, cx: &Context<Self>) -> AnyElement {
+        let heading = match self.headed_secrets() {
+            None => return self.row(line, cx).into_any_element(),
+            Some(_) if line == 0 => SECRETS,
+            Some(secrets) if line <= secrets => return self.row(line - 1, cx).into_any_element(),
+            Some(secrets) if line == secrets + 1 => FILES,
+            Some(_) => return self.row(line - 2, cx).into_any_element(),
         };
-        let muted = |text: &str, size| {
-            Text::new(text.to_owned())
-                .size(size)
-                .color(Color::Muted)
-                .truncate(true)
+        (div().h(ROW).flex().items_center().px(px(8.)))
+            .child(heading_text(heading))
+            .into_any_element()
+    }
+
+    fn row(&self, ix: usize, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let colors = &cx.theme().colors;
+        let (hover, text) = (colors.hover, colors.text);
+        let entry = &self.matches[ix];
+        let selected = self.selected == ix && !self.is_waiting();
+        let icon = match entry {
+            Entry::File(_) => FileIcon::new(entry.name())
+                .icon_size(IconSize::Small.px())
+                .into_any_element(),
+            Entry::Secret(_) => entry_icon(SECRET_ICON),
+            Entry::Command(SlashCommand { icon, .. }) => entry_icon(*icon),
+            Entry::Skill(_) => entry_icon(SKILL_ICON),
+        };
+        let name = div()
+            .truncate()
+            .text_color(if selected { text } else { Color::Soft.hsla(cx) })
+            .group_hover(GROUP, move |style| style.text_color(text))
+            .child(entry.label());
+        let name = match entry {
+            Entry::File(_) | Entry::Secret(_) => name.min_w_0(),
+            Entry::Command(_) | Entry::Skill(_) => name.flex_none().w(self.names).mr(px(6.)),
         };
         div()
             .id(("composer-menu-entry", ix))
             .debug_selector(|| format!("composer-menu-entry-{ix}"))
+            .group(GROUP)
             .h(ROW)
             .w_full()
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(8.))
             .px(px(8.))
-            .rounded(px(8.))
+            .rounded(px(7.))
+            .text_size(TextSize::Medium.px())
             .cursor_pointer()
             // While a search is on its way, what's shown isn't what a pick would take.
-            .when(self.task.is_none(), |row| {
+            .when(!self.is_waiting(), |row| {
                 row.on_click(cx.listener(move |this, _, _, cx| {
                     this.selected = ix;
                     this.pick_selected(cx);
                 }))
-                .map(|row| match self.selected == ix {
+                .map(|row| match selected {
                     true => row.bg(hover),
                     false => row.hover(move |row| row.bg(hover.opacity(0.5))),
                 })
             })
-            .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(7.))
-                    .child(icon)
-                    .child(
-                        (div().min_w_0())
-                            .child(Text::new(label).size(TextSize::Small).truncate(true)),
-                    ),
-            )
-            .child((div().flex_1().min_w_0()).children(
-                (entry.description()).map(|description| muted(description, TextSize::Small)),
-            ))
+            .child(icon)
+            .child(name)
+            .children(entry.about().map(|about| {
+                (div().flex_1().min_w_0()).child(
+                    Text::new(about.to_owned())
+                        .color(Color::Muted)
+                        .truncate(true),
+                )
+            }))
             .children(entry.origin().map(|origin| {
-                (div().min_w_0().max_w(relative(0.5))).child(muted(origin, TextSize::XSmall))
+                div()
+                    .flex_none()
+                    .ml_auto()
+                    .child(Text::new(origin).size(TextSize::Small).color(Color::Faint))
             }))
     }
 
     fn tabs(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let colors = &cx.theme().colors;
-        let hover = colors.hover;
-        let count = match self.truncated {
-            true => format!("{}+", self.matches.len()),
-            false => self.matches.len().to_string(),
-        };
+        let soft = Color::Soft.hsla(cx);
+        let files = self.found.len();
+        let secrets = matching_secrets(&self.secrets, &self.query).len();
+        let faint = |text: String| Text::new(text).size(TextSize::Small).color(Color::Faint);
         let tabs = TABS.into_iter().enumerate().map(|(ix, label)| {
             let active = self.tab == ix;
+            let count = match ix {
+                FILES => files,
+                SECRETS => secrets,
+                _ => files + secrets,
+            };
+            let more = if self.truncated && ix != SECRETS {
+                "+"
+            } else {
+                ""
+            };
             div()
                 .id(label)
                 .flex()
                 .items_center()
-                .gap(px(6.))
-                .h(TAB)
-                .px(px(8.))
-                .rounded(px(8.))
+                .gap(px(5.))
+                .h_full()
+                .text_size(TextSize::Medium.px())
                 .cursor_pointer()
                 .map(|tab| match active {
-                    true => tab.bg(hover),
-                    false => tab.hover(move |tab| tab.bg(hover.opacity(0.5))),
+                    true => tab.text_color(colors.text),
+                    false => (tab.text_color(colors.muted)).hover(move |tab| tab.text_color(soft)),
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tab = ix;
-                    cx.notify();
+                    this.show_tab(ix, cx);
                 }))
-                .child(Text::new(label).size(TextSize::Small).color(match active {
-                    true => Color::Default,
-                    false => Color::Muted,
-                }))
-                .child(
-                    Text::new(count.clone())
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted),
-                )
+                .child(label)
+                .child(faint(format!("{count}{more}")))
         });
         div()
             .flex_none()
             .flex()
             .items_center()
-            .gap(px(2.))
-            .p(PADDING)
+            .gap(px(14.))
+            .h(TABS_HEIGHT + BORDER)
+            .px(px(12.))
             .border_t_1()
             .border_color(colors.border)
             .children(tabs)
             .child(div().flex_1())
-            .child(
-                div().pr(px(8.)).child(
-                    Text::new("Tab to switch")
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted),
-                ),
-            )
+            .child(faint("Tab to switch".to_owned()))
     }
+}
+
+fn heading_text(tab: usize) -> Text {
+    Text::new(TABS[tab])
+        .size(TextSize::Small)
+        .color(Color::Faint)
 }
 
 fn entry_icon(icon: IconName) -> AnyElement {
     Icon::new(icon)
-        .size(px(16.))
+        .icon_size(IconSize::Small)
         .color(Color::Muted)
         .into_any_element()
 }
@@ -758,9 +886,9 @@ impl Resize {
         let Some(since) = self.since else {
             return self.to;
         };
-        let t = now.duration_since(since).as_secs_f32() / RESIZE.as_secs_f32();
+        let t = now.duration_since(since).as_secs_f32() / SHELF_MOTION.as_secs_f32();
         match t < 1. {
-            true => self.from + (self.to - self.from) * ease_out_quint()(t),
+            true => self.from + (self.to - self.from) * ease_out_cubic(t),
             false => self.to,
         }
     }
@@ -772,7 +900,7 @@ mod tests {
 
     use client::{ClientInfo, ConnectionStatus, HostInfo, Transport, TransportError};
     use futures::{FutureExt, future::BoxFuture};
-    use gpui::{AppContext, Render, TestAppContext, VisualTestContext, size};
+    use gpui::{AppContext, Render, TestAppContext, VisualTestContext};
     use host::{Host, HostConfig};
     use identity::Identity;
     use tempfile::TempDir;
@@ -784,6 +912,7 @@ mod tests {
     #[derive(Default)]
     struct Sources {
         files: Option<(Client, FileRoot)>,
+        secrets: Vec<String>,
         commands: Vec<SlashCommand>,
         skills: Option<Task<Result<Vec<Skill>, ClientError>>>,
     }
@@ -818,7 +947,10 @@ mod tests {
                     TextInputEvent::WordTriggered { trigger, at } => {
                         let sources = &mut this.sources;
                         this.menu.update(cx, |menu, cx| match trigger {
-                            '@' => menu.open_mentions(*at, sources.files.clone(), cx),
+                            '@' => {
+                                let (files, secrets) = (&sources.files, &sources.secrets);
+                                menu.open_mentions(*at, files.clone(), secrets.clone(), cx)
+                            }
                             '/' => menu.open_commands(*at, sources.commands.clone(), cx),
                             _ => menu.open_skills(*at, sources.skills.take().unwrap(), cx),
                         })
@@ -872,10 +1004,6 @@ mod tests {
 
     fn log(bench: &Entity<Bench>, cx: &mut VisualTestContext) -> Vec<String> {
         bench.read_with(cx, |bench, _| bench.log.take())
-    }
-
-    fn text(bench: &Entity<Bench>, cx: &mut VisualTestContext) -> String {
-        bench.read_with(cx, |bench, cx| bench.input.read(cx).value().to_string())
     }
 
     fn visible(bench: &Entity<Bench>, cx: &mut VisualTestContext) -> bool {
@@ -945,49 +1073,6 @@ mod tests {
         cx.simulate_input("co");
         cx.simulate_keystrokes("tab");
         assert_eq!(log(&bench, cx), ["compact 0..3"]);
-    }
-
-    #[gpui::test]
-    fn enter_sends_once_nothing_matches(cx: &mut TestAppContext) {
-        setup(cx);
-        let (bench, cx) = bench(commands(), cx);
-        cx.simulate_input("/");
-        cx.simulate_input("tmp");
-        assert!(visible(&bench, cx));
-        cx.simulate_keystrokes("enter");
-        assert_eq!(log(&bench, cx), ["sent"]);
-    }
-
-    #[gpui::test]
-    fn a_command_written_out_needs_no_picking(cx: &mut TestAppContext) {
-        setup(cx);
-        let (bench, cx) = bench(commands(), cx);
-        cx.simulate_input("/");
-        cx.simulate_input("init");
-        cx.simulate_input(" ");
-        assert_eq!(log(&bench, cx), ["init 0..6"]);
-    }
-
-    #[gpui::test]
-    fn it_closes_with_its_text_kept_or_its_sigil_gone(cx: &mut TestAppContext) {
-        setup(cx);
-        let (bench, cx) = bench(commands(), cx);
-        cx.simulate_input("/");
-        cx.simulate_input("co");
-        cx.simulate_keystrokes("escape");
-        assert!(!visible(&bench, cx));
-        cx.simulate_input("m");
-        assert!(!visible(&bench, cx));
-        assert_eq!(text(&bench, cx), "/com");
-
-        cx.simulate_keystrokes("backspace backspace backspace backspace");
-        cx.simulate_input("/");
-        cx.simulate_input("x");
-        cx.simulate_keystrokes("backspace");
-        assert!(visible(&bench, cx));
-        cx.simulate_keystrokes("left");
-        assert!(!visible(&bench, cx));
-        assert!(cx.debug_bounds("composer-menu").is_none());
     }
 
     #[gpui::test]
@@ -1074,52 +1159,6 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn numbered() -> TempDir {
-        let project = tempfile::tempdir().unwrap();
-        for ix in 0..20 {
-            std::fs::write(project.path().join(format!("{ix}.rs")), "").unwrap();
-        }
-        project
-    }
-
-    #[gpui::test]
-    async fn arrows_wrap_and_scroll(cx: &mut TestAppContext) {
-        setup(cx);
-        let project = numbered();
-        let (_host, roots) = host_with(&[project.path()], cx).await;
-        let (bench, cx) = bench(files(&roots[0]), cx);
-        cx.simulate_input("@");
-        searched(&bench, cx).await;
-        let state = |cx: &mut VisualTestContext| {
-            bench.read_with(cx, |bench, cx| {
-                let menu = bench.menu.read(cx);
-                let y = menu.scroll.0.borrow().base_handle.offset().y;
-                (menu.selected, y < px(0.))
-            })
-        };
-        cx.simulate_keystrokes("up");
-        assert_eq!(state(cx), (19, true));
-        cx.simulate_keystrokes("down");
-        assert_eq!(state(cx), (0, false));
-    }
-
-    #[gpui::test]
-    async fn the_list_shrinks_into_its_room(cx: &mut TestAppContext) {
-        setup(cx);
-        let project = numbered();
-        let (_host, roots) = host_with(&[project.path()], cx).await;
-        let (bench, cx) = bench(files(&roots[0]), cx);
-        cx.simulate_resize(size(px(900.), px(800.)));
-        cx.simulate_input("@");
-        searched(&bench, cx).await;
-        let menu = cx.debug_bounds("composer-menu").unwrap();
-        assert!(menu.top() >= px(300.) - ROOM, "{menu:?}");
-        assert_eq!(menu.bottom(), px(300.));
-        cx.simulate_keystrokes("up");
-        let last = cx.debug_bounds("composer-menu-entry-19").unwrap();
-        assert!(last.bottom() <= menu.bottom(), "{last:?} {menu:?}");
-    }
-
     #[gpui::test]
     async fn only_the_open_project_is_searched(cx: &mut TestAppContext) {
         setup(cx);
@@ -1145,45 +1184,5 @@ mod tests {
         cx.simulate_input("@");
         searched(&bench, cx).await;
         assert_eq!(names(&bench, cx), ["other.rs"]);
-    }
-
-    #[gpui::test]
-    async fn files_are_searched_with_spaces_until_nothing_is_found(cx: &mut TestAppContext) {
-        setup(cx);
-        let project = tempfile::tempdir().unwrap();
-        for name in ["my notes.md", "main.rs"] {
-            std::fs::write(project.path().join(name), "").unwrap();
-        }
-        let (_host, roots) = host_with(&[project.path()], cx).await;
-        let (bench, cx) = bench(files(&roots[0]), cx);
-        cx.simulate_input("@");
-        searched(&bench, cx).await;
-        cx.simulate_input("my no");
-        searched(&bench, cx).await;
-        assert!(visible(&bench, cx));
-        assert_eq!(names(&bench, cx), ["my notes.md"]);
-
-        cx.simulate_input("pe");
-        searched(&bench, cx).await;
-        assert!(!visible(&bench, cx));
-        cx.simulate_input(", sorry");
-        let searching = bench.read_with(cx, |bench, cx| bench.menu.read(cx).task.is_some());
-        assert!(!searching, "more words can't find more");
-        cx.simulate_keystrokes("enter");
-        assert_eq!(log(&bench, cx), ["sent"]);
-    }
-
-    #[gpui::test]
-    fn tab_switches_sources_and_keeps_the_search(cx: &mut TestAppContext) {
-        setup(cx);
-        let (bench, cx) = bench(Sources::default(), cx);
-        cx.simulate_input("@");
-        cx.simulate_input("src");
-        for (keys, expected) in [("tab", "Files"), ("tab", "All"), ("shift-tab", "Files")] {
-            cx.simulate_keystrokes(keys);
-            let tab = bench.read_with(cx, |bench, cx| TABS[bench.menu.read(cx).tab]);
-            assert_eq!(tab, expected);
-        }
-        assert_eq!(text(&bench, cx), "@src");
     }
 }

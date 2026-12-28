@@ -214,16 +214,20 @@ fn small(text: SharedString) -> Text {
     Text::new(text).size(TextSize::XSmall).color(Color::Muted)
 }
 
-pub(crate) fn thread_title(view: &ThreadView, selected: bool) -> AnyElement {
+pub(crate) fn title_color(view: &ThreadView, selected: bool) -> Color {
     let calls = matches!(
         view.signal,
         Some(Signal::Unread | Signal::Waiting | Signal::Failed)
     );
-    let color = match selected || calls {
+    match selected || calls {
         true => Color::Default,
         false => Color::Muted,
-    };
-    label(view.title.clone(), color)
+    }
+}
+
+pub(crate) fn thread_title(view: &ThreadView, selected: bool) -> AnyElement {
+    let title = label(view.title.clone(), title_color(view, selected));
+    div().min_w_0().child(title).into_any_element()
 }
 
 // `actions` take the place of the status and time while the row is hovered.
@@ -268,11 +272,18 @@ pub(crate) fn thread_content(
             // Holds its line when there's nothing on it, so every time is on the second.
             .when(two_lines, |this| this.h(ICON))
             .when(view.muted, |this| this.child(mark(IconName::BellOff)))
-            .when(view.remote, |this| this.child(mark(IconName::Devices)))
             .when(view.draft && !two_lines, |this| this.child(draft()))
             .children(first)
             .into_any_element(),
     };
+    let title = div()
+        .flex()
+        .items_center()
+        .gap(px(5.))
+        .child(title)
+        .when(view.remote, |this| {
+            this.child(div().flex_none().child(mark(IconName::Devices)))
+        });
     let text = div()
         .flex_1()
         .min_w_0()

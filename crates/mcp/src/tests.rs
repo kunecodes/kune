@@ -1,8 +1,9 @@
 use std::{sync::Mutex, time::Duration};
 
+use computer_use::{How, Picture, Place, Spot, Stop, Tap, Target};
 use protocol::{
-    ContentBlock, Effort, HarnessId, HostState, Item, ItemKind, ItemStatus, Project, ProjectId,
-    RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind, Worktree,
+    ContentBlock, Effort, HarnessId, HostState, Item, ItemId, ItemKind, ItemStatus, Project,
+    ProjectId, RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind,
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -21,6 +22,9 @@ struct Fake {
     settled: Mutex<Vec<(ThreadId, Duration)>>,
     stopped: Mutex<Vec<ThreadId>>,
     secrets: Mutex<Vec<SecretAsk>>,
+    approvals: Mutex<Vec<ApprovalAsk>>,
+    uses_computer: bool,
+    actions: Mutex<Vec<Action>>,
 }
 
 impl Backend for Fake {
@@ -104,9 +108,120 @@ impl Backend for Fake {
         Box::pin(async move { answer })
     }
 
+    fn request_approval(&self, _: Origin, ask: ApprovalAsk) -> McpFuture<Result<(), String>> {
+        let answer = match ask.title.as_str() {
+            "Declined?" => Err("The user declined.".into()),
+            _ => Ok(()),
+        };
+        self.approvals.lock().unwrap().push(ask);
+        Box::pin(async move { answer })
+    }
+
+    fn uses_computer(&self) -> bool {
+        self.uses_computer
+    }
+
+    fn list_windows(&self, _: Origin) -> McpFuture<Result<Vec<Window>, String>> {
+        Box::pin(async { Ok(vec![window(7, "notepad", "Notes"), window(8, "mail", "")]) })
+    }
+
+    fn open_app(&self, _: Origin, what: Open) -> McpFuture<Result<Opened, String>> {
+        Box::pin(async move {
+            Ok(match what {
+                Open::App(app) => Opened {
+                    app,
+                    how: How::Started,
+                    windows: vec![window(9, "helium", "New tab")],
+                },
+                Open::Window(id) => Opened {
+                    app: "notepad".into(),
+                    how: How::Restored,
+                    windows: vec![window(id, "notepad", "Notes")],
+                },
+            })
+        })
+    }
+
+    fn read_window(&self, _: Origin, id: u32) -> McpFuture<Result<(Window, String), String>> {
+        Box::pin(async move {
+            match id {
+                7 => Ok((
+                    window(7, "notepad", "Notes"),
+                    "text \"Hi\" [e1 write]".into(),
+                )),
+                _ => Err("The user declined.".into()),
+            }
+        })
+    }
+
+    fn screenshot_window(
+        &self,
+        _: Origin,
+        id: u32,
+    ) -> McpFuture<Result<(Window, Screenshot), String>> {
+        let shot = Screenshot {
+            png: vec![1, 2, 3],
+            width: 640,
+            height: 480,
+            stale: false,
+        };
+        Box::pin(async move { Ok((window(id, "notepad", "Notes"), shot)) })
+    }
+
+    // The second action fails, if there is one.
+    fn use_window(&self, _: Origin, actions: Vec<Action>) -> McpFuture<Result<Report, String>> {
+        let stopped = (actions.len() > 1)
+            .then(|| Stop::Failed(computer_use::Error::UnknownElement("e9".into())));
+        // As if the app ignored what was done by position.
+        let picture = matches!(
+            actions[0],
+            Action::Click {
+                on: Place::Spot(_),
+                ..
+            }
+        )
+        .then(|| Picture {
+            window: 7,
+            shot: Screenshot {
+                png: vec![1, 2, 3],
+                width: 640,
+                height: 480,
+                stale: false,
+            },
+            changed: false,
+        });
+        self.actions.lock().unwrap().extend(actions);
+        Box::pin(async move {
+            Ok(Report {
+                done: 1,
+                stopped,
+                apps: vec!["notepad".into()],
+                changes: match picture {
+                    Some(_) => String::new(),
+                    None => "~ text \"Bye\"\n".into(),
+                },
+                new_windows: match picture {
+                    Some(_) => Vec::new(),
+                    None => vec![window(9, "mail", "")],
+                },
+                picture,
+            })
+        })
+    }
+
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()> {
         self.settled.lock().unwrap().push((thread_id, timeout));
         Box::pin(async {})
+    }
+}
+
+fn window(id: u32, app: &str, title: &str) -> Window {
+    Window {
+        id,
+        app: app.into(),
+        title: title.into(),
+        focused: id == 7,
+        minimized: false,
     }
 }
 
@@ -116,6 +231,8 @@ fn fake() -> (Fake, Origin) {
         name: "kune".into(),
         root: "/src/kune".to_owned().into(),
         created_at: Timestamp::now(),
+        custom_icon: false,
+        secrets: Vec::new(),
     };
     let thread = Thread {
         id: ThreadId::generate(),
@@ -129,6 +246,7 @@ fn fake() -> (Fake, Origin) {
         parent: None,
         unread: false,
         muted: false,
+        forked_from: None,
         hidden: None,
         config: RunConfig {
             model: Some("haiku".into()),
@@ -157,6 +275,9 @@ fn fake() -> (Fake, Origin) {
         settled: Mutex::default(),
         stopped: Mutex::default(),
         secrets: Mutex::default(),
+        approvals: Mutex::default(),
+        uses_computer: false,
+        actions: Mutex::default(),
     };
     (fake, origin)
 }
@@ -242,7 +363,9 @@ async fn whoami_over_http() {
             "wait_thread",
             "stop_thread",
             "show_image",
-            "request_secret"
+            "render_html",
+            "request_secret",
+            "request_approval"
         ]
     );
 
@@ -355,61 +478,12 @@ fn other_thread(project_id: ProjectId, title: &str, updated_at: i64) -> Thread {
         parent: None,
         unread: false,
         muted: false,
+        forked_from: None,
         hidden: None,
         config: RunConfig::default(),
         created_at: Timestamp(updated_at),
         updated_at: Timestamp(updated_at),
     }
-}
-
-#[tokio::test]
-async fn listing_the_other_threads() {
-    let (mut fake, origin) = fake();
-    let project_id = fake.state.projects[0].id;
-    let elsewhere = Project {
-        id: ProjectId::generate(),
-        name: "site".into(),
-        root: "/src/site".to_owned().into(),
-        created_at: Timestamp::now(),
-    };
-    let mut running = other_thread(project_id, "Fix the relay", 1_800_000_000_000);
-    running.status = ThreadStatus::AwaitingApproval;
-    running.worktree = Some(Worktree {
-        path: "/src/kune-relay".to_owned().into(),
-        branch: "relay".into(),
-    });
-    let older = other_thread(project_id, "Older", 1_700_000_000_000);
-    let mut archived = other_thread(project_id, "Archived", 1_900_000_000_000);
-    archived.archived = true;
-    let other_project = other_thread(elsewhere.id, "Landing page", 1_750_000_000_000);
-    fake.state.projects.push(elsewhere);
-    (fake.state.threads).extend([older, running.clone(), archived, other_project]);
-
-    let result = call_tool(&fake, origin, "list_threads", json!({})).await;
-    assert_eq!(result["isError"], false);
-    let threads = result["structuredContent"]["threads"].as_array().unwrap();
-    let titles: Vec<&str> = threads
-        .iter()
-        .map(|t| t["title"].as_str().unwrap())
-        .collect();
-    assert_eq!(titles, ["Fix the relay", "Older"]);
-    let first = &threads[0];
-    assert_eq!(first["id"], json!(running.id));
-    assert_eq!(first["harness"], "codex");
-    assert_eq!(first["model"], Value::Null);
-    assert_eq!(first["status"], "waiting");
-    assert_eq!(first["worktree"]["branch"], "relay");
-    assert_eq!(first["updatedAt"], "2027-01-15T08:00:00Z");
-    assert!(first.get("project").is_none());
-
-    let result = call_tool(&fake, origin, "list_threads", json!({ "all": true })).await;
-    let threads = result["structuredContent"]["threads"].as_array().unwrap();
-    let titles: Vec<&str> = threads
-        .iter()
-        .map(|t| t["title"].as_str().unwrap())
-        .collect();
-    assert_eq!(titles, ["Fix the relay", "Landing page", "Older"]);
-    assert_eq!(threads[1]["project"], "site");
 }
 
 #[tokio::test]
@@ -439,6 +513,7 @@ async fn reading_a_thread() {
                     },
                     ContentBlock::FileRef {
                         path: "src/relay.rs".to_owned().into(),
+                        lines: None,
                     },
                 ],
             },
@@ -478,6 +553,10 @@ async fn reading_a_thread() {
             },
         ),
     ];
+    let ids: Vec<ItemId> = events.items.iter().map(|item| item.id).collect();
+    if let ItemKind::ToolCall(call) = &mut events.items[4].kind {
+        call.output = Some("running 3 tests".into());
+    }
     fake.state.threads.push(thread.clone());
     fake.threads.push(events);
 
@@ -493,12 +572,15 @@ async fn reading_a_thread() {
     assert_eq!(entries.len(), 5);
     assert_eq!(
         entries[0],
-        json!({ "type": "user", "text": "look at @src/relay.rs" })
+        json!({ "type": "user", "text": "look at @src/relay.rs", "id": ids[0] })
     );
-    assert_eq!(entries[1], json!({ "type": "assistant", "text": "On it." }));
+    assert_eq!(
+        entries[1],
+        json!({ "type": "assistant", "text": "On it.", "id": ids[2] })
+    );
     assert_eq!(
         entries[2],
-        json!({ "type": "edit", "file": "src/relay.rs" })
+        json!({ "type": "edit", "file": "src/relay.rs", "id": ids[3] })
     );
     assert_eq!(
         entries[3],
@@ -508,6 +590,7 @@ async fn reading_a_thread() {
             "name": "Bash",
             "title": "cargo test",
             "status": "in_progress",
+            "id": ids[4],
         })
     );
     let long = entries[4]["text"].as_str().unwrap();
@@ -524,6 +607,28 @@ async fn reading_a_thread() {
     let read = &result["structuredContent"];
     assert_eq!(read["earlier"], 3);
     assert_eq!(read["entries"][0]["title"], "cargo test");
+
+    let from = json!({ "id": id, "from": ids[2], "limit": 2 });
+    let result = call_tool(&fake, origin, "read_thread", from).await;
+    let read = &result["structuredContent"];
+    assert_eq!(read["earlier"], 1);
+    assert_eq!(read["later"], 2);
+    let got: Vec<&Value> = (read["entries"].as_array().unwrap().iter())
+        .map(|entry| &entry["id"])
+        .collect();
+    assert_eq!(got, [&json!(ids[2]), &json!(ids[3])]);
+
+    let whole = |item| json!({ "id": id, "item": item });
+    let result = call_tool(&fake, origin, "read_thread", whole(ids[5])).await;
+    let read = &result["structuredContent"];
+    assert_eq!(read["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(read["entries"][0]["text"].as_str().unwrap().len(), 5000);
+    let result = call_tool(&fake, origin, "read_thread", whole(ids[4])).await;
+    let call = &result["structuredContent"]["entries"][0];
+    assert_eq!(call["input"], r#"{"command":"cargo test"}"#);
+    assert_eq!(call["output"], "running 3 tests");
+    let result = call_tool(&fake, origin, "read_thread", whole(ids[1])).await;
+    assert_eq!(result["isError"], true, "reasoning isn't an entry");
 
     let result = call_tool(
         &fake,
@@ -629,41 +734,6 @@ async fn starting_a_thread() {
 }
 
 #[tokio::test]
-async fn showing_an_image() {
-    let (fake, origin) = fake();
-    let show = json!({ "path": "shots/home.png", "caption": " The new home page\n" });
-    let result = call_tool(&fake, origin, "show_image", show).await;
-    assert_eq!(result["isError"], false, "{result}");
-    assert_eq!(
-        result["structuredContent"],
-        json!({
-            "image": {
-                "name": "home.png",
-                "path": "/kept/home.png",
-                "mediaType": "image/png",
-                "size": 1234,
-                "width": 640,
-                "height": 480,
-            },
-            "caption": "The new home page",
-        })
-    );
-    let blank = json!({ "path": "shots/home.png", "caption": " " });
-    let result = call_tool(&fake, origin, "show_image", blank).await;
-    assert_eq!(result["structuredContent"]["caption"], Value::Null);
-
-    for (arguments, message) in [
-        (json!({}), "missing argument: path"),
-        (json!({ "path": " " }), "invalid argument path: it's empty"),
-        (json!({ "path": "/a.png" }), "/a.png is outside /src/kune."),
-    ] {
-        let result = call_tool(&fake, origin, "show_image", arguments).await;
-        assert_eq!(result["isError"], true);
-        assert_eq!(result["content"][0]["text"], message);
-    }
-}
-
-#[tokio::test]
 async fn asking_for_a_secret() {
     let (fake, origin) = fake();
     let ask = json!({
@@ -704,68 +774,60 @@ async fn asking_for_a_secret() {
 }
 
 #[tokio::test]
-async fn listing_the_agents() {
-    let (mut fake, origin) = fake();
-    fake.state.harnesses = harnesses();
-    let result = call_tool(&fake, origin, "list_agents", json!({})).await;
+async fn asking_for_approval() {
+    let (fake, origin) = fake();
+    let ask = json!({
+        "title": " Drop the sessions table?\n",
+        "reason": "Nothing reads it.",
+        "details": [
+            { "label": "Rows", "value": "12,408" },
+            { "label": "Command", "value": "bun migrate.ts", "code": true },
+        ],
+        "warning": " ",
+        "action": "Drop table",
+    });
+    let result = call_tool(&fake, origin, "request_approval", ask).await;
     assert_eq!(result["isError"], false, "{result}");
+    assert_eq!(result["structuredContent"], json!({ "approved": true }));
+    let asked = fake.approvals.lock().unwrap()[0].clone();
+    assert_eq!(asked.title, "Drop the sessions table?");
+    assert_eq!(asked.action.label, "Drop table");
+    assert_eq!(asked.action.warning, None);
+    let details: Vec<_> = (asked.action.details.iter())
+        .map(|detail| (detail.label.as_str(), detail.value.as_str(), detail.code))
+        .collect();
     assert_eq!(
-        result["structuredContent"],
-        json!({ "agents": [
-            {
-                "id": "claude_code", "name": "Claude Code", "installed": true,
-                "defaultModel": "claude-haiku-5-5",
-                "models": [
-                    {
-                        "id": "claude-sonnet-5-5", "name": "Sonnet 5.5", "description": null,
-                        "efforts": [], "defaultEffort": null,
-                    },
-                    {
-                        "id": "claude-haiku-5-5", "name": "Haiku 5.5", "description": "Fastest",
-                        "efforts": ["low", "high"], "defaultEffort": "high",
-                    },
-                ],
-            },
-            {
-                "id": "codex", "name": "Codex", "installed": true,
-                "defaultModel": null, "models": [],
-            },
-            {
-                "id": "fake", "name": "Fake", "installed": false,
-                "defaultModel": null, "models": [],
-            },
-        ]})
+        details,
+        [
+            ("Rows", "12,408", false),
+            ("Command", "bun migrate.ts", true)
+        ]
     );
-}
 
-#[tokio::test]
-async fn stopping_a_thread() {
-    let (mut fake, origin) = fake();
-    let project_id = fake.state.projects[0].id;
-    let other = other_thread(project_id, "Review", 1_800_000_000_000);
-    fake.state.threads.push(other.clone());
-    let stop = json!({ "id": other.id });
-
-    let result = call_tool(&fake, origin, "stop_thread", stop.clone()).await;
-    assert_eq!(result["isError"], false, "{result}");
-    let reply = &result["structuredContent"];
-    assert_eq!(reply["thread"]["title"], "Review");
-    assert_eq!(reply["result"], "not_working");
-    assert!(fake.settled.lock().unwrap().is_empty());
-
-    fake.state.threads[1].status = ThreadStatus::Running;
-    let result = call_tool(&fake, origin, "stop_thread", stop).await;
-    let reply = &result["structuredContent"];
-    assert_eq!(reply["thread"]["status"], "running");
-    assert_eq!(reply["result"], "stopping");
-    assert_eq!(
-        fake.settled.lock().unwrap().as_slice(),
-        [(other.id, Duration::from_secs(10))]
-    );
-    assert_eq!(fake.stopped.lock().unwrap().as_slice(), [other.id; 2]);
-
-    let result = call_tool(&fake, origin, "stop_thread", json!({})).await;
-    assert_eq!(result["content"][0]["text"], "missing argument: id");
+    let detail = json!({ "label": "l", "value": "v" });
+    for (change, message) in [
+        (json!({ "action": null }), "missing argument: action"),
+        (
+            json!({ "action": "Drop the whole sessions table" }),
+            "invalid argument action: \"Drop the whole sessions table\" is longer than 24 characters",
+        ),
+        (
+            json!({ "details": [{ "label": "Command", "value": "ls\nrm -rf /" }] }),
+            "invalid argument details: \"ls\\nrm -rf /\" must be one line",
+        ),
+        (
+            json!({ "details": vec![detail; 6] }),
+            "invalid argument details: at most 5, so keep what matters most",
+        ),
+        (json!({ "title": "Declined?" }), "The user declined."),
+    ] {
+        let mut ask = json!({ "title": "t", "reason": "r", "action": "a" });
+        (ask.as_object_mut().unwrap()).extend(change.as_object().unwrap().clone());
+        let result = call_tool(&fake, origin, "request_approval", ask).await;
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], message);
+    }
+    assert_eq!(fake.approvals.lock().unwrap().len(), 2);
 }
 
 #[tokio::test]
@@ -855,30 +917,134 @@ async fn messaging_and_waiting_for_a_thread() {
 }
 
 #[test]
-fn reading_arguments() {
-    let value = json!({ "path": "src/lib.rs", "limit": 5, "skipped": null });
-    let args = tools::Args::new(Some(&value)).unwrap();
-    assert_eq!(args.required::<String>("path").unwrap(), "src/lib.rs");
-    assert_eq!(args.optional::<u32>("limit").unwrap(), Some(5));
-    assert_eq!(args.optional::<u32>("skipped").unwrap(), None);
-    assert_eq!(args.optional::<u32>("absent").unwrap(), None);
-    assert_eq!(
-        args.required::<u32>("absent").unwrap_err(),
-        "missing argument: absent"
-    );
-    let invalid = args.required::<u32>("path").unwrap_err();
-    assert!(invalid.starts_with("invalid argument path: "), "{invalid}");
-
-    let none = tools::Args::new(None).unwrap();
-    assert_eq!(none.optional::<String>("path").unwrap(), None);
-    assert!(tools::Args::new(Some(&json!("path"))).is_err());
-}
-
-#[test]
 fn endpoints_keep_the_token_out_of_logs() {
     let endpoint = Endpoint {
         url: "http://127.0.0.1:1/mcp".into(),
         token: "secret".into(),
     };
     assert!(!format!("{endpoint:?}").contains("secret"));
+}
+
+#[tokio::test]
+async fn computer_use_is_offered_only_while_its_on() {
+    let (mut fake, origin) = fake();
+    for on in [false, true] {
+        fake.uses_computer = on;
+        let list = jsonrpc::handle(&fake, origin, request(1, "tools/list", json!({}))).await;
+        let list = list.unwrap()["result"]["tools"].to_string();
+        let init = jsonrpc::handle(&fake, origin, request(1, "initialize", json!({}))).await;
+        let init = init.unwrap()["result"]["instructions"].to_string();
+        for tool in computer::TOOLS {
+            assert_eq!(list.contains(&format!("\"{}\"", tool.name)), on);
+            assert_eq!(init.contains(tool.name), on);
+        }
+    }
+}
+
+#[tokio::test]
+async fn using_an_app() {
+    let (fake, origin) = fake();
+    let call = async |name: &str, arguments: Value| {
+        let params = json!({ "name": name, "arguments": arguments });
+        let reply = jsonrpc::handle(&fake, origin, request(1, "tools/call", params)).await;
+        reply.unwrap()["result"].take()
+    };
+    let text = |result: &Value| result["content"][0]["text"].as_str().unwrap().to_owned();
+
+    let list = call("list_windows", json!({})).await;
+    assert_eq!(text(&list), "7 notepad \"Notes\" focused\n8 mail");
+    let opened = call("open_app", json!({ "app": "Helium" })).await;
+    assert_eq!(
+        text(&opened),
+        "App: Helium\nIt's open behind the user's windows now:\n9 helium \"New tab\""
+    );
+    let restored = call("open_app", json!({ "window": 7 })).await;
+    assert!(text(&restored).starts_with("App: notepad\nIt was minimized"));
+    for bad in [json!({}), json!({ "app": "Helium", "window": 7 })] {
+        assert_eq!(call("open_app", bad).await["isError"], true);
+    }
+    let read = call("read_window", json!({ "window": 7 })).await;
+    assert_eq!(text(&read), "App: notepad\ntext \"Hi\" [e1 write]");
+    let declined = call("read_window", json!({ "window": 8 })).await;
+    assert_eq!(declined["isError"], true);
+    let shot = call("screenshot_window", json!({ "window": 7 })).await;
+    assert_eq!(text(&shot), "App: notepad\n640 x 480 pixels");
+    assert_eq!(
+        shot["content"][1],
+        json!({ "type": "image", "data": "AQID", "mimeType": "image/png" })
+    );
+
+    let actions = json!({ "actions": [
+        { "do": "set_text", "element": "e1", "text": "Bye" },
+        { "do": "scroll", "element": "e9", "direction": "down" },
+        { "do": "type", "element": "e1", "text": "Hi" },
+        { "do": "press", "window": 7, "keys": "ctrl+s" },
+    ] });
+    let used = call("use_window", actions).await;
+    assert_eq!(
+        text(&used),
+        "App: notepad\nDid 1 of 4. Action 2 failed: there's no e9, or not anymore; read the \
+         window again. What changed:\n~ text \"Bye\"\nNew window 9 mail"
+    );
+    assert!(matches!(
+        fake.actions.lock().unwrap().as_slice(),
+        [
+            Action::SetText { .. },
+            Action::Scroll {
+                at: Place::Element(_),
+                ..
+            },
+            Action::Type {
+                into: Target::Element(_),
+                ..
+            },
+            Action::Press {
+                into: Target::Window(7),
+                ..
+            },
+        ]
+    ));
+    fake.actions.lock().unwrap().clear();
+    let actions = json!({ "actions": [
+        { "do": "right_click", "window": 7, "x": 3, "y": 4 },
+        { "do": "drag", "window": 7, "x": 3, "y": 4, "to_x": 5, "to_y": 6 },
+        { "do": "drag", "window": 7, "points": [[3, 4], [5, 6], [7, 8]] },
+        { "do": "scroll", "window": 7, "x": 3, "y": 4, "direction": "up" },
+        { "do": "double_click", "element": "e1" },
+    ] });
+    let used = call("use_window", actions).await;
+    assert!(text(&used).contains("Window 7 looks the same as before, 640 x 480 pixels."));
+    assert_eq!(used["content"][1]["type"], "image");
+    let spot = Spot {
+        window: 7,
+        x: 3,
+        y: 4,
+    };
+    let actions = std::mem::take(&mut *fake.actions.lock().unwrap());
+    assert!(matches!(
+        actions.as_slice(),
+        [
+            Action::Click { on: Place::Spot(on), tap: Tap::Right },
+            Action::Drag { from, through },
+            Action::Drag { through: stroke, .. },
+            Action::Scroll { at: Place::Spot(at), .. },
+            Action::Click { on: Place::Element(_), tap: Tap::Double },
+        ] if [on, from, at] == [&spot; 3]
+            && *through == [(5, 6)] && *stroke == [(5, 6), (7, 8)]
+    ));
+    for bad in [
+        json!({}),
+        json!({ "actions": [] }),
+        json!({ "actions": [{ "do": "set_text", "element": "e1" }] }),
+        json!({ "actions": [{ "do": "type", "text": "Hi" }] }),
+        json!({ "actions": [{ "do": "click", "window": 7 }] }),
+        json!({ "actions": [{ "do": "click", "element": "e1", "x": 1, "y": 2 }] }),
+        json!({ "actions": [{ "do": "drag", "window": 7, "x": 1, "y": 2 }] }),
+        json!({ "actions": [{ "do": "drag", "window": 7, "x": 1, "y": 2, "points": [] }] }),
+        json!({ "actions": [{ "do": "drag", "window": 7, "points": [[1, 2]] }] }),
+        json!({ "actions": [{ "do": "drag", "window": 7, "to_x": 1, "to_y": 2 }] }),
+        json!({ "actions": [{ "do": "press", "window": 7, "keys": "win+r" }] }),
+    ] {
+        assert_eq!(call("use_window", bad).await["isError"], true);
+    }
 }

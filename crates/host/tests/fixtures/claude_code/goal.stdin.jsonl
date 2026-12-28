@@ -1,0 +1,2 @@
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"/goal The files one.txt and two.txt exist and you have shown their contents. Create exactly one file per turn, then end your turn."}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"/goal"}]}}

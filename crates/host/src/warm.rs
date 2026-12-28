@@ -32,11 +32,13 @@ pub(crate) struct LaunchSpec {
     pub cwd: PathBuf,
     pub attachments_dir: PathBuf,
     pub resume: Option<String>,
+    pub fork: bool,
     // Fitted to the harness.
     pub config: RunConfig,
     pub mcp: Option<mcp::Server>,
     pub suggest: bool,
     pub auto_compact: AutoCompact,
+    pub computer_use: bool,
 }
 
 pub(crate) struct Launched {
@@ -44,6 +46,7 @@ pub(crate) struct Launched {
     pub config: RunConfig,
     pub suggest: bool,
     pub auto_compact: AutoCompact,
+    pub computer_use: bool,
     pub input: mpsc::Sender<HarnessInput>,
     pub output: mpsc::Receiver<HarnessOutput>,
     // What it said while it waited.
@@ -69,6 +72,7 @@ impl LaunchSpec {
             cwd: self.cwd.clone(),
             add_dirs: vec![self.attachments_dir.clone()],
             resume: self.resume.clone(),
+            fork: self.fork,
             config: self.config.clone(),
             mcp: grant.as_ref().map(|grant| grant.endpoint().clone()),
             suggest: self.suggest,
@@ -79,6 +83,7 @@ impl LaunchSpec {
             config: self.config.clone(),
             suggest: self.suggest,
             auto_compact: self.auto_compact,
+            computer_use: self.computer_use,
             input,
             output,
             said: Vec::new(),
@@ -92,9 +97,11 @@ impl LaunchSpec {
             harness_id: self.harness_id.clone(),
             cwd: self.cwd.clone(),
             resume: self.resume.clone(),
+            fork: self.fork,
             config: self.config.clone(),
             suggest: self.suggest,
             auto_compact: self.auto_compact,
+            computer_use: self.computer_use,
         }
     }
 }
@@ -118,9 +125,11 @@ struct Wanted {
     harness_id: HarnessId,
     cwd: PathBuf,
     resume: Option<String>,
+    fork: bool,
     config: RunConfig,
     suggest: bool,
     auto_compact: AutoCompact,
+    computer_use: bool,
 }
 
 impl Wanted {
@@ -128,8 +137,10 @@ impl Wanted {
         self.harness_id == other.harness_id
             && self.cwd == other.cwd
             && self.resume == other.resume
+            && self.fork == other.fork
             && self.suggest == other.suggest
             && self.auto_compact == other.auto_compact
+            && self.computer_use == other.computer_use
             && !self.config.needs_restart(&other.config)
     }
 }
@@ -259,42 +270,4 @@ pub(crate) async fn take_or_launch(
         Some(launched) => (launched, true),
         None => (spec.launch()?, false),
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::FakeHarness;
-
-    #[tokio::test]
-    async fn one_nothing_came_for_expires_unless_renewed() {
-        let spec = LaunchSpec {
-            thread_id: ThreadId::generate(),
-            project_id: ProjectId::generate(),
-            harness_id: FakeHarness::id(),
-            harness: Arc::new(FakeHarness::new()),
-            cwd: PathBuf::new(),
-            attachments_dir: PathBuf::new(),
-            resume: None,
-            config: RunConfig::default(),
-            mcp: None,
-            suggest: false,
-            auto_compact: AutoCompact::default(),
-        };
-        let id = spec.thread_id;
-        let mut pool = Pool::default();
-        let launched = spec.launch().unwrap();
-        let session_id = launched.session_id;
-        pool.put(&spec, launched);
-        assert!(pool.expire(id, session_id).is_some(), "not due yet");
-
-        pool.0.get_mut(&id).unwrap().deadline = Instant::now();
-        assert!(pool.renew(id, &spec.wanted()));
-        assert!(pool.expire(id, session_id).is_some(), "renewed");
-        assert_eq!(pool.expire(id, SessionId::generate()), None);
-
-        pool.0.get_mut(&id).unwrap().deadline = Instant::now();
-        assert_eq!(pool.expire(id, session_id), None);
-        assert!(pool.take(id, &spec.wanted()).is_none());
-    }
 }

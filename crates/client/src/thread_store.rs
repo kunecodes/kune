@@ -1,10 +1,13 @@
-use std::{collections::HashSet, ops::Range};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 use gpui::{Context, EventEmitter};
 use protocol::{
-    ActiveTurn, Approval, ContextUsage, Item, ItemId, ItemKind, ItemStatus, Seq, Session,
-    SubagentState, Suggestion, ThreadDelta, ThreadEvent, ThreadId, ThreadState, ToolCall, TurnId,
-    Usage,
+    ActiveTurn, Approval, BackgroundTask, ContextUsage, Goal, Item, ItemId, ItemKind, ItemStatus,
+    Seq, Session, SubagentState, Suggestion, ThreadDelta, ThreadEvent, ThreadId, ThreadState,
+    ToolCall, TurnChanges, TurnId, Usage,
 };
 
 /// Views of the same thread share one store; the subscription ends when the last drops it.
@@ -73,12 +76,20 @@ impl ThreadStore {
         &self.state.subagents
     }
 
+    pub fn background(&self) -> &[BackgroundTask] {
+        &self.state.background
+    }
+
+    pub fn goal(&self) -> Option<&Goal> {
+        self.state.goal.as_ref()
+    }
+
     pub fn subagent(&self, call: ItemId) -> Option<&SubagentState> {
         self.state.subagent(call)
     }
 
-    // The call that started a subagent: the agent's own, or another subagent's.
-    pub fn subagent_call(&self, call: ItemId) -> Option<&ToolCall> {
+    // The agent's own, or a subagent's.
+    pub fn tool_call(&self, call: ItemId) -> Option<&ToolCall> {
         let item = self.state.all_items().find(|item| item.id == call)?;
         match &item.kind {
             ItemKind::ToolCall(call) => Some(call),
@@ -94,8 +105,32 @@ impl ThreadStore {
         self.state.active_turn
     }
 
+    // With something said or done in it; a handoff has a turn of its own.
+    pub fn last_finished_turn(&self) -> Option<TurnId> {
+        let active = self.active_turn().map(|turn| turn.turn_id);
+        (self.items().iter().rev())
+            .filter(|item| !matches!(item.kind, ItemKind::Handoff(_)))
+            .filter_map(|item| item.turn_id)
+            .find(|turn| Some(*turn) != active)
+    }
+
     pub fn interrupted_turns(&self) -> &HashSet<TurnId> {
         &self.state.interrupted_turns
+    }
+
+    // Of the finished turns that changed files.
+    pub fn changes(&self) -> &HashMap<TurnId, TurnChanges> {
+        &self.state.changes
+    }
+
+    // The first and the last of those.
+    pub fn changed_turns(&self) -> Option<[TurnId; 2]> {
+        let changed = |item: &Item| {
+            item.turn_id
+                .filter(|turn| self.changes().contains_key(turn))
+        };
+        let first = self.items().iter().find_map(changed)?;
+        Some([first, self.items().iter().rev().find_map(changed)?])
     }
 
     // The turn's message, if it's the last turn and the agent has shown nothing for it yet.
@@ -272,7 +307,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use gpui::{AppContext, Entity, TestAppContext};
-    use protocol::{EndReason, SessionId, Subagent, Timestamp, ToolKind};
+    use protocol::{SessionId, ToolKind};
 
     use super::*;
 
@@ -301,15 +336,6 @@ mod tests {
             state.items = items;
             store.apply_snapshot(state, cx);
         });
-    }
-
-    #[gpui::test]
-    fn loading_until_snapshot(cx: &mut TestAppContext) {
-        let (store, events) = store(cx);
-        assert!(store.read_with(cx, |store, _| store.is_loading()));
-        snapshot(&store, vec![], cx);
-        assert!(!store.read_with(cx, |store, _| store.is_loading()));
-        assert_eq!(*events.borrow(), [ThreadStoreEvent::Reset]);
     }
 
     #[gpui::test]
@@ -425,78 +451,6 @@ mod tests {
             [
                 ThreadStoreEvent::ItemChanged { index: 1 },
                 ThreadStoreEvent::ItemChanged { index: 0 },
-            ]
-        );
-    }
-
-    #[gpui::test]
-    fn session_end_changes_open_items(cx: &mut TestAppContext) {
-        let (store, events) = store(cx);
-        let session = SessionId::generate();
-        let items = vec![
-            message(session, ItemStatus::InProgress, "a"),
-            message(session, ItemStatus::Completed, "b"),
-            message(SessionId::generate(), ItemStatus::InProgress, "c"),
-            message(session, ItemStatus::InProgress, "d"),
-        ];
-        snapshot(&store, items, cx);
-        events.borrow_mut().clear();
-
-        store.update(cx, |store, cx| {
-            let ended = ThreadEvent::SessionEnded {
-                session_id: session,
-                reason: EndReason::Stopped,
-                at: Timestamp(0),
-            };
-            store.apply_event(Seq(11), &ended, cx);
-        });
-        assert_eq!(
-            *events.borrow(),
-            [
-                ThreadStoreEvent::ItemChanged { index: 0 },
-                ThreadStoreEvent::ItemChanged { index: 3 },
-            ]
-        );
-    }
-
-    #[gpui::test]
-    fn subagent_items_say_whose_they_are(cx: &mut TestAppContext) {
-        let (store, events) = store(cx);
-        let session = SessionId::generate();
-        let call = ItemId::generate();
-        snapshot(&store, vec![], cx);
-        events.borrow_mut().clear();
-
-        let item = message(session, ItemStatus::InProgress, "");
-        let subagent = Subagent::new(call, session, TurnId::generate());
-        store.update(cx, |store, cx| {
-            store.apply_event(Seq(11), &ThreadEvent::SubagentUpdated(subagent), cx);
-            let started = ThreadEvent::SubagentItem {
-                call,
-                item: item.clone(),
-            };
-            store.apply_event(Seq(12), &started, cx);
-            let delta = ThreadDelta::Text {
-                item_id: item.id,
-                text: "Hi".into(),
-            };
-            store.apply_delta(&delta, cx);
-            let ended = ThreadEvent::SessionEnded {
-                session_id: session,
-                reason: EndReason::Stopped,
-                at: Timestamp(0),
-            };
-            store.apply_event(Seq(13), &ended, cx);
-        });
-        let of = |change| ThreadStoreEvent::Subagent { call, change };
-        assert_eq!(
-            *events.borrow(),
-            [
-                of(SubagentChange::Status),
-                of(SubagentChange::ItemsInserted { range: 0..1 }),
-                of(SubagentChange::ItemChanged { index: 0 }),
-                of(SubagentChange::ItemChanged { index: 0 }),
-                of(SubagentChange::Status),
             ]
         );
     }

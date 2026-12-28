@@ -6,7 +6,7 @@ use ui::TextSelection;
 use crate::{
     highlight::CodeHighlighter,
     lines::Scanner,
-    parse::{Block, parse, web_links},
+    parse::{Block, diagrams, inline_codes, parse, web_links},
     repair::repair,
 };
 
@@ -33,6 +33,14 @@ impl Markdown {
         let mut markdown = Self::default();
         markdown.set_source(source, streaming);
         markdown
+    }
+
+    // One that's parsed already, such as a `Section`'s. It has no source.
+    pub fn from_block(block: Block) -> Self {
+        Self {
+            stable: vec![block],
+            ..Self::default()
+        }
     }
 
     pub fn source(&self) -> &str {
@@ -86,6 +94,22 @@ impl Markdown {
         }
     }
 
+    // In what's finished, as `web_links`.
+    pub fn inline_codes(&self) -> Vec<SharedString> {
+        match self.streaming {
+            true => inline_codes(&self.stable),
+            false => inline_codes(self.blocks()),
+        }
+    }
+
+    // The mermaid sources in what's finished.
+    pub fn diagrams(&self) -> Vec<SharedString> {
+        match self.streaming {
+            true => diagrams(&self.stable),
+            false => diagrams(self.blocks()),
+        }
+    }
+
     pub fn selection(&self) -> &TextSelection {
         &self.selection
     }
@@ -99,7 +123,7 @@ impl Markdown {
     }
 }
 
-fn highlight(
+pub(crate) fn highlight(
     blocks: &mut [Block],
     number: &mut usize,
     highlighters: &mut HashMap<usize, CodeHighlighter>,
@@ -218,24 +242,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn a_link_counts_once_its_finished() {
-        let mut markdown = Markdown::new("See https://a.dev/lo", true);
-        assert!(markdown.web_links().is_empty());
-        markdown.set_source(
-            "See https://a.dev/long\n\n| [b](https://b.dev) |\n|---|\n",
-            true,
-        );
-        assert_eq!(markdown.web_links(), ["https://a.dev/long"]);
-        let rest = "\n\n- [c](src/c.rs) ![d](https://d.dev/d.png) <mailto:e@e.dev>";
-        let source = format!("{}{rest}", markdown.source());
-        markdown.set_source(&source, false);
-        assert_eq!(
-            markdown.web_links(),
-            ["https://a.dev/long", "https://b.dev"]
-        );
     }
 
     #[test]

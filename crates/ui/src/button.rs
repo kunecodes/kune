@@ -1,14 +1,16 @@
 use std::mem;
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement, Interactivity,
-    IntoElement, ParentElement, Pixels, Refineable, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
-    transparent_black,
+    AnyElement, App, ClickEvent, Div, ElementId, FontWeight, Hsla, InteractiveElement,
+    Interactivity, IntoElement, ParentElement, Pixels, Refineable, RenderOnce, SharedString,
+    Stateful, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
+    prelude::FluentBuilder, px, transparent_black,
 };
 use theme::{ActiveTheme, ThemeColors};
 
-use crate::{Icon, IconName, IconSize, Tooltip, TooltipExt, spinner::spinning_icon};
+use crate::{
+    Icon, IconName, IconSize, Tooltip, TooltipExt, kbd::keys_text, spinner::spinning_icon,
+};
 
 const GROUP: &str = "ui-button";
 
@@ -114,6 +116,7 @@ impl ButtonVariant {
 }
 
 type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type DrawIcon = Box<dyn FnOnce(&dyn Fn(IconName) -> Icon) -> AnyElement>;
 
 #[derive(IntoElement)]
 pub struct Button {
@@ -122,7 +125,9 @@ pub struct Button {
     variant: ButtonVariant,
     size: ButtonSize,
     icon: Option<IconName>,
+    draw_icon: Option<DrawIcon>,
     icon_position: IconPosition,
+    keybinding: Option<SharedString>,
     disabled: bool,
     loading: bool,
     selected: bool,
@@ -138,7 +143,9 @@ impl Button {
             variant: ButtonVariant::default(),
             size: ButtonSize::default(),
             icon: None,
+            draw_icon: None,
             icon_position: IconPosition::default(),
+            keybinding: None,
             disabled: false,
             loading: false,
             selected: false,
@@ -167,8 +174,24 @@ impl Button {
         self
     }
 
+    // For an icon that's more than one: `draw` gets a function that makes icons in the button's
+    // size and colors.
+    pub(crate) fn icon_with(
+        mut self,
+        draw: impl FnOnce(&dyn Fn(IconName) -> Icon) -> AnyElement + 'static,
+    ) -> Self {
+        self.draw_icon = Some(Box::new(draw));
+        self
+    }
+
     pub fn icon_position(mut self, position: IconPosition) -> Self {
         self.icon_position = position;
+        self
+    }
+
+    /// Shows the key after the label. It doesn't bind it.
+    pub fn keybinding(mut self, keys: &str) -> Self {
+        self.keybinding = Some(keys_text(keys).into());
         self
     }
 
@@ -228,17 +251,20 @@ impl RenderOnce for Button {
         };
 
         // An svg doesn't inherit text color, so the icon tracks the button's hover itself.
+        let tinted = |name| {
+            Icon::new(name)
+                .icon_size(m.icon)
+                .text_color(fg)
+                .when(enabled, |icon| {
+                    icon.group_hover(GROUP, move |style| style.text_color(c.hover_fg))
+                })
+        };
         let icon = if self.loading {
-            Some(spinning_icon(m.icon).text_color(fg))
+            Some(spinning_icon(m.icon).text_color(fg).into_any_element())
+        } else if let Some(draw) = self.draw_icon {
+            Some(draw(&tinted))
         } else {
-            self.icon.map(|name| {
-                Icon::new(name)
-                    .icon_size(m.icon)
-                    .text_color(fg)
-                    .when(enabled, |icon| {
-                        icon.group_hover(GROUP, move |style| style.text_color(c.hover_fg))
-                    })
-            })
+            self.icon.map(|name| tinted(name).into_any_element())
         };
         let position = match self.icon {
             Some(_) => self.icon_position,
@@ -248,6 +274,19 @@ impl RenderOnce for Button {
             IconPosition::Start => (icon, None),
             IconPosition::End => (None, icon),
         };
+
+        // Tinted with the label's color, so it reads on every variant.
+        let keybinding = self.keybinding.map(|keys| {
+            div()
+                .ml(px(2.))
+                .mr(px(-4.))
+                .px(px(5.))
+                .rounded(px(4.))
+                .bg(fg.opacity(0.13))
+                .text_size(px(11.))
+                .line_height(px(16.))
+                .child(keys)
+        });
 
         // Styles set by the caller through `Styled` win over the button's own.
         let overrides = mem::take(self.base.style());
@@ -287,6 +326,7 @@ impl RenderOnce for Button {
 
         base.children(start_icon)
             .children(self.label)
+            .children(keybinding)
             .children(end_icon)
     }
 }

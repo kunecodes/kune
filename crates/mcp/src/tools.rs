@@ -1,24 +1,27 @@
 use std::time::Duration;
 
 use protocol::{
-    ContentBlock, Effort, HarnessInfo, HostState, Item, ItemKind, ItemStatus, RunConfig, Thread,
-    ThreadId, ThreadStatus, Timestamp, ToolKind,
+    ActionDetail, ActionRequest, ContentBlock, Effort, HarnessInfo, HostState, Item, ItemId,
+    ItemKind, ItemStatus, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, ToolKind,
+    file_mention,
 };
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value, json};
 
-use crate::{Backend, NewThread, Origin, SecretAsk, TOOL_TIMEOUT};
+use crate::{ApprovalAsk, Backend, NewThread, Origin, SecretAsk, TOOL_TIMEOUT, computer};
 
 const DEFAULT_READ_LIMIT: usize = 30;
 const MAX_READ_LIMIT: usize = 200;
 // Per message, in characters, so one long answer can't crowd out the rest.
 const MAX_TEXT: usize = 4000;
+// Of one entry read by its ID.
+const MAX_WHOLE: usize = 50_000;
 
-struct Tool {
-    name: &'static str,
-    description: &'static str,
-    input_schema: fn() -> Value,
-    read_only: bool,
+pub(crate) struct Tool {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub input_schema: fn() -> Value,
+    pub read_only: bool,
 }
 
 const TOOLS: &[Tool] = &[
@@ -43,7 +46,8 @@ const TOOLS: &[Tool] = &[
         name: "read_thread",
         description: "Another Kune thread's latest conversation, oldest first: the user's and the \
             agent's messages, a line per tool call or edited file, and errors. Takes a thread ID \
-            from `list_threads`.",
+            from `list_threads`, or yours. `from` reads on from an entry instead of the latest \
+            ones; `item` gives one entry whole, a tool call with its input and output.",
         input_schema: read_thread_schema,
         read_only: true,
     },
@@ -108,6 +112,20 @@ const TOOLS: &[Tool] = &[
         read_only: true,
     },
     Tool {
+        name: "render_html",
+        description: "Gives the user an HTML page you wrote: an interactive chart, a diagram, a \
+            mockup, a small tool to try things in. It shows as a card in your Kune thread, right \
+            where you call it, with a picture of the top of the page as it first looks; a click opens the page live beside the chat. Use it when seeing or \
+            trying something beats reading about it, not for plain text. The page must be one \
+            self-contained document: inline all CSS, JavaScript, images and data, as it has no \
+            network and can't load CDNs or files. It opens in a panel about 400 to 700 pixels \
+            wide, so make it responsive, and set your own background and text colors; \
+            `prefers-color-scheme` follows the app's theme. At most about 1 MB. To change a page, \
+            call this again with the whole new document.",
+        input_schema: render_html_schema,
+        read_only: true,
+    },
+    Tool {
         name: "request_secret",
         description: "Asks the user for a key, token or password, without its value showing up in \
             the chat. Always use it instead of asking for one in chat. They get a card with your \
@@ -117,9 +135,25 @@ const TOOLS: &[Tool] = &[
             never read the file on its own, and never write the value into the project: anything \
             you print ends up in the transcript. If a sandbox keeps a command from reading the \
             file, ask to run that command outside it. It's one line of text. The file is deleted \
-            when your session ends, so call this again if it's gone. Fails if the user declines \
+            when your session ends, unless the user saved it to the project, so call this again \
+            if it's gone. Fails if the user declines \
             or doesn't answer in time; don't ask again unless they say so.",
         input_schema: request_secret_schema,
+        read_only: false,
+    },
+    Tool {
+        name: "request_approval",
+        description: "Asks the user for a yes before you do something that can't be undone or \
+            that others will see: a deploy, a release, a payment, an email, deleting or changing \
+            production data. They get a card with what you're about to do and a button that does \
+            it, and it asks whatever your permissions are. Call it right before the action, and \
+            put in `details` what they need to decide: where, how much, the exact command. One \
+            call can cover several steps if the details list them all. Don't use it for \
+            ordinary commands and edits, for what the user just told you to do in so many words, \
+            or for questions with more than one answer. A yes covers only what the card says: if \
+            anything changes, ask again. Fails if the user declines or doesn't answer in time: \
+            then don't do it, not in another way either, and don't ask again unless they say so.",
+        input_schema: request_approval_schema,
         read_only: false,
     },
 ];
@@ -132,7 +166,7 @@ const UNTIL_DONE: Duration = Duration::from_secs(TOOL_TIMEOUT.as_secs() - 60);
 // For a stopped thread to wind down, so the reply says whether it has.
 const STOP_WAIT: Duration = Duration::from_secs(10);
 
-fn no_arguments() -> Value {
+pub(crate) fn no_arguments() -> Value {
     json!({ "type": "object", "properties": {} })
 }
 
@@ -158,8 +192,16 @@ fn read_thread_schema() -> Value {
                 "minimum": 1,
                 "maximum": MAX_READ_LIMIT,
                 "description": format!(
-                    "How many of the latest entries (messages, tool calls, errors). Default {DEFAULT_READ_LIMIT}."
+                    "How many of the latest entries (messages, tool calls, errors), or of those after `from`. Default {DEFAULT_READ_LIMIT}."
                 ),
+            },
+            "from": {
+                "type": "string",
+                "description": "The ID of the entry to start at, itself included.",
+            },
+            "item": {
+                "type": "string",
+                "description": "The ID of the only entry to read, whole.",
             },
         },
         "required": ["id"],
@@ -256,6 +298,23 @@ fn show_image_schema() -> Value {
     })
 }
 
+fn render_html_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "title": {
+                "type": "string",
+                "description": "What the page is, in a few words, e.g. \"Build times by crate\".",
+            },
+            "html": {
+                "type": "string",
+                "description": "The whole HTML document.",
+            },
+        },
+        "required": ["title", "html"],
+    })
+}
+
 fn request_secret_schema() -> Value {
     json!({
         "type": "object",
@@ -277,8 +336,71 @@ fn request_secret_schema() -> Value {
     })
 }
 
-pub(crate) fn list() -> Vec<Value> {
-    (TOOLS.iter())
+// The card shows all of these whole, so a longer one is refused rather than cut: the user would
+// say yes to something they can't see.
+const MAX_APPROVAL_TITLE: usize = 80;
+const MAX_APPROVAL_TEXT: usize = 300;
+const MAX_APPROVAL_ACTION: usize = 24;
+const MAX_DETAILS: usize = 5;
+const MAX_DETAIL_LABEL: usize = 20;
+
+fn request_approval_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "title": {
+                "type": "string",
+                "maxLength": MAX_APPROVAL_TITLE,
+                "description": "What you want to do, as a question, e.g. \"Drop the sessions table in production?\"",
+            },
+            "reason": {
+                "type": "string",
+                "maxLength": MAX_APPROVAL_TEXT,
+                "description": "Why, in a sentence, e.g. \"Nothing has read it since the move to tokens.\"",
+            },
+            "details": {
+                "type": "array",
+                "maxItems": MAX_DETAILS,
+                "description": "The facts to decide by, most important first. Leave out what the title says.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "label": {
+                            "type": "string",
+                            "maxLength": MAX_DETAIL_LABEL,
+                            "description": "A word or two, e.g. \"Database\".",
+                        },
+                        "value": {
+                            "type": "string",
+                            "maxLength": MAX_APPROVAL_TEXT,
+                            "description": "One line, e.g. \"acme_prod\". A command goes in exactly as you'll run it.",
+                        },
+                        "code": {
+                            "type": "boolean",
+                            "description": "Whether the value is a command, path or ID, shown in a monospace font. Default false.",
+                        },
+                    },
+                    "required": ["label", "value"],
+                },
+            },
+            "warning": {
+                "type": "string",
+                "maxLength": MAX_APPROVAL_TEXT,
+                "description": "What can't be undone, in a sentence, e.g. \"Rows added since yesterday's backup can't be recovered.\" Leave it out if everything can.",
+            },
+            "action": {
+                "type": "string",
+                "maxLength": MAX_APPROVAL_ACTION,
+                "description": "The button that says yes: a verb and what it's done to, e.g. \"Drop table\". Not \"Yes\" or \"Allow\".",
+            },
+        },
+        "required": ["title", "reason", "action"],
+    })
+}
+
+pub(crate) fn list(uses_computer: bool) -> Vec<Value> {
+    let computer = if uses_computer { computer::TOOLS } else { &[] };
+    (TOOLS.iter().chain(computer))
         .map(|tool| {
             json!({
                 "name": tool.name,
@@ -291,7 +413,7 @@ pub(crate) fn list() -> Vec<Value> {
 }
 
 pub(crate) fn has(name: &str) -> bool {
-    TOOLS.iter().any(|tool| tool.name == name)
+    (TOOLS.iter().chain(computer::TOOLS)).any(|tool| tool.name == name)
 }
 
 // A failed call, bad arguments included, is a result with `isError`, which the agent reads and
@@ -303,6 +425,12 @@ pub(crate) async fn call(
     arguments: Option<&Value>,
 ) -> Value {
     let result = match Args::new(arguments) {
+        Ok(args) if computer::TOOLS.iter().any(|tool| tool.name == name) => {
+            return match computer::call(backend, origin, name, &args).await {
+                Ok(content) => json!({ "content": content, "isError": false }),
+                Err(message) => failure(&message),
+            };
+        }
         Ok(args) => match name {
             "whoami" => whoami(backend, origin).await,
             "list_threads" => list_threads(backend, origin, &args).await,
@@ -313,7 +441,9 @@ pub(crate) async fn call(
             "wait_thread" => wait_thread(backend, &args).await,
             "stop_thread" => stop_thread(backend, origin, &args).await,
             "show_image" => show_image(backend, origin, &args).await,
+            "render_html" => render_html(&args),
             "request_secret" => request_secret(backend, origin, &args).await,
+            "request_approval" => request_approval(backend, origin, &args).await,
             other => Err(format!("unknown tool: {other}")),
         },
         Err(message) => Err(message),
@@ -453,15 +583,44 @@ async fn read_thread(backend: &dyn Backend, args: &Args<'_>) -> Result<Value, St
         .ok_or_else(|| format!("No thread {thread_id} on this device."))?;
     let events = (backend.thread(thread_id).await)
         .ok_or_else(|| format!("Couldn't read thread {thread_id}."))?;
-    let entries: Vec<Value> = events.items.iter().filter_map(entry).collect();
-    let earlier = entries.len().saturating_sub(limit);
+    let whole: Option<ItemId> = args.optional("item")?;
+    let from: Option<ItemId> = args.optional("from")?;
+    let read: Vec<(ItemId, Value)> = (events.items.iter())
+        .filter_map(|item| {
+            let max = match whole == Some(item.id) {
+                true => MAX_WHOLE,
+                false => MAX_TEXT,
+            };
+            Some((item.id, entry(item, max)?))
+        })
+        .collect();
+    let position = |id: ItemId| {
+        (read.iter().position(|(of, _)| *of == id))
+            .ok_or_else(|| format!("Thread {thread_id} has no entry {id}."))
+    };
+    let range = match (whole, from) {
+        (Some(id), _) => position(id)?..position(id)? + 1,
+        (None, Some(id)) => position(id)?..read.len().min(position(id)? + limit),
+        (None, None) => read.len().saturating_sub(limit)..read.len(),
+    };
+    let mut entries: Vec<Value> = (read[range.clone()].iter())
+        .map(|(_, entry)| entry.clone())
+        .collect();
+    if let Some(id) = whole
+        && let Some(ItemKind::ToolCall(call)) =
+            (events.items.iter().find(|item| item.id == id)).map(|item| &item.kind)
+    {
+        entries[0]["input"] = json!(clip(&call.input.to_string(), MAX_WHOLE));
+        entries[0]["output"] = json!(call.output.as_deref().map(|text| clip(text, MAX_WHOLE)));
+    }
     let mut summary = thread_summary(&state, thread);
     let project = (state.projects.iter()).find(|project| project.id == thread.project_id);
     summary["project"] = json!(project.map(|project| project.name.as_str()));
     Ok(json!({
         "thread": summary,
-        "earlier": earlier,
-        "entries": &entries[earlier..],
+        "earlier": range.start,
+        "later": read.len() - range.end,
+        "entries": entries,
     }))
 }
 
@@ -588,9 +747,9 @@ async fn wait_thread(backend: &dyn Backend, args: &Args<'_>) -> Result<Value, St
             let events = (backend.thread(thread_id).await)
                 .ok_or_else(|| format!("Couldn't read thread {thread_id}."))?;
             let (answer, error) = latest_answer(&events.items);
-            reply["answer"] = json!(answer.map(clip));
+            reply["answer"] = json!(answer.map(|text| clip(text, MAX_TEXT)));
             if let Some(error) = error {
-                reply["error"] = json!(clip(error));
+                reply["error"] = json!(clip(error, MAX_TEXT));
             }
         }
     }
@@ -637,10 +796,20 @@ async fn show_image(
     }
     let caption = args
         .optional::<String>("caption")?
-        .map(|caption| clip(caption.trim()))
+        .map(|caption| clip(caption.trim(), MAX_TEXT))
         .filter(|caption| !caption.is_empty());
     let shown = backend.show_image(origin, path).await?;
     Ok(shown.answer(caption.as_deref()))
+}
+
+// The timeline takes the page from the call itself, so there's nothing for the host to do.
+fn render_html(args: &Args<'_>) -> Result<Value, String> {
+    for name in ["title", "html"] {
+        if args.required::<String>(name)?.trim().is_empty() {
+            return Err(format!("invalid argument {name}: it's empty"));
+        }
+    }
+    Ok(json!({ "shown": "as a card in the thread; the user opens it when they want to" }))
 }
 
 async fn request_secret(
@@ -664,6 +833,58 @@ async fn request_secret(
     };
     let path = backend.request_secret(origin, secret).await?;
     Ok(json!({ "path": path.to_string_lossy() }))
+}
+
+async fn request_approval(
+    backend: &dyn Backend,
+    origin: Origin,
+    args: &Args<'_>,
+) -> Result<Value, String> {
+    let details: Vec<ActionDetail> = args.optional("details")?.unwrap_or_default();
+    if details.len() > MAX_DETAILS {
+        return Err(format!(
+            "invalid argument details: at most {MAX_DETAILS}, so keep what matters most"
+        ));
+    }
+    let details = (details.into_iter())
+        .map(|detail| {
+            Ok(ActionDetail {
+                label: one_line("details", &detail.label, MAX_DETAIL_LABEL)?,
+                value: one_line("details", &detail.value, MAX_APPROVAL_TEXT)?,
+                code: detail.code,
+            })
+        })
+        .collect::<Result<_, String>>()?;
+    let warning = (args.optional::<String>("warning")?)
+        .filter(|warning| !warning.trim().is_empty())
+        .map(|warning| one_line("warning", &warning, MAX_APPROVAL_TEXT))
+        .transpose()?;
+    let text = |name: &str, max| one_line(name, &args.required::<String>(name)?, max);
+    let ask = ApprovalAsk {
+        title: text("title", MAX_APPROVAL_TITLE)?,
+        reason: text("reason", MAX_APPROVAL_TEXT)?,
+        action: ActionRequest {
+            label: text("action", MAX_APPROVAL_ACTION)?,
+            details,
+            warning,
+        },
+    };
+    backend.request_approval(origin, ask).await?;
+    Ok(json!({ "approved": true }))
+}
+
+fn one_line(name: &str, text: &str, max: usize) -> Result<String, String> {
+    let text = text.trim();
+    let wrong = if text.is_empty() {
+        "it's empty".to_owned()
+    } else if text.chars().any(char::is_control) {
+        format!("{text:?} must be one line")
+    } else if text.chars().count() > max {
+        format!("{text:?} is longer than {max} characters")
+    } else {
+        return Ok(text.to_owned());
+    };
+    Err(format!("invalid argument {name}: {wrong}"))
 }
 
 // The agent's last message, and the last error, since the user's last message.
@@ -752,14 +973,17 @@ fn thread_summary(state: &HostState, thread: &Thread) -> Value {
     })
 }
 
-// One line of a thread as `read_thread` gives it; reasoning and compactions are left out.
-fn entry(item: &Item) -> Option<Value> {
+// One line of a thread as `read_thread` gives it, its text up to `max` characters; reasoning,
+// compactions, handoffs, background ends and goal checks are left out. `host`'s handoffs point at these by their ID.
+fn entry(item: &Item, max: usize) -> Option<Value> {
     let mut entry = match &item.kind {
         ItemKind::UserMessage { content } => {
-            json!({ "type": "user", "text": clip(&user_text(content)) })
+            json!({ "type": "user", "text": clip(&user_text(content), max) })
         }
-        ItemKind::AssistantMessage { text } => json!({ "type": "assistant", "text": clip(text) }),
-        ItemKind::Error { message } => json!({ "type": "error", "message": clip(message) }),
+        ItemKind::AssistantMessage { text } => {
+            json!({ "type": "assistant", "text": clip(text, max) })
+        }
+        ItemKind::Error { message } => json!({ "type": "error", "message": clip(message, max) }),
         ItemKind::ToolCall(call) => {
             let file = matches!(call.tool, ToolKind::Edit | ToolKind::Write)
                 .then(|| {
@@ -780,8 +1004,14 @@ fn entry(item: &Item) -> Option<Value> {
                 }),
             }
         }
-        ItemKind::Reasoning { .. } | ItemKind::Compaction(_) | ItemKind::Unknown => return None,
+        ItemKind::Reasoning { .. }
+        | ItemKind::Compaction(_)
+        | ItemKind::Handoff(_)
+        | ItemKind::BackgroundEnded(_)
+        | ItemKind::GoalChecked(_)
+        | ItemKind::Unknown => return None,
     };
+    entry["id"] = json!(item.id);
     if item.status != ItemStatus::Completed {
         entry["status"] = json!(item.status);
     }
@@ -802,8 +1032,12 @@ fn user_text(content: &[ContentBlock]) -> String {
                 separate = true;
                 continue;
             }
-            ContentBlock::FileRef { path } => text.push_str(&format!("@{path}")),
+            ContentBlock::FileRef { path, lines } => {
+                text.push_str(&file_mention(path.as_str(), *lines));
+            }
             ContentBlock::Skill { name } => text.push_str(&format!("[skill: {name}]")),
+            // Not where its value is: that's for the agent it was given to.
+            ContentBlock::Secret { name, .. } => text.push_str(&format!("[secret: {name}]")),
             ContentBlock::Image { .. } => text.push_str("[image]"),
             ContentBlock::Attachment(attachment) => {
                 text.push_str(&format!("[attachment: {}]", attachment.name));
@@ -815,8 +1049,8 @@ fn user_text(content: &[ContentBlock]) -> String {
     text
 }
 
-fn clip(text: &str) -> String {
-    match text.char_indices().nth(MAX_TEXT) {
+fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text.to_owned(),
     }

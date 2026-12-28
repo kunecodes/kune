@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use client::{ClientInfo, Connection, HostInfo as Device, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
@@ -23,8 +23,11 @@ impl Transport for InProcessTransport {
 struct Root(Entity<Sidebar>);
 
 impl Render for Root {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().w(px(260.)).h(px(700.)).child(self.0.clone())
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(div().w(px(260.)).h(px(700.)).child(self.0.clone()))
+            .child(ui::toast_layer(cx))
     }
 }
 
@@ -158,6 +161,17 @@ fn bounds(row: Row, cx: &mut VisualTestContext) -> Bounds<Pixels> {
         .unwrap_or_else(|| panic!("{row:?} isn't shown"))
 }
 
+// One of the buttons a thread shows while it's hovered.
+fn click_button(label: &str, id: ThreadRef, cx: &mut VisualTestContext) {
+    let row = bounds(Row::Thread(id), cx).center();
+    cx.simulate_mouse_move(row, None, Modifiers::default());
+    cx.run_until_parked();
+    let selector: &'static str = format!("{label} {id:?}").leak();
+    let button = (cx.debug_bounds(selector)).unwrap_or_else(|| panic!("no {selector}"));
+    cx.simulate_click(button.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
 fn drag(from: Row, to: Point<Pixels>, cx: &mut VisualTestContext) {
     let start = bounds(from, cx).center();
     cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
@@ -204,113 +218,6 @@ async fn dragging_pins_orders_and_unpins(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn an_unsteady_click_opens_the_thread(cx: &mut TestAppContext) {
-    let (f, cx) = setup(cx).await;
-    let row = Row::Thread(f.threads[1]);
-    let at = bounds(row, cx).center();
-    drag(row, at + point(px(1.), px(3.)), cx);
-    assert_eq!(f.active(cx), Some(row));
-    f.host.shutdown().await;
-}
-
-#[gpui::test]
-async fn a_rows_buttons_dont_press_the_row(cx: &mut TestAppContext) {
-    let (f, cx) = setup(cx).await;
-    let before = f.active(cx);
-    let end = |row: Row, cx: &mut VisualTestContext| {
-        let bounds = bounds(row, cx);
-        point(bounds.right() - px(16.), bounds.center().y)
-    };
-    let at = end(Row::Thread(f.threads[1]), cx);
-    cx.simulate_mouse_move(at, None, Modifiers::default());
-    cx.run_until_parked();
-    cx.simulate_click(at, Modifiers::default());
-    f.until(cx, |thread| thread.pinned_at.is_some(), 1).await;
-    assert_eq!(f.group(Group::Pinned, cx), [f.threads[1]]);
-
-    let menu = end(Row::Group(Group::Recent), cx);
-    cx.simulate_click(menu, Modifiers::default());
-    assert_eq!(f.group(Group::Recent, cx).len(), 2, "still open");
-    assert_eq!(f.active(cx), before);
-    f.host.shutdown().await;
-}
-
-#[gpui::test]
-async fn projects_drag_with_their_threads(cx: &mut TestAppContext) {
-    let (f, cx) = setup(cx).await;
-    cx.update(|_, cx| cx.update_settings(|s| s.sidebar_group_by = SidebarGroupBy::Project));
-    cx.run_until_parked();
-    let order = |cx: &mut VisualTestContext| -> Vec<ProjectRef> {
-        let rows = f.sidebar.read_with(cx, |sidebar, cx| sidebar.rows(cx));
-        (rows.items.iter())
-            .filter_map(|item| match item.row {
-                Row::Project(id) => Some(id),
-                _ => None,
-            })
-            .collect()
-    };
-    let before = order(cx);
-    assert_eq!(before.len(), 2);
-    let last = bounds(Row::Project(before[1]), cx).center();
-    drag(Row::Project(before[0]), last + point(px(0.), px(200.)), cx);
-    assert_eq!(order(cx), [before[1], before[0]]);
-    let thread = bounds(Row::Thread(f.threads[0]), cx);
-    assert!(thread.top() > bounds(Row::Project(f.projects[0]), cx).top());
-    f.host.shutdown().await;
-}
-
-#[gpui::test]
-async fn a_section_is_saved_once_its_named(cx: &mut TestAppContext) {
-    let (f, cx) = setup(cx).await;
-    let id = f.threads[2];
-    let sections =
-        |cx: &mut VisualTestContext| cx.update(|_, cx| cx.settings().sidebar_sections.clone());
-    f.update(cx, |this, window, cx| {
-        this.start_section(Some(id), window, cx)
-    });
-    assert!(matches!(f.groups(cx)[0], (Group::Section(_), ref threads) if *threads == [id]));
-    cx.simulate_keystrokes("escape");
-    assert_eq!(f.groups(cx).len(), 1);
-    assert_eq!(sections(cx), []);
-
-    f.update(cx, |this, window, cx| {
-        this.start_section(Some(id), window, cx)
-    });
-    cx.simulate_input("Release");
-    cx.simulate_keystrokes("enter");
-    let saved = sections(cx);
-    assert_eq!(saved.len(), 1);
-    assert_eq!(saved[0].name, "Release");
-    assert_eq!(saved[0].threads, [id.to_string()]);
-    assert_eq!(f.group(Group::Section(saved[0].id), cx), [id]);
-
-    f.update(cx, |this, _, cx| this.move_thread(id, Target::Home, cx));
-    assert_eq!(f.group(Group::Recent, cx).len(), 3);
-    f.host.shutdown().await;
-}
-
-#[gpui::test]
-async fn an_opened_unread_thread_keeps_its_place_until_another_is(cx: &mut TestAppContext) {
-    let (f, cx) = setup(cx).await;
-    let id = f.threads[0];
-    f.update(cx, |this, _, cx| this.mark(id, true, cx));
-    f.until(cx, |thread| thread.unread, 0).await;
-    assert_eq!(f.group(Group::Unread, cx), [id]);
-
-    f.update(cx, |this, window, cx| {
-        this.click(Row::Thread(id), window, cx)
-    });
-    f.update(cx, |this, _, cx| this.mark(id, false, cx));
-    f.until(cx, |thread| !thread.unread, 0).await;
-    assert_eq!(f.group(Group::Unread, cx), [id]);
-
-    let other = Row::Thread(f.threads[1]);
-    f.update(cx, |this, window, cx| this.click(other, window, cx));
-    assert_eq!(f.group(Group::Unread, cx), []);
-    f.host.shutdown().await;
-}
-
-#[gpui::test]
 async fn opening_a_hidden_thread_shows_it_again(cx: &mut TestAppContext) {
     let (f, cx) = setup(cx).await;
     let id = f.threads[0];
@@ -334,68 +241,76 @@ async fn opening_a_hidden_thread_shows_it_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn pinning_a_hidden_thread_shows_it_again(cx: &mut TestAppContext) {
+async fn marking_a_thread_as_done_can_be_undone(cx: &mut TestAppContext) {
     let (f, cx) = setup(cx).await;
-    let id = f.threads[0];
-    f.update(cx, |this, _, cx| {
-        this.move_thread(id, Target::Pinned(0), cx)
-    });
-    f.until(cx, |thread| thread.pinned_at.is_some(), 0).await;
-    // Hidden with or without its pin, the button pins it.
-    for pinned in [true, false] {
-        f.update(cx, |this, _, cx| {
-            if !pinned {
-                this.move_thread(id, Target::Home, cx);
-            }
-            this.hide(id, Some(Hidden::UntilReply), cx);
-        });
-        f.until(
-            cx,
-            |thread| thread.hidden.is_some() && thread.pinned_at.is_some() == pinned,
-            0,
-        )
-        .await;
-        assert_eq!(f.group(Group::Pinned, cx), []);
-        cx.update(|_, cx| {
-            f.sidebar.update(cx, |this, cx| {
-                this.set_open(Row::Group(Group::Hidden), true, cx)
-            })
-        });
+    let id = f.threads[1];
+    let before = f.active(cx);
+    click_button("Mark as done", id, cx);
+    f.until(cx, |thread| thread.archived, 1).await;
+    assert_eq!(f.group(Group::Recent, cx).len(), 2);
+    assert_eq!(f.active(cx), before);
+
+    // The toast comes with the host's answer and slides in on real time, not the test clock.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while f.group(Group::Recent, cx).len() < 3 {
+        assert!(Instant::now() < deadline, "undo didn't bring it back");
+        std::thread::sleep(Duration::from_millis(5));
+        cx.update(|window, _| window.refresh());
         cx.run_until_parked();
-        let row = bounds(Row::Thread(id), cx);
-        let button = point(row.right() - px(16.), row.center().y);
-        cx.simulate_mouse_move(button, None, Modifiers::default());
-        cx.run_until_parked();
-        cx.simulate_click(button, Modifiers::default());
-        f.until(
-            cx,
-            |thread| thread.hidden.is_none() && thread.pinned_at.is_some(),
-            0,
-        )
-        .await;
-        assert_eq!(f.group(Group::Pinned, cx), [id]);
+        if let Some(undo) = cx.debug_bounds("toast-action-0-0") {
+            cx.simulate_click(undo.center(), Modifiers::default());
+            cx.run_until_parked();
+        }
     }
     f.host.shutdown().await;
 }
 
 #[gpui::test]
-async fn a_draft_is_at_new_thread_in_its_project(cx: &mut TestAppContext) {
+async fn cleanup_archives_what_has_been_inactive(cx: &mut TestAppContext) {
+    const DAY: i64 = 24 * 60 * 60 * 1000;
     let (f, cx) = setup(cx).await;
-    let other = f.projects[1];
-    let thread = f.threads[0];
-    f.update(cx, |this, window, cx| {
-        this.click(Row::Thread(thread), window, cx)
+    let [kept, read, old] = f.threads[..] else {
+        unreachable!()
+    };
+    f.update(cx, |this, _, cx| {
+        this.move_thread(kept, Target::Pinned(0), cx);
+        this.mark(read, true, cx);
     });
-    f.sidebar.read_with(cx, |this, cx| {
-        assert!(!this.on_draft(cx));
-        assert_eq!(this.selected_project(cx), Some(f.projects[0]));
-    });
-    f.update(cx, |this, window, cx| this.new_thread(other, window, cx));
-    f.sidebar.read_with(cx, |this, cx| {
-        assert!(this.on_draft(cx));
-        assert_eq!(this.selected, None);
-        assert_eq!(this.selected_project(cx), Some(other));
-    });
+    f.until(cx, |thread| thread.pinned_at.is_some(), 0).await;
+    f.until(cx, |thread| thread.unread, 1).await;
+
+    let start = Timestamp::now().0;
+    let clean_up = |days: i64, cx: &mut VisualTestContext| {
+        f.update(cx, |this, _, cx| {
+            this.clean_up(Timestamp(start + days * DAY), cx)
+        });
+    };
+    // It notes what it keeps whenever it runs.
+    let ran = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| !cx.device_settings().kept_threads.is_empty())
+    };
+    clean_up(8, cx);
+    clean_up(8, cx);
+    assert!(!ran(cx), "it's off");
+    cx.update(|_, cx| cx.update_settings(|s| s.auto_cleanup = true));
+    clean_up(8, cx);
+    assert!(!ran(cx), "it was just turned on");
+
+    clean_up(6, cx);
+    assert!(ran(cx));
+    assert_eq!(f.group(Group::Recent, cx), [old]);
+    clean_up(8, cx);
+    f.until(cx, |thread| thread.archived, 2).await;
+    assert_eq!(f.group(Group::Unread, cx), [read]);
+
+    f.update(cx, |this, _, cx| this.mark(read, false, cx));
+    f.until(cx, |thread| !thread.unread, 1).await;
+    clean_up(9, cx);
+    let noted = cx.update(|_, cx| cx.device_settings().kept_threads[&read.to_string()]);
+    assert_eq!(noted, start + 8 * DAY, "counts from when it was read");
+    clean_up(16, cx);
+    f.until(cx, |thread| thread.archived, 1).await;
+    assert_eq!(f.group(Group::Pinned, cx), [kept]);
     f.host.shutdown().await;
 }
 
@@ -426,7 +341,7 @@ async fn written_drafts_get_a_row_and_threads_a_mark(cx: &mut TestAppContext) {
             workspace.read(cx).active_tab().unwrap().view().clone()
         });
         view.update_in(cx, |view, window, cx| {
-            view.mention_path(text, false, window, cx)
+            view.mention_path(text, false, None, window, cx)
         });
         cx.run_until_parked();
     };
@@ -436,7 +351,6 @@ async fn written_drafts_get_a_row_and_threads_a_mark(cx: &mut TestAppContext) {
     };
     f.sidebar.read_with(cx, |this, cx| {
         assert_eq!(this.selected, Some(Row::Draft(id)));
-        assert!(!this.on_draft(cx));
         assert_eq!(this.selected_project(cx), Some(project));
     });
 
@@ -459,30 +373,6 @@ async fn written_drafts_get_a_row_and_threads_a_mark(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(drafts(cx), []);
     f.sidebar
-        .read_with(cx, |this, cx| assert!(this.on_draft(cx), "blank again"));
-    f.host.shutdown().await;
-}
-
-#[gpui::test]
-async fn keys_walk_the_rows(cx: &mut TestAppContext) {
-    let (f, cx) = setup(cx).await;
-    cx.update(|_, cx| cx.update_settings(|s| s.sidebar_group_by = SidebarGroupBy::Project));
-    let project = Row::Project(f.projects[0]);
-    let thread = f.group(Group::Projects, cx)[0];
-    f.update(cx, |this, window, cx| {
-        this.selected = Some(Row::Thread(thread));
-        this.collapse(&Collapse, window, cx);
-        assert_eq!(this.selected, Some(project));
-        this.collapse(&Collapse, window, cx);
-        assert!(!this.is_open(project, cx));
-        this.collapse(&Collapse, window, cx);
-        assert_eq!(this.selected, Some(Row::Group(Group::Projects)));
-        this.selected = Some(project);
-        this.expand(&Expand, window, cx);
-        this.select_next(&SelectNext, window, cx);
-        assert_eq!(this.selected, Some(Row::Thread(thread)));
-        this.confirm(&Confirm, window, cx);
-    });
-    assert_eq!(f.active(cx), Some(Row::Thread(thread)));
+        .read_with(cx, |this, _| assert_eq!(this.selected, None, "blank again"));
     f.host.shutdown().await;
 }

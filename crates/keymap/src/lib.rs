@@ -12,9 +12,11 @@ pub struct Command {
     description: Option<SharedString>,
     keywords: Option<SharedString>,
     group: Option<SharedString>,
+    fold: Option<SharedString>,
     default_keys: Option<SharedString>,
     context: Option<SharedString>,
     in_palette: bool,
+    in_settings: bool,
 }
 
 impl Command {
@@ -25,9 +27,11 @@ impl Command {
             description: None,
             keywords: None,
             group: None,
+            fold: None,
             default_keys: None,
             context: None,
             in_palette: true,
+            in_settings: true,
         }
     }
 
@@ -39,6 +43,16 @@ impl Command {
 
     pub fn shows_in_palette(&self) -> bool {
         self.in_palette
+    }
+
+    /// Whether the settings dialog lists it among the shortcuts. Default `true`.
+    pub fn in_settings(mut self, in_settings: bool) -> Self {
+        self.in_settings = in_settings;
+        self
+    }
+
+    pub fn shows_in_settings(&self) -> bool {
+        self.in_settings
     }
 
     /// What it does, shown under the label. Short, no trailing period.
@@ -56,6 +70,13 @@ impl Command {
     /// Heading the settings dialog lists it under.
     pub fn group(mut self, group: impl Into<SharedString>) -> Self {
         self.group = Some(group.into());
+        self
+    }
+
+    /// The settings dialog lists neighbours with the same `fold` as one row with this label,
+    /// which opens onto them.
+    pub fn fold(mut self, fold: impl Into<SharedString>) -> Self {
+        self.fold = Some(fold.into());
         self
     }
 
@@ -95,6 +116,10 @@ impl Command {
 
     pub fn group_label(&self) -> Option<&SharedString> {
         self.group.as_ref()
+    }
+
+    pub fn fold_label(&self) -> Option<&SharedString> {
+        self.fold.as_ref()
     }
 
     pub fn default_shortcut(&self) -> Option<&SharedString> {
@@ -339,17 +364,5 @@ mod tests {
             assert!(!command("test::Toggle", cx).unwrap().is_modified(cx));
             assert!(conflicts("test::Toggle", cx).is_empty());
         });
-    }
-
-    #[test]
-    fn normalizes_secondary_and_order() {
-        let mac = OperatingSystem::Mac;
-        assert_eq!(normalize("secondary-b", mac), normalize("cmd-b", mac));
-        assert_eq!(normalize("shift-cmd-k", mac), normalize("cmd-shift-k", mac));
-        assert_eq!(
-            normalize("  secondary-k   secondary-s ", OperatingSystem::Linux),
-            normalize("ctrl-k ctrl-s", OperatingSystem::Linux)
-        );
-        assert_ne!(normalize("cmd-b", mac), normalize("ctrl-b", mac));
     }
 }

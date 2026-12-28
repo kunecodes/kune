@@ -1,0 +1,57 @@
+name: Problem
+description: Something is broken, slow or looks wrong
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Include what you did right before, and what you expected instead. You can drop screenshots or a recording here.
+    validations:
+      required: true
+  - type: dropdown
+    id: again
+    attributes:
+      label: Does it happen again?
+      options:
+        - Every time
+        - Sometimes
+        - It happened once
+        - I haven't tried
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Kune version
+      description: In Settings › Updates.
+      placeholder: 0.1.0
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: System
+      options:
+        - Windows 11
+        - Windows 10
+        - macOS
+        - Something else, I built Kune myself
+    validations:
+      required: true
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Agent
+      description: If it happened in a thread.
+      multiple: true
+      options:
+        - Claude Code
+        - Codex
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: |
+        Helps most with crashes and agents that don't start. Drop in the newest file from `%USERPROFILE%\.kune\logs` on Windows or `~/.kune/logs` on macOS.
+        Issues are public, and the log can name your computer, files, branches and MCP servers, so look through it first.

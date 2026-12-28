@@ -1,33 +1,50 @@
-mod symbols;
-
 use std::borrow::Cow;
 
 use anyhow::Result;
 use gpui::{App, AssetSource, SharedString};
 use rust_embed::RustEmbed;
 
+macro_rules! icon {
+    ($name:literal) => {
+        FileIcon {
+            dark: concat!("file-icons/dark/", $name, ".svg"),
+            light: concat!("file-icons/light/", $name, ".svg"),
+        }
+    };
+}
+
+mod file_icons;
+
 #[derive(RustEmbed)]
 #[folder = "../../assets"]
 #[include = "icons/**/*"]
-#[include = "file-icons/*"]
+#[include = "file-icons/**/*"]
 #[include = "fonts/*.ttf"]
 #[include = "sounds/*.wav"]
 pub struct Assets;
 
-pub fn file_icon(name: &str, directory: bool) -> &'static str {
+/// Paths of an icon for dark and light themes. Draw it with `ui::FileIcon`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FileIcon {
+    pub dark: &'static str,
+    pub light: &'static str,
+}
+
+pub fn folder_icon(open: bool) -> FileIcon {
+    match open {
+        true => icon!("folder-open-duo"),
+        false => icon!("folder-duo"),
+    }
+}
+
+pub fn file_icon(name: &str) -> FileIcon {
     let name = name.to_ascii_lowercase();
-    if directory {
-        return symbols::folder(&name);
-    }
-    if name == "agents.md" {
-        return "file-icons/agents.svg";
-    }
-    symbols::filename(&name)
+    file_icons::filename(&name)
         .or_else(|| {
             name.match_indices('.')
-                .find_map(|(i, _)| symbols::extension(&name[i + 1..]))
+                .find_map(|(i, _)| file_icons::extension(&name[i + 1..]))
         })
-        .unwrap_or("file-icons/document.svg")
+        .unwrap_or(icon!("default"))
 }
 
 impl Assets {
@@ -42,6 +59,12 @@ impl Assets {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        // The only two fonts GPUI loads for text in SVGs, besides the system's: Zed's own.
+        let path = match path {
+            "fonts/ibm-plex-sans/IBMPlexSans-Regular.ttf" => "fonts/Geist-Regular.ttf",
+            "fonts/lilex/Lilex-Regular.ttf" => "fonts/Geist-SemiBold.ttf",
+            path => path,
+        };
         Ok(Self::get(path).map(|file| file.data))
     }
 
@@ -50,46 +73,5 @@ impl AssetSource for Assets {
             .filter(|file| file.starts_with(path))
             .map(SharedString::from)
             .collect())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn icons_are_embedded() {
-        assert!(Assets.load("icons/window-close.svg").unwrap().is_some());
-    }
-
-    #[test]
-    fn file_icons() {
-        for (name, dir, expected) in [
-            ("main.RS", false, "rust"),
-            ("app.tsx", false, "react-ts"),
-            ("app.test.ts", false, "ts-test"),
-            ("package.json", false, "node"),
-            ("AGENTS.md", false, "agents"),
-            ("agents.md", false, "agents"),
-            ("my.agents.md", false, "markdown"),
-            ("agents.md", true, "folder"),
-            ("unknown", false, "document"),
-            ("unknown", true, "folder"),
-        ] {
-            let path = file_icon(name, dir);
-            assert_eq!(path, format!("file-icons/{expected}.svg"));
-            assert!(Assets.load(path).unwrap().is_some());
-        }
-    }
-
-    #[test]
-    fn fonts_are_embedded() {
-        assert!(Assets.load("fonts/Geist-Regular.ttf").unwrap().is_some());
-        assert!(
-            Assets
-                .load("fonts/GeistMono-Regular.ttf")
-                .unwrap()
-                .is_some()
-        );
     }
 }

@@ -1,86 +1,72 @@
-use gpui::{IntoElement, ParentElement, SharedString, Styled, div, px};
-use ui::{Color, Icon, IconName, IconSize, Text, TextSize};
+use gpui::{Action, App, SharedString};
+use ui::IconName;
+
+use crate::{NewTerminal, ToggleChanges, ToggleHistory};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelKind {
-    Changes,
-    Files,
     Terminal,
-    Browser,
+    File,
+    Changes,
+    History,
+    // One an agent made. It isn't saved, so it has no `id` to come back from.
+    Page,
 }
 
 impl PanelKind {
-    pub const ALL: &[PanelKind] = &[
-        PanelKind::Changes,
-        PanelKind::Files,
-        PanelKind::Terminal,
-        PanelKind::Browser,
-    ];
+    // The ones that open empty: a file's or a page's is opened with it.
+    pub const ALL: &[PanelKind] = &[PanelKind::Terminal, PanelKind::Changes, PanelKind::History];
 
     pub fn label(self) -> &'static str {
         match self {
-            PanelKind::Changes => "Changes",
-            PanelKind::Files => "Files",
             PanelKind::Terminal => "Terminal",
-            PanelKind::Browser => "Browser",
+            PanelKind::File => "File",
+            PanelKind::Changes => "Changes",
+            PanelKind::History => "History",
+            PanelKind::Page => "Page",
         }
     }
 
     pub fn icon(self) -> IconName {
         match self {
-            PanelKind::Changes => IconName::ToolEdit,
-            PanelKind::Files => IconName::Folder,
             PanelKind::Terminal => IconName::ToolShell,
-            PanelKind::Browser => IconName::ToolFetch,
+            PanelKind::File => IconName::File,
+            PanelKind::Changes => IconName::Changes,
+            PanelKind::History => IconName::History,
+            PanelKind::Page => IconName::Globe,
         }
     }
 
-    fn description(self) -> &'static str {
-        match self {
-            PanelKind::Changes => "The thread's changes to review, file by file",
-            PanelKind::Files => "The project's files",
-            PanelKind::Terminal => "A shell in the project's folder",
-            PanelKind::Browser => "A web page, like your dev server",
-        }
-    }
-
-    pub fn one_tab_only(self) -> bool {
-        matches!(self, PanelKind::Changes | PanelKind::Files)
+    // The shortcut that opens one.
+    pub fn keys(self, cx: &App) -> Option<SharedString> {
+        let action: &dyn Action = match self {
+            PanelKind::Terminal => &NewTerminal,
+            PanelKind::File | PanelKind::Page => return None,
+            PanelKind::Changes => &ToggleChanges,
+            PanelKind::History => &ToggleHistory,
+        };
+        keymap::keys_for(action, cx)
     }
 
     // Saved in `device.json`; don't rename.
     pub fn id(self) -> &'static str {
         match self {
-            PanelKind::Changes => "changes",
-            PanelKind::Files => "files",
             PanelKind::Terminal => "terminal",
-            PanelKind::Browser => "browser",
+            PanelKind::File => "file",
+            PanelKind::Changes => "changes",
+            PanelKind::History => "history",
+            PanelKind::Page => "page",
         }
     }
 
     pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.iter().copied().find(|kind| kind.id() == id)
+        [
+            PanelKind::Terminal,
+            PanelKind::File,
+            PanelKind::Changes,
+            PanelKind::History,
+        ]
+        .into_iter()
+        .find(|kind| kind.id() == id)
     }
-}
-
-pub(super) fn mock_content(kind: PanelKind, title: SharedString) -> impl IntoElement {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(8.))
-        .px(px(24.))
-        .child(
-            Icon::new(kind.icon())
-                .icon_size(IconSize::Large)
-                .color(Color::Muted),
-        )
-        .child(Text::new(title).weight(gpui::FontWeight::MEDIUM))
-        .child(
-            Text::new(kind.description())
-                .size(TextSize::Small)
-                .color(Color::Muted),
-        )
 }

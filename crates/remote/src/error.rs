@@ -28,7 +28,7 @@ fn refusal(reason: DenyReason) -> &'static str {
         DenyReason::Revoked => "the device doesn't trust this one anymore",
         DenyReason::IncomingDisabled => "the device doesn't allow connections",
         DenyReason::IdentityChanged => "the device doesn't recognize this one's key",
-        DenyReason::RateLimited => "the device declined recently",
+        DenyReason::RateLimited => "the device isn't taking requests right now",
         DenyReason::Incompatible => "the device runs an incompatible version of Kune",
         DenyReason::Declined => "the device declined",
         DenyReason::Expired => "nobody answered on the device",
@@ -46,6 +46,8 @@ pub(crate) enum ChannelError {
     Noise(#[from] snow::Error),
     #[error("codec: {0}")]
     Codec(#[from] protocol::CodecError),
+    #[error("the OS random number generator failed")]
+    Random,
     #[error("message over the size limit")]
     TooLarge,
     #[error("unexpected message: {0}")]
@@ -69,6 +71,7 @@ impl From<ChannelError> for DialError {
             ChannelError::Noise(_) => Self::IdentityChanged,
             ChannelError::Closed
             | ChannelError::Codec(_)
+            | ChannelError::Random
             | ChannelError::TooLarge
             | ChannelError::Unexpected(_) => Self::Closed,
         }

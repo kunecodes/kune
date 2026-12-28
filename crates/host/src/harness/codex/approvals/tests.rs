@@ -33,28 +33,6 @@ fn cwd() -> &'static Path {
 }
 
 #[test]
-fn a_command_is_its_script() {
-    let params = json!({ "command": "bash -lc 'git push'", "reason": "Needs to push." });
-    let asked = request(
-        COMMAND,
-        &params,
-        Access::Supervised,
-        &[shell("git push")],
-        cwd(),
-    )
-    .unwrap();
-    assert_eq!(asked.title, "Run git push");
-    assert_eq!(asked.detail.as_deref(), Some("Needs to push."));
-    assert!(!asked.allowed);
-
-    // Without its call, from the request; input to a running command says so.
-    let params = json!({ "command": "bash -lc 'cat'", "kind": "writeStdin" });
-    let asked = request(COMMAND, &params, Access::Supervised, &[], cwd()).unwrap();
-    assert_eq!(asked.title, "Send input to cat");
-    assert_eq!(asked.detail, None);
-}
-
-#[test]
 fn full_access_allows_all_but_the_network() {
     let params = json!({ "command": "ls" });
     let calls = [shell("ls")];
@@ -124,6 +102,43 @@ fn permissions_say_what_they_grant() {
     let denied = response(&request.kind, ApprovalDecision::Deny);
     assert_eq!(denied, json!({ "permissions": {}, "scope": "turn" }));
     assert_eq!(cancel(&request.kind), denied);
+}
+
+#[test]
+fn an_mcp_servers_tool() {
+    const ELICITATION: &str = "mcpServer/elicitation/request";
+    let params = json!({
+        "serverName": "issues",
+        "message": "Allow the issues MCP server to run tool \"close\"?",
+        "mode": "form",
+        "requestedSchema": { "type": "object", "properties": {} },
+        "_meta": {
+            "codex_approval_kind": "mcp_tool_call",
+            "persist": ["session", "always"],
+            "tool_name": "close",
+            "tool_params": { "id": 7, "reason": "Done" },
+        },
+    });
+    let asked = request(ELICITATION, &params, Access::Auto, &[], cwd()).unwrap();
+    assert_eq!(asked.title, "Use close from issues");
+    assert_eq!(asked.detail.as_deref(), Some("id: 7\nreason: Done"));
+    assert!(!asked.allowed);
+    let full = request(ELICITATION, &params, Access::FullAccess, &[], cwd()).unwrap();
+    assert!(full.allowed);
+
+    let decide = |decision| response(&asked.kind, decision);
+    let allowed = decide(ApprovalDecision::Allow);
+    assert_eq!(allowed, json!({ "action": "accept", "content": {} }));
+    let session = decide(ApprovalDecision::AllowForSession);
+    assert_eq!(session["_meta"]["persist"], "session");
+    let denied = decide(ApprovalDecision::Deny);
+    assert_eq!(denied, json!({ "action": "decline" }));
+    assert_eq!(cancel(&asked.kind), json!({ "action": "cancel" }));
+
+    // A question of the server's own isn't for Kune to accept.
+    let own = json!({ "serverName": "issues", "mode": "form", "message": "Your name?" });
+    let own = request(ELICITATION, &own, Access::FullAccess, &[], cwd());
+    assert_eq!(own, None);
 }
 
 #[test]

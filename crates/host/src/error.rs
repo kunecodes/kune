@@ -24,6 +24,8 @@ pub enum HostError {
     Attachment(#[source] io::Error),
     #[error("couldn't save the value")]
     Secret(#[source] io::Error),
+    #[error("couldn't delete the value")]
+    RemoveSecret(#[source] io::Error),
     #[error("the host is stopping")]
     Stopped,
     #[error("failed to build the host runtime")]
@@ -47,6 +49,7 @@ impl HostError {
             | Self::Harness(_)
             | Self::Attachment(_)
             | Self::Secret(_)
+            | Self::RemoveSecret(_)
             | Self::Stopped
             | Self::Runtime(_)
             | Self::Spawn(_) => ErrorCode::Internal,

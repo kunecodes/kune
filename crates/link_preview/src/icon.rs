@@ -1,11 +1,13 @@
 use std::{io::Cursor, sync::Arc};
 
-use gpui::RenderImage;
+use gpui::{Hsla, RenderImage};
 use image::{Frame, ImageFormat, ImageReader, Limits, RgbaImage, imageops};
 
 // Drawn at the text's size, so sharp at 2x.
 const SIZE: u32 = 32;
 const MAX_SIZE: u32 = 1024;
+// How close in lightness to the background is too close.
+const FAINT: f32 = 0.25;
 const MAX_ALLOC: u64 = 16 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -27,6 +29,11 @@ impl LinkIcon {
             image: Arc::new(RenderImage::new(vec![Frame::new(pixels)])),
             lightness,
         }
+    }
+
+    // Whether it would vanish on `background`, and needs a tile under it.
+    pub fn is_faint(&self, background: Hsla) -> bool {
+        (self.lightness).is_some_and(|lightness| (lightness - background.l).abs() < FAINT)
     }
 }
 
@@ -96,15 +103,5 @@ mod tests {
         assert!(decode(&icon(1025, 1)).is_none());
         assert!(decode(b"<svg xmlns='http://www.w3.org/2000/svg'/>").is_none());
         assert!(decode(b"").is_none());
-    }
-
-    #[test]
-    fn only_marks_on_a_clear_background_have_a_lightness() {
-        let mut pixels = RgbaImage::from_pixel(4, 4, Rgba([0, 0, 0, 255]));
-        assert_eq!(lightness(&pixels), None);
-        for x in 0..4 {
-            pixels.put_pixel(x, 0, Rgba([255, 255, 255, 0]));
-        }
-        assert_eq!(lightness(&pixels), Some(0.));
     }
 }

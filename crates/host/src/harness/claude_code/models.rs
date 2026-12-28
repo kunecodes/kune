@@ -11,7 +11,7 @@ const EFFORTS: &[Effort] = &[
     Effort::Max,
 ];
 
-pub(super) const DEFAULT_MODEL: &str = "claude-opus-5-5";
+pub(super) const DEFAULT_MODEL: &str = "claude-opus-5-6";
 
 fn model(id: &str, label: &str, description: &str, efforts: &[Effort]) -> ModelInfo {
     ModelInfo {
@@ -35,20 +35,25 @@ fn opus(id: &str, label: &str, description: &str) -> ModelInfo {
 // Curated: the default first, then newest to oldest per family.
 pub(super) fn catalog() -> Vec<ModelInfo> {
     vec![
-        opus(
-            DEFAULT_MODEL,
-            "Opus 5.5",
-            "Best for everyday, complex tasks",
-        ),
+        // Its fast mode is on Google Cloud only, not yet on the Claude Platform.
         model(
-            "claude-fable-5-2",
-            "Fable 5.2",
-            "Most intelligent model for building agents",
+            DEFAULT_MODEL,
+            "Opus 5.6",
+            "Best for everyday, complex tasks",
             EFFORTS,
         ),
+        ModelInfo {
+            fast_mode: true,
+            ..model(
+                "claude-fable-5-2",
+                "Fable 5.2",
+                "Most intelligent model for building agents",
+                EFFORTS,
+            )
+        },
         model(
-            "claude-sonnet-5-5",
-            "Sonnet 5.5",
+            "claude-sonnet-5-6",
+            "Sonnet 5.6",
             "Most efficient for simpler tasks",
             EFFORTS,
         ),
@@ -62,6 +67,13 @@ pub(super) fn catalog() -> Vec<ModelInfo> {
             "claude-fable-5-1",
             "Fable 5.1",
             "Previous generation Fable",
+            EFFORTS,
+        ),
+        opus("claude-opus-5-5", "Opus 5.5", "Previous generation Opus"),
+        model(
+            "claude-sonnet-5-5",
+            "Sonnet 5.5",
+            "Previous generation Sonnet",
             EFFORTS,
         ),
         opus("claude-opus-5", "Opus 5", "Previous generation Opus"),
@@ -78,6 +90,20 @@ pub(super) fn catalog() -> Vec<ModelInfo> {
             &[],
         ),
     ]
+}
+
+// Claude only says it at a turn's end, which then outranks this. `None` for a model not in the
+// catalog. `model` is as Claude names it, maybe with a date.
+pub(super) fn context_window(model: &str) -> Option<u64> {
+    let known = catalog().into_iter().any(|known| {
+        (model.strip_prefix(known.id.as_str()))
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with("-20"))
+    });
+    known.then_some(if model.starts_with("claude-haiku-4-5") {
+        200_000
+    } else {
+        1_000_000
+    })
 }
 
 // `plan` and `dontAsk` aren't offered.
@@ -200,14 +226,5 @@ mod tests {
         let window = |tokens| settings(false, AutoCompact::At(tokens))["autoCompactWindow"].clone();
         assert_eq!(window(1), 100_000);
         assert_eq!(window(u32::MAX), 1_000_000);
-    }
-
-    #[test]
-    fn only_opus_offers_fast_mode() {
-        let models = catalog();
-        assert_eq!(models[0].id, DEFAULT_MODEL);
-        for model in &models {
-            assert_eq!(model.fast_mode, model.id.starts_with("claude-opus-"));
-        }
     }
 }

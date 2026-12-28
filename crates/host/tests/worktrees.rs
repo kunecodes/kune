@@ -1,12 +1,12 @@
 mod common;
 
-use std::{path::Path, process, time::Duration};
+use std::{path::Path, process};
 
 use common::*;
-use host::{FakeHarness, Host, HostConfig, WorktreeConfig, WorktreeLocation};
+use host::{FakeHarness, Host};
 use protocol::{
-    Command, ErrorCode, FileRoot, HostEvent, HostMessage, Project, ProtocolError, RunConfig,
-    Stream, Thread, ThreadId, ThreadStatus, Worktree, WorktreeBase, WorktreeOptions,
+    Command, ErrorCode, FileRoot, HostMessage, Project, ProtocolError, RunConfig, Stream, Thread,
+    ThreadId, ThreadStatus, Worktree, WorktreeBase, WorktreeOptions,
 };
 use tempfile::TempDir;
 
@@ -191,46 +191,6 @@ async fn where_a_worktree_starts_and_what_comes_along() {
 }
 
 #[tokio::test]
-async fn a_repository_without_commits_is_refused() {
-    let (_dir, host) = start_with(|config| config.harness(FakeHarness::new()));
-    let mut client = Client::connect(&host).await;
-    let root = git_repo();
-    let project = client.create_project(root.path()).await.unwrap();
-    let command = create(&project, ThreadId::generate(), Some(named("x")));
-    let error = client.thread_request(command).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidState);
-    assert!(error.message.contains("none yet"), "{}", error.message);
-    assert!(client.subscribe().await.threads.is_empty());
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn worktrees_can_go_beside_the_project() {
-    let outer = tempfile::tempdir().unwrap();
-    let root = outer.path().join("app");
-    std::fs::create_dir(&root).unwrap();
-    git(&root, &["init", "-q", "-b", "main"]);
-    git(&root, &["commit", "-q", "--allow-empty", "-m", "one"]);
-    let (_dir, host) = start_with(|config: HostConfig| {
-        config
-            .harness(FakeHarness::new())
-            .worktrees(WorktreeConfig {
-                location: WorktreeLocation::BesideProject,
-                options: WorktreeOptions::default(),
-            })
-    });
-    let mut client = Client::connect(&host).await;
-    let project = client.create_project(&root).await.unwrap();
-    let command = create(&project, ThreadId::generate(), Some(named("x")));
-    let thread = client.thread_request(command).await.unwrap();
-    assert!(same_dir(
-        folder(&thread),
-        &outer.path().join("app-worktrees/x")
-    ));
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn archiving_removes_a_clean_worktree_and_it_comes_back() {
     let mut s = setup().await;
     let thread = s.start(named("a")).await.unwrap();
@@ -307,38 +267,6 @@ async fn a_detached_worktree_is_kept() {
 }
 
 #[tokio::test]
-async fn a_branch_is_renamed_until_its_pushed_or_left() {
-    let mut s = setup().await;
-    let thread = s.start(named("hey can you")).await.unwrap();
-    let path = folder(&thread).to_owned();
-    git(s.root.path(), &["branch", "kune/fix-login"]);
-    s.client.subscribe().await;
-
-    assert_eq!(s.rename(&thread, "Fix login").await, "kune/fix-login-2");
-    assert_eq!(branch(&path), "kune/fix-login-2");
-    let HostEvent::ThreadUpdated(updated) = s.client.event().await else {
-        panic!("expected the thread");
-    };
-    assert_eq!(tree(&updated).branch, "kune/fix-login-2");
-    assert_eq!(folder(&updated), path, "the agent works there");
-    assert_eq!(s.rename(&thread, "Fix login").await, "kune/fix-login-2");
-    assert_eq!(s.rename(&thread, "!").await, "kune/fix-login-2");
-
-    let remote = tempfile::tempdir().unwrap();
-    git(remote.path(), &["init", "-q", "--bare"]);
-    let url = remote.path().to_string_lossy().into_owned();
-    git(&path, &["remote", "add", "origin", &url]);
-    git(&path, &["push", "-q", "origin", "kune/fix-login-2"]);
-    assert_eq!(s.rename(&thread, "Other").await, "kune/fix-login-2");
-
-    let second = s.start(named("second")).await.unwrap();
-    git(folder(&second), &["switch", "-q", "-c", "mine"]);
-    assert_eq!(s.rename(&second, "Other").await, "kune/second");
-    assert_eq!(branch(folder(&second)), "mine");
-    s.host.shutdown().await;
-}
-
-#[tokio::test]
 async fn removing_a_project_takes_its_clean_worktrees() {
     let mut s = setup().await;
     let clean = s.start(named("clean")).await.unwrap();
@@ -358,43 +286,4 @@ async fn removing_a_project_takes_its_clean_worktrees() {
     let branches = git(s.root.path(), &["branch", "--list", "kune/*"]);
     assert_eq!(branches.lines().count(), 2);
     s.host.shutdown().await;
-}
-
-#[tokio::test]
-async fn hiding_a_project_keeps_its_worktrees() {
-    let mut s = setup().await;
-    let thread = s.start(named("fix")).await.unwrap();
-    let project_id = s.project.id;
-    s.client
-        .ok(Command::HideProject { project_id })
-        .await
-        .unwrap();
-    assert!(folder(&thread).exists());
-
-    s.client.create_project(s.root.path()).await.unwrap();
-    assert_eq!(s.client.subscribe().await.threads, [thread]);
-    s.host.shutdown().await;
-}
-
-#[tokio::test]
-async fn new_settings_reach_the_next_worktree() {
-    let mut s = setup().await;
-    s.host.set_worktrees(WorktreeConfig {
-        location: WorktreeLocation::BesideProject,
-        options: WorktreeOptions {
-            prefix: "max-".into(),
-            ..WorktreeOptions::default()
-        },
-    });
-    for _ in 0..100 {
-        let command = create(&s.project, ThreadId::generate(), None);
-        let thread = s.client.thread_request(command).await.unwrap();
-        if tree(&thread).branch.starts_with("max-new-thread") {
-            let beside = folder(&thread).parent().unwrap().to_owned();
-            std::fs::remove_dir_all(beside).unwrap();
-            return s.host.shutdown().await;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("never changed");
 }

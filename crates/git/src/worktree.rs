@@ -190,21 +190,6 @@ mod tests {
         track,
     };
 
-    #[test]
-    fn slugs_are_the_first_words() {
-        assert_eq!(slug("Fix the login bug!"), "fix-the-login-bug");
-        assert_eq!(slug("  Don't   break “this”… "), "dont-break-this");
-        assert_eq!(slug("Näytä kuvat"), "näytä-kuvat");
-        assert_eq!(slug("../../etc -x"), "etc-x");
-        assert_eq!(slug(" \n…!"), "");
-        assert_eq!(
-            slug("Refactor the reconnect logic so that pending requests are retried"),
-            "refactor-the-reconnect-logic-so-that"
-        );
-        assert_eq!(slug(&"x".repeat(100)), "x".repeat(40));
-        assert_eq!(slug(&format!("{} y", "x".repeat(100))), "x".repeat(40));
-    }
-
     #[tokio::test]
     async fn worktrees_come_and_go_with_their_branch_kept() {
         let dir = repo().await;

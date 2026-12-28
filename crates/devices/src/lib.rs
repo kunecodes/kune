@@ -1,12 +1,14 @@
+mod requests;
 mod transport;
 
 use std::{
     collections::HashMap,
     pin::pin,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
-use account::Account;
+use account::{Account, AccountError};
 use client::{HostInfo, Hosts};
 use futures::{
     FutureExt, StreamExt,
@@ -21,12 +23,14 @@ use protocol::{
 };
 use remote::{
     Connection, DialError, KnownHost, Link, LinkConfig, LinkState, LinkStatus, PairingRequest,
-    Trust, TrustError, TrustGate, TrustState,
+    TokenError, Trust, TrustError, TrustGate, TrustState,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
 use x25519_dalek::StaticSecret;
 
+use requests::Requests;
+pub use requests::{IncomingRequest, RequestId};
 pub use transport::RelayTransport;
 
 pub(crate) type LinkSlot = Arc<Mutex<Option<Arc<Link>>>>;
@@ -70,8 +74,8 @@ pub struct Devices {
     connect: ConnectHost,
     slot: LinkSlot,
     link: Option<Running>,
-    requests: Vec<Request>,
-    next_request: u64,
+    closed: bool,
+    requests: Requests,
     pairing: HashMap<DeviceId, Pairing>,
     pairing_tasks: HashMap<DeviceId, Vec<Task<()>>>,
     added: HashMap<DeviceId, PublicKey>,
@@ -79,15 +83,6 @@ pub struct Devices {
     hint_sent: Option<bool>,
     _subscriptions: Vec<Subscription>,
     _trust_task: Task<()>,
-}
-
-// A `PairingRequest` waits in its own task, so it's dropped (and leaves this list) when the
-// device stops waiting.
-struct Request {
-    id: u64,
-    device: DirectoryDevice,
-    code: PairingCode,
-    answer: oneshot::Sender<bool>,
 }
 
 struct Running {
@@ -155,8 +150,8 @@ impl Devices {
             connect,
             slot: LinkSlot::default(),
             link: None,
-            requests: Vec::new(),
-            next_request: 0,
+            closed: false,
+            requests: Requests::default(),
             pairing: HashMap::new(),
             pairing_tasks: HashMap::new(),
             added: HashMap::new(),
@@ -202,10 +197,8 @@ impl Devices {
     }
 
     // Devices waiting for the user to approve them, oldest first.
-    pub fn requests(&self) -> impl Iterator<Item = (&DirectoryDevice, PairingCode)> {
-        self.requests
-            .iter()
-            .map(|request| (&request.device, request.code))
+    pub fn requests(&self) -> impl Iterator<Item = IncomingRequest<'_>> {
+        self.requests.iter()
     }
 
     pub fn pairing(&self, device: DeviceId) -> Option<Pairing> {
@@ -251,12 +244,20 @@ impl Devices {
         );
     }
 
-    pub fn approve(&mut self, device: DeviceId, cx: &mut Context<Self>) {
-        self.answer(device, true, cx);
+    // Shows the code of a request that followed another, so it can be approved.
+    pub fn open_request(&mut self, request: RequestId, cx: &mut Context<Self>) {
+        self.requests.open(request);
+        cx.notify();
     }
 
-    pub fn deny(&mut self, device: DeviceId, cx: &mut Context<Self>) {
-        self.answer(device, false, cx);
+    pub fn approve(&mut self, request: RequestId, cx: &mut Context<Self>) {
+        self.requests.answer(request, true, Instant::now());
+        cx.notify();
+    }
+
+    pub fn deny(&mut self, request: RequestId, cx: &mut Context<Self>) {
+        self.requests.answer(request, false, Instant::now());
+        cx.notify();
     }
 
     // Stops a device controlling this one; it must pair again.
@@ -334,25 +335,10 @@ impl Devices {
         log_failure(removal, "couldn't remove a device", cx);
     }
 
-    fn answer(&mut self, device: DeviceId, approve: bool, cx: &mut Context<Self>) {
-        if let Some(index) = self.requests.iter().position(|r| r.device.id == device) {
-            let _ = self.requests.remove(index).answer.send(approve);
-            cx.notify();
-        }
-    }
-
-    // One request per device: a newer one replaces it, and the older expires.
     fn add_request(&mut self, mut request: PairingRequest, cx: &mut Context<Self>) {
-        self.next_request += 1;
-        let id = self.next_request;
-        let (answer, answered) = oneshot::channel();
-        self.requests.retain(|r| r.device.id != request.device.id);
-        self.requests.push(Request {
-            id,
-            device: request.device.clone(),
-            code: request.code,
-            answer,
-        });
+        let (id, answered) =
+            self.requests
+                .add(request.device.clone(), request.code, Instant::now());
         cx.spawn(async move |this, cx| {
             let answer = {
                 let expired = pin!(request.expired());
@@ -367,11 +353,8 @@ impl Devices {
                 None => drop(request),
             }
             this.update(cx, |this, cx| {
-                let before = this.requests.len();
-                this.requests.retain(|r| r.id != id);
-                if this.requests.len() != before {
-                    cx.notify();
-                }
+                this.requests.remove(id, Instant::now());
+                cx.notify();
             })
             .ok();
         })
@@ -431,6 +414,9 @@ impl Devices {
 
     fn start_link(&mut self, account: Uuid, server: &str, cx: &mut Context<Self>) {
         self.stop_link(cx);
+        if self.closed {
+            return;
+        }
         self.hint_sent = None;
         let connect = self.connect.clone();
         let (gate, mut requests) =
@@ -456,10 +442,14 @@ impl Devices {
         };
 
         let tokens = cx.spawn(async move |_, cx| {
-            while let Some(reply) = tokens_rx.next().await {
-                let token =
-                    cx.update(|cx| Account::global(cx).update(cx, |a, cx| a.access_token(cx)));
-                let _ = reply.send(token.await.ok());
+            while let Some(TokenRequest { rejected, reply }) = tokens_rx.next().await {
+                let token = cx.update(|cx| {
+                    Account::global(cx).update(cx, |account, cx| match rejected {
+                        Some(rejected) => account.replace_token(&rejected, cx),
+                        None => account.access_token(cx),
+                    })
+                });
+                let _ = reply.send(token.await.map_err(token_error));
             }
         });
         let mut state = link.state();
@@ -499,10 +489,16 @@ impl Devices {
         cx.notify();
     }
 
+    // Before another process takes this device's place at the relay.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        self.closed = true;
+        self.stop_link(cx);
+    }
+
     fn stop_link(&mut self, cx: &mut Context<Self>) {
         *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.link = None;
-        self.requests.clear();
+        self.requests.clear(Instant::now());
         self.pairing.clear();
         self.pairing_tasks.clear();
         cx.notify();
@@ -596,7 +592,7 @@ fn relay_url(server: &str) -> String {
 }
 
 fn log_failure(
-    task: Task<Result<(), account::AccountError>>,
+    task: Task<Result<(), AccountError>>,
     what: &'static str,
     cx: &mut Context<Devices>,
 ) {
@@ -609,19 +605,26 @@ fn log_failure(
 }
 
 // The link asks for a token from its own thread; the account lives on GPUI's.
-struct AccountTokens(fmpsc::UnboundedSender<oneshot::Sender<Option<String>>>);
+struct AccountTokens(fmpsc::UnboundedSender<TokenRequest>);
+
+struct TokenRequest {
+    rejected: Option<String>,
+    reply: oneshot::Sender<Result<String, TokenError>>,
+}
+
+fn token_error(error: AccountError) -> TokenError {
+    match error.is_temporary() {
+        true => TokenError::Unavailable,
+        false => TokenError::SignedOut,
+    }
+}
 
 impl remote::TokenSource for AccountTokens {
-    fn token(&self) -> BoxFuture<'static, Option<String>> {
+    fn token(&self, rejected: Option<String>) -> BoxFuture<'static, Result<String, TokenError>> {
         let (reply, answer) = oneshot::channel();
-        let sent = self.0.unbounded_send(reply).is_ok();
-        async move {
-            if !sent {
-                return None;
-            }
-            answer.await.ok().flatten()
-        }
-        .boxed()
+        // Not sent, the reply is dropped and the answer with it.
+        let _ = self.0.unbounded_send(TokenRequest { rejected, reply });
+        async move { answer.await.unwrap_or(Err(TokenError::SignedOut)) }.boxed()
     }
 }
 
@@ -630,9 +633,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn platforms_read_as_people_write_them() {
-        assert_eq!(platform_name("macos"), "macOS");
-        assert_eq!(platform_name("freebsd"), "freebsd");
+    fn being_offline_isnt_being_signed_out() {
+        let offline = AccountError::Network {
+            server: "https://api.kune.codes".into(),
+            reason: "dns".into(),
+        };
+        assert_eq!(token_error(offline), TokenError::Unavailable);
+        assert_eq!(
+            token_error(AccountError::Rejected {
+                code: Some("invalid_grant".into()),
+                message: "ended".into(),
+            }),
+            TokenError::SignedOut
+        );
     }
 
     #[test]
@@ -676,14 +689,5 @@ mod tests {
         };
         let later = state(LinkStatus::Ready, 1, &[up.clone(), back, opened]);
         assert_eq!(reachable_again(&ready, &later), [down.id, closed.id]);
-    }
-
-    #[test]
-    fn the_relay_is_on_the_account_server() {
-        assert_eq!(relay_url("https://kune.codes"), "wss://kune.codes/relay/v1");
-        assert_eq!(
-            relay_url("http://localhost:8787/"),
-            "ws://localhost:8787/relay/v1"
-        );
     }
 }

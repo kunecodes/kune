@@ -1,7 +1,10 @@
 use std::{
     borrow::Cow,
     cell::Cell,
+    cmp::Reverse,
     collections::{BTreeMap, HashMap, HashSet},
+    hash::{DefaultHasher, Hash, Hasher},
+    mem,
     ops::Range,
     path::PathBuf,
     rc::Rc,
@@ -10,89 +13,120 @@ use std::{
 };
 
 use client::{
-    Client, ClientError, ConnectionStatus, HostStore, ProjectRef, SubagentChange, ThreadRef,
-    ThreadStore, ThreadStoreEvent,
+    Client, ClientError, ConnectionStatus, FilePlace, HostStore, ProjectRef, SubagentChange,
+    ThreadRef, ThreadStore, ThreadStoreEvent, split_mention,
 };
 use diff::Diff;
 use gpui::{
-    AnyElement, App, AppContext, ClipboardEntry, ClipboardItem, Context, Div, ElementId, Entity,
+    AnyElement, App, AppContext, AsyncApp, ClipboardEntry, Context, Div, Easing, ElementId, Entity,
     EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
     InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement,
     PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, Window, div, list, prelude::FluentBuilder, px,
+    Subscription, Task, TimedTransformation, Transformation, Window, div, ease_out_quint,
+    linear_color_stop, linear_gradient, list, prelude::FluentBuilder, px, relative, size,
 };
 use link_preview::LinkPreview;
 use markdown::Markdown;
+use mermaid::Diagram;
 use model_picker::ModelPicker;
 use project_picker::ProjectPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
-    DEFAULT_THREAD_TITLE, Effort, ErrorCode, FileRoot, HarnessId, HarnessInfo, HostPath, Item,
-    ItemId, ItemKind, ItemStatus, NewSession, ProjectId, RunConfig, Skill, SubagentState,
-    Suggestion, ThreadId, ThreadStatus, Timestamp, ToolCall, TurnId, WorktreeBase, WorktreeOptions,
+    DEFAULT_THREAD_TITLE, DeviceId, Effort, ErrorCode, FileRoot, ForkedFrom, Goal, HarnessId,
+    HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus, LineRange, NewSession, ProjectId,
+    RunConfig, SessionId, Skill, SubagentState, Suggestion, Thread, ThreadId, ThreadStatus,
+    Timestamp, ToolCall, TurnId, UsageLimit, WorktreeBase, WorktreeOptions, file_mention,
 };
 use settings::{
     BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, SendKey, Settings,
     SyncedSettings, WorktreeStart,
 };
-use theme::ActiveTheme;
+use theme::{ActiveTheme, Theme};
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, Icon, IconName, IconSize, InputSize, Lightbox,
-    LightboxImage, Paste, RowContent, Scrollbar, Shelf, ShelfItem, Spinner, Text, TextInput,
-    TextInputEvent, TextSelection, TextSize, Tooltip, TooltipExt, keep_press,
+    Button, ButtonSize, ButtonVariant, Color, FileIcon, Glide, Icon, IconName, IconSize, InputSize,
+    Lightbox, LightboxImage, MONOSPACE, Paste, Presence, RowContent, Rows, SHELF_MOTION, Scrollbar,
+    Shelf, ShelfCard, ShelfLine, Text, TextInput, TextInputEvent, TextSelection, TextSize, Tooltip,
+    TooltipExt, ease_out_cubic, keep_press, relative_time,
 };
+use voice::Voice;
 
 use crate::{
-    AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DenyApproval,
-    Interrupt, StopSession,
-    access::{self, Flip},
-    arrival::{self, Arrivals, CardMotion},
+    AcceptSuggestion, AllowApproval, AllowApprovalForSession, CONTEXT, CycleAccess, DICTATING,
+    DenyApproval, FinishDictating, Interrupt, StopSession, access, action,
+    approval::Ask,
+    arrival::{self, Arrivals},
     attachments::{self, ImageRef, Pending, PendingState, Thumbnail, Thumbnails},
+    background::{self, Running},
     blocks::{self, Block, Fold, Folds},
+    changes::Changes,
+    code_files::CodeFiles,
     commands::{self, SKILL_ICON, SlashCommand},
-    composer::{self, SendMode, Shape},
+    composer::{self, ComposerPlace, SendMode, Shape},
     composer_menu::{ComposerMenu, Entry, Picked},
     context,
+    diagrams::{self, Diagrams},
+    dictation::{Dictation, Hold, Then},
     drafts::{DraftId, DraftKey, Drafts, Kept, Start},
+    goal::{self, Pursuit},
     motion::{self, Heights, Measured, Motion},
+    placeholder::{KEEP_HOLDING, LISTENING, Moment, NO_SOUND},
     questions::QuestionForm,
-    secret::SecretForm,
+    row_action::row_action,
+    secret::{SECRET_ICON, SecretForm, save_error},
+    secret_paste::SecretPaste,
     subagent_bar::subagent_bar,
-    timeline::{self, MessageKey, Timeline, TurnStatus},
+    timeline::{self, MessageKey, Timeline, TurnStatus, Waiting},
     title::{clean_generated, conversation_title_prompt, title_from_message, title_prompt},
-    tools, updates,
+    titling::Titling,
+    tools, updates, usage_notice,
 };
 
 const SIDE_PADDING: Pixels = px(20.);
+// The composer's way between the middle of the start screen and under the timeline.
+const COMPOSER_GLIDE: Duration = Duration::from_millis(320);
+// How often the pointer on the question about using apps clicks.
+const CLICKS: Duration = Duration::from_millis(2600);
+// A longer command on an approval scrolls.
+const SUBJECT: Pixels = px(152.);
+const RECENT_THREADS: usize = 3;
 // Kept between the composer's menu and the top of the view.
 const MENU_GAP: Pixels = px(8.);
 // How long a running turn sits with nothing live before its status says "Thinking": the gap
 // between one call ending and the next starting would otherwise blink it in and out.
 const IDLE: Duration = Duration::from_secs(2);
-const COPIED: Duration = Duration::from_millis(1500);
 // How often writing on keeps the agent started early waiting; the host ends it after 5 minutes.
-const PLACEHOLDER: &str = "Ask anything";
 const PREPARE_AGAIN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum ThreadTarget {
     Draft(ProjectRef, DraftId),
+    // A draft while there are no projects; it can't be sent until it's moved to one.
+    NoProject(DeviceId, DraftId),
     Thread(ThreadRef),
     // A thread's subagent, by the call that started it.
     Subagent(ThreadRef, ItemId),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ThreadViewEvent {
     Created {
+        draft: DraftId,
         project: ProjectRef,
         thread: ThreadRef,
     },
     // A draft went to another project, maybe on another host.
     Moved,
     OpenSubagent(ThreadRef, ItemId),
-    // From its subagent's view.
+    // The thread of the subagent this view shows, or the one its thread continues.
     OpenThread(ThreadRef),
+    // In a new thread, from the end of the turn.
+    Continue(ThreadRef, TurnId),
+    // One in the folder `ThreadView::files` gives, by its path in there. `line` counts from 1.
+    OpenFile {
+        path: String,
+        line: Option<u32>,
+    },
+    OpenPage(html_page::Page),
 }
 
 #[derive(Clone)]
@@ -100,11 +134,14 @@ struct Draft {
     id: DraftId,
     // The thread its next message creates.
     thread_id: ThreadId,
-    project_id: ProjectId,
+    // `None` while there are no projects.
+    project_id: Option<ProjectId>,
     harness: HarnessId,
     // What its worktree starts from, if it gets one.
     worktree: Option<WorktreeBase>,
     config: RunConfig,
+    // The thread it goes on from, whose folder it starts in.
+    from: Option<ForkedFrom>,
 }
 
 // What the host was last asked to start early, and when.
@@ -132,11 +169,11 @@ struct Child {
 
 // The approval the card shows: this thread's own first, then its children's.
 #[derive(Clone)]
-struct Shown {
-    thread_id: ThreadId,
-    approval: Approval,
-    // The child it's from, as "Codex · Review the diff".
-    from: Option<SharedString>,
+pub(crate) struct Shown {
+    pub thread_id: ThreadId,
+    pub approval: Approval,
+    // The title of the child it's from.
+    pub from: Option<SharedString>,
 }
 
 type Tail = (usize, Option<(ItemId, ItemStatus)>);
@@ -207,8 +244,17 @@ struct Attempt {
     title: Option<AutoTitle>,
     // Into the running turn (see `SendMessage`).
     steer: bool,
-    // Taken from the queue, so it goes back there if the agent turns out to be busy.
-    queued: bool,
+    // Its ID in the queue it was taken from, where it goes back if the agent turns out to be
+    // busy.
+    queued: Option<usize>,
+}
+
+// A message on its way, as the timeline shows it until the thread has it: starting the agent and
+// taking a checkpoint come first, which can take seconds.
+struct Echo {
+    message: Item,
+    // The thread it starts gets a worktree.
+    worktree: bool,
 }
 
 // Sent while the agent works, waiting for its turn to end.
@@ -217,6 +263,71 @@ struct Queued {
     outgoing: Outgoing,
     // Interrupted the turn to go next, ahead of the ones that wait.
     first: bool,
+    // How the timeline shows it. The one it's sent as has another ID.
+    message: Item,
+}
+
+struct Steering {
+    message_id: ItemId,
+    // The one it had in the queue, if it's from there.
+    id: usize,
+    message: Item,
+    // The host has it, so it can be taken back.
+    sent: bool,
+}
+
+fn waiting_messages<'a>(
+    steering: &'a [Steering],
+    queue: &'a [Queued],
+) -> impl Iterator<Item = (usize, &'a Item)> {
+    let steered = (steering.iter()).map(|steering| (steering.id, &steering.message));
+    steered.chain((queue.iter()).map(|queued| (queued.id, &queued.message)))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ShelfKey {
+    Source,
+    Usage,
+    Goal,
+    Background,
+    // An approval, or the offer to compact.
+    Card,
+}
+
+impl ShelfKey {
+    fn element_id(self) -> ElementId {
+        match self {
+            Self::Source => "shelf-source".into(),
+            Self::Usage => "shelf-usage".into(),
+            Self::Goal => "shelf-goal".into(),
+            Self::Background => "shelf-background".into(),
+            Self::Card => "shelf-card".into(),
+        }
+    }
+}
+
+// What a row of the shelf is drawn from, all of it here so it can still be once it's gone.
+// Background work and approvals are kept apart, in `background_tasks` and `last_approval`.
+enum ShelfRow {
+    // What a draft continues.
+    Source {
+        title: String,
+        removable: bool,
+    },
+    Usage {
+        harness: HarnessId,
+        limit: UsageLimit,
+    },
+    Goal {
+        goal: Goal,
+        pursuit: Pursuit,
+    },
+    Background,
+    Approval,
+    Compaction {
+        expiry: Timestamp,
+        tokens: String,
+    },
 }
 
 // What a send takes out of the composer, and puts back if it fails.
@@ -227,15 +338,36 @@ pub(crate) struct Outgoing {
 }
 
 impl Outgoing {
+    fn message(&self, id: ItemId) -> Item {
+        let kind = ItemKind::UserMessage {
+            content: self.content(),
+        };
+        Item {
+            id,
+            ..Item::new(SessionId::generate(), None, ItemStatus::Completed, kind)
+        }
+    }
+
     pub(crate) fn content(&self) -> Vec<ContentBlock> {
         let text = self.draft.value();
         let mut blocks = Vec::new();
         let mut start = text.len() - text.trim_start().len();
         // A command's pill goes as its text, which the harness runs.
-        for range in self.draft.pill_ranges() {
+        for pill in self.draft.pills() {
+            let range = pill.range();
             let name = &text[range.start + 1..range.end];
             let block = match &text[range.start..range.start + 1] {
-                "@" => ContentBlock::FileRef { path: name.into() },
+                "@" if pill.icon() == SECRET_ICON.into() => ContentBlock::Secret {
+                    name: name.into(),
+                    path: None,
+                },
+                "@" => {
+                    let (path, lines) = split_mention(name);
+                    ContentBlock::FileRef {
+                        path: path.into(),
+                        lines,
+                    }
+                }
                 "$" => ContentBlock::Skill { name: name.into() },
                 _ => continue,
             };
@@ -305,6 +437,10 @@ impl Outgoing {
         commands::leading(self.draft.value().trim_start()).is_some()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.attachments.is_empty() && self.draft.value().trim().is_empty()
+    }
+
     pub(crate) fn preview(&self) -> String {
         let text = self.draft.value().trim();
         match text.lines().next() {
@@ -369,17 +505,27 @@ pub struct ThreadView {
     host_store: Entity<HostStore>,
     status: Entity<ConnectionStatus>,
     list: ListState,
-    composer: Entity<TextInput>,
+    pub(crate) composer: Entity<TextInput>,
     menu: Entity<ComposerMenu>,
     // Where the view and the composer's shelf start, which is the menu's room.
     top: Rc<Cell<Pixels>>,
     shelf_top: Rc<Cell<Pixels>>,
     drafts: Entity<Drafts>,
     shape: Shape,
-    access_flip: Flip,
+    pub(crate) dictation: Option<Dictation>,
+    // Whether it was dictating when the mic button was last pressed.
+    pub(crate) mic_was_on: bool,
+    pub(crate) mic_hold: Option<Hold>,
+    // How far the mic shows what it hears, and how far voice mode's color.
+    listens: Presence,
+    voiced: Presence,
+    filled: f32,
+    // The mic button over the send button.
+    takeover: Presence,
+    place: ComposerPlace,
     folds: Folds,
     // The list's rows, derived from the store's items; the list holds one entry per block.
-    blocks: Vec<Block>,
+    pub(crate) blocks: Vec<Block>,
     // The first item whose row must re-render at the next sync, and whether the store reset.
     dirty: Option<usize>,
     reset: bool,
@@ -399,10 +545,11 @@ pub struct ThreadView {
     // messages' rows and its footer's, so leaving one row only clears what that row set.
     hovered: Option<(Block, MessageKey)>,
     // Parsed when a row renders, so deltas between frames cost one parse.
-    markdown: HashMap<ItemId, Markdown>,
+    pub(crate) markdown: HashMap<ItemId, Markdown>,
     // Of edits and writes, worked out when their row first shows open.
     diffs: HashMap<ItemId, OpenDiff>,
     whole_diffs: HashSet<ItemId>,
+    pub(crate) changes: Changes,
     // Over the whole timeline, a row per block.
     selection: TextSelection,
     // Answers on their way or given: the buttons stay off until the approval is gone.
@@ -411,8 +558,14 @@ pub struct ThreadView {
     questions: Option<QuestionForm>,
     // For the shown approval, when it asks for a secret.
     secret: Option<SecretForm>,
+    // Kept while its modal fades out.
+    pub(crate) secret_paste: Option<SecretPaste>,
+    pub(crate) secret_paste_open: bool,
     // The shown approval, kept to draw its card while it leaves.
-    last_approval: Option<Shown>,
+    last_approval: Option<(Shown, Ask)>,
+    shelf: Rows<ShelfKey, ShelfRow>,
+    // Off until everything has loaded once, so what's there on opening just shows.
+    shelf_ready: bool,
     // By ID, so the oldest child's approvals come first.
     children: BTreeMap<ThreadId, Child>,
     prepared: Option<Prepared>,
@@ -425,7 +578,9 @@ pub struct ThreadView {
     // A queued message failed: the queue waits for the user.
     queue_held: bool,
     // Steered into the turn, until the agent takes them in.
-    steering: Vec<(ItemId, String)>,
+    steering: Vec<Steering>,
+    // Stopped for a message on the shelf. Stopping again could hit the turn that message starts.
+    stopped_for_message: Option<TurnId>,
     // The last message sent from here, as it was written, until the agent answers it.
     last_sent: Option<(ItemId, Outgoing)>,
     // A turn being stopped before the agent answered, and its message, which comes back to the
@@ -437,8 +592,11 @@ pub struct ThreadView {
     next_attachment: usize,
     // Sent images' pictures, fetched from the host as their rows show.
     thumbnails: Thumbnails,
+    // Of the agent's messages, as their rows show.
+    diagrams: Diagrams,
     // Of the links in the agent's messages, by URL, as their rows show.
     link_previews: HashMap<SharedString, LinkPreview>,
+    pub(crate) code_files: CodeFiles,
     // Waiting for the selection to go: they change the text it's in.
     arrived_previews: Vec<(SharedString, LinkPreview)>,
     // Kept after closing, with `open` false, so it can animate out.
@@ -446,12 +604,22 @@ pub struct ThreadView {
     // Created from this view's draft: nothing to load, so the start screen stays until the
     // first item arrives instead of flashing a spinner.
     fresh: bool,
+    echo: Option<Echo>,
     // The placeholder and the keys after it, as the composer has them.
     prompting: (SharedString, Option<SharedString>),
+    // Which of the moment's lines the placeholder is. Starts from the draft's or thread's ID, so
+    // chats differ, and goes on to the next whenever the moment changes.
+    moment: Moment,
+    line_pick: usize,
     // The turn whose suggestion the user dismissed, or answered with a message of their own.
     dismissed_suggestion: Option<TurnId>,
     // The cache expiry that compacting was last offered for, once answered or written past.
     dismissed_compaction: Option<Timestamp>,
+    goal_open: bool,
+    goal_fold: Presence,
+    background_open: bool,
+    background_fold: Presence,
+    background_tasks: Rows<ItemId, Running>,
     updates_open: bool,
     // Draws the offer when the cache expires with the thread open.
     cache_timer: Option<(Timestamp, Task<()>)>,
@@ -523,13 +691,13 @@ impl ThreadView {
         cx: &mut Context<Self>,
     ) -> Self {
         let id = DraftId::generate();
-        Self::open_draft(client, project_id, id, harness, worktree, window, cx)
+        Self::open_draft(client, Some(project_id), id, harness, worktree, window, cx)
     }
 
     // With what was written on it, if it's kept; `harness` and `worktree` are for a new one.
     pub fn open_draft(
         client: Client,
-        project_id: ProjectId,
+        project_id: Option<ProjectId>,
         id: DraftId,
         harness: HarnessId,
         worktree: bool,
@@ -551,6 +719,7 @@ impl ThreadView {
             harness,
             worktree: worktree.then(|| default_base(cx)),
             config,
+            from: None,
         };
         let drafts = Drafts::global(cx);
         let kept = drafts.read(cx).get(DraftKey::New(id));
@@ -558,6 +727,7 @@ impl ThreadView {
             draft.harness = start.harness;
             draft.worktree = start.worktree;
             draft.config = start.config;
+            draft.from = start.from;
         }
         updates::check(&client, cx);
         let mut this = Self::build(client, Mode::Draft(draft), window, cx);
@@ -594,19 +764,29 @@ impl ThreadView {
                 .start_trigger('/')
                 .bordered(false)
                 .filled(false)
-                .placeholder(PLACEHOLDER)
         });
 
         let menu = cx.new(|cx| ComposerMenu::new(composer.clone(), window, cx));
         let drafts = Drafts::global(cx);
-        let _subscriptions = vec![
+        let focus_handle = cx.focus_handle();
+        let mut _subscriptions = vec![
             cx.observe(&menu, |_, _, cx| cx.notify()),
+            // On to another tab, say, but not another app, which can be what it's about.
+            cx.on_focus_out(&focus_handle, window, |this, _, window, cx| {
+                if window.is_window_active() {
+                    this.finish_dictating(Then::Stay, cx);
+                }
+            }),
             cx.subscribe_in(&menu, window, |this, _, picked: &Picked, window, cx| {
                 let range = picked.range.clone();
                 this.composer.update(cx, |input, cx| match &picked.entry {
                     Entry::File(path) => {
-                        let (text, name, icon) = file_pill(path, false);
-                        input.replace_with_pill(range, &text, name, icon, window, cx);
+                        let (text, name, icon) = file_pill(path, false, None);
+                        input.replace_with_pill(range, &text, &name, icon, window, cx);
+                    }
+                    Entry::Secret(name) => {
+                        let text = format!("@{name}");
+                        input.replace_with_pill(range, &text, name, SECRET_ICON, window, cx);
                     }
                     Entry::Command(command) => {
                         let text = format!("/{}", command.name);
@@ -618,6 +798,10 @@ impl ThreadView {
                         input.replace_with_pill(range, &text, &skill.name, SKILL_ICON, window, cx);
                     }
                 });
+            }),
+            cx.observe_global::<Theme>(|this, cx| {
+                this.diagrams.clear();
+                cx.notify();
             }),
             cx.observe_global::<SyncedSettings>(|this, cx| {
                 let submit_on_enter = cx.settings().send_key == SendKey::Enter;
@@ -637,11 +821,13 @@ impl ThreadView {
                 &composer,
                 window,
                 |this, _, event, window, cx| match event {
+                    TextInputEvent::Submitted if this.dictation.is_some() => this.send_dictated(cx),
                     TextInputEvent::Submitted => this.send(cx),
                     TextInputEvent::WordTriggered { trigger, at } => {
                         this.open_menu(*trigger, *at, cx)
                     }
                     TextInputEvent::Changed => {
+                        this.drop_changed_dictation(cx);
                         this.keep_draft(cx);
                         this.prepare(cx);
                         cx.notify()
@@ -655,6 +841,17 @@ impl ThreadView {
             ),
         ];
 
+        if let Some(voice) = Voice::try_global(cx) {
+            _subscriptions.push(cx.observe(&voice, |_, _, cx| cx.notify()));
+        }
+
+        let mut hasher = DefaultHasher::new();
+        match &mode {
+            Mode::Draft(draft) => draft.id.hash(&mut hasher),
+            Mode::Thread(opened) => opened.thread_id.hash(&mut hasher),
+        }
+        let line_pick = hasher.finish() as usize;
+
         Self {
             client,
             mode,
@@ -667,7 +864,21 @@ impl ThreadView {
             shelf_top: Rc::default(),
             drafts,
             shape: Shape::default(),
-            access_flip: Flip::default(),
+            dictation: None,
+            mic_was_on: false,
+            mic_hold: None,
+            listens: Presence::with_timing(composer::TAKEOVER, composer::TAKEOVER, |t| {
+                ease_out_quint()(t)
+            }),
+            filled: 0.,
+            // The hold has filled it already.
+            voiced: Presence::with_timing(Duration::ZERO, composer::TAKEOVER, |t| {
+                ease_out_quint()(t)
+            }),
+            takeover: Presence::with_timing(composer::TAKEOVER, composer::TAKEOVER, |t| {
+                ease_out_quint()(t)
+            }),
+            place: ComposerPlace::default(),
             folds: Folds::new(cx.settings().expand_tool_calls),
             blocks: Vec::new(),
             dirty: None,
@@ -684,11 +895,16 @@ impl ThreadView {
             markdown: HashMap::new(),
             diffs: HashMap::new(),
             whole_diffs: HashSet::new(),
+            changes: Changes::default(),
             selection,
             answering: HashSet::new(),
             questions: None,
             secret: None,
+            secret_paste: None,
+            secret_paste_open: false,
             last_approval: None,
+            shelf: Rows::default(),
+            shelf_ready: false,
             children: BTreeMap::new(),
             prepared: None,
             sending: false,
@@ -697,26 +913,41 @@ impl ThreadView {
             next_queued: 0,
             queue_held: false,
             steering: Vec::new(),
+            stopped_for_message: None,
             last_sent: None,
             taking_back: None,
             error: None,
             attachments: Vec::new(),
             next_attachment: 0,
             thumbnails: Thumbnails::default(),
+            diagrams: Diagrams::default(),
             link_previews: HashMap::new(),
+            code_files: CodeFiles::default(),
             arrived_previews: Vec::new(),
             viewer: None,
             fresh: false,
-            prompting: (PLACEHOLDER.into(), None),
+            echo: None,
+            prompting: (SharedString::default(), None),
+            moment: Moment::New,
+            line_pick,
             dismissed_suggestion: None,
             dismissed_compaction: None,
+            goal_open: false,
+            goal_fold: Presence::with_timing(SHELF_MOTION, SHELF_MOTION, ease_out_cubic),
+            background_open: false,
+            background_fold: Presence::with_timing(SHELF_MOTION, SHELF_MOTION, ease_out_cubic),
+            background_tasks: Rows::default(),
             updates_open: false,
             cache_timer: None,
             chat_layout: ChatLayout::read(cx),
-            focus_handle: cx.focus_handle(),
+            focus_handle,
             _host_subscriptions,
             _subscriptions,
         }
+    }
+
+    pub fn share_composer_place(&mut self, place: ComposerPlace) {
+        self.place = place;
     }
 
     fn observe_host(
@@ -726,6 +957,8 @@ impl ThreadView {
     ) -> [Subscription; 2] {
         [
             cx.observe(host_store, |this, _, cx| {
+                // Whether the thread has a worktree.
+                this.blocks_stale = true;
                 this.sync_children(cx);
                 this.confirm_sent(cx);
                 this.drain_queue(cx);
@@ -752,7 +985,8 @@ impl ThreadView {
         let Mode::Draft(draft) = &mut self.mode else {
             return;
         };
-        draft.project_id = project.project;
+        draft.project_id = Some(project.project);
+        draft.from = None;
         // One picked by name was the other project's.
         draft.worktree = draft.worktree.take().map(|_| base);
         let early = self.prepared.take().map(|_| draft.thread_id);
@@ -768,6 +1002,56 @@ impl ThreadView {
         self.prepare(cx);
         cx.emit(ThreadViewEvent::Moved);
         cx.notify();
+    }
+
+    // Makes the draft go on from another thread's turn: with its agent and in its folder, until
+    // something else is picked.
+    pub fn continue_from(&mut self, from: ForkedFrom, cx: &mut Context<Self>) {
+        let host = self.host_store.read(cx);
+        let Some(source) = host.thread(from.thread_id).filter(|_| self.can_move()) else {
+            return;
+        };
+        let (harness, config) = (source.harness.clone(), source.config.clone());
+        if let Mode::Draft(draft) = &mut self.mode {
+            draft.from = Some(from);
+            draft.harness = harness;
+            draft.config = config;
+            draft.worktree = None;
+        }
+        self.source_changed(cx);
+    }
+
+    fn drop_source(&mut self, cx: &mut Context<Self>) {
+        if self.can_move()
+            && let Mode::Draft(draft) = &mut self.mode
+        {
+            draft.from = None;
+            self.source_changed(cx);
+        }
+    }
+
+    fn source_changed(&mut self, cx: &mut Context<Self>) {
+        self.error = None;
+        self.keep_draft(cx);
+        self.prepare(cx);
+        cx.notify();
+    }
+
+    // What the draft or thread continues.
+    fn source(&self, cx: &App) -> Option<ForkedFrom> {
+        match &self.mode {
+            Mode::Draft(draft) => draft.from,
+            Mode::Thread(opened) if opened.subagent.is_some() => None,
+            Mode::Thread(opened) => {
+                (self.host_store.read(cx).thread(opened.thread_id))?.forked_from
+            }
+        }
+    }
+
+    // `None` once that thread is deleted.
+    fn source_thread<'a>(&self, cx: &'a App) -> Option<&'a Thread> {
+        let source = self.source(cx)?;
+        self.host_store.read(cx).thread(source.thread_id)
     }
 
     fn toggle_worktree(&mut self, cx: &mut Context<Self>) {
@@ -810,10 +1094,7 @@ impl ThreadView {
             return None;
         };
         let base = draft.worktree.clone()?;
-        let root = FileRoot {
-            project_id: draft.project_id,
-            thread_id: None,
-        };
+        let (root, _) = self.files(cx)?;
         let git = self.client.watch_git(root, cx);
         (git.read(cx).has_commit() != Some(false)).then_some(base)
     }
@@ -823,15 +1104,19 @@ impl ThreadView {
         matches!(self.mode, Mode::Draft(_)) && !self.sending && self.unconfirmed.is_none()
     }
 
-    // A new thread nothing was written for yet.
+    // A new thread nothing was written for yet, and that doesn't continue another.
     pub fn is_blank(&self, cx: &App) -> bool {
-        self.can_move() && !self.has_draft(cx)
+        self.can_move() && !self.has_draft(cx) && self.source(cx).is_none()
+    }
+
+    fn lacks_project(&self) -> bool {
+        matches!(&self.mode, Mode::Draft(draft) if draft.project_id.is_none())
     }
 
     // The draft's project.
     fn project(&self) -> Option<ProjectRef> {
         match &self.mode {
-            Mode::Draft(draft) => Some(self.client.project_ref(draft.project_id)),
+            Mode::Draft(draft) => Some(self.client.project_ref(draft.project_id?)),
             Mode::Thread(_) => None,
         }
     }
@@ -913,6 +1198,7 @@ impl ThreadView {
         let store = client.open_thread(thread_id, cx);
         let _subscriptions = [
             cx.observe(&store, |this, _, cx| {
+                this.sync_echo(cx);
                 this.prune_answering(cx);
                 this.blocks_stale = true;
                 this.confirm_sent(cx);
@@ -932,9 +1218,10 @@ impl ThreadView {
 
     pub fn target(&self) -> ThreadTarget {
         match &self.mode {
-            Mode::Draft(draft) => {
-                ThreadTarget::Draft(self.client.project_ref(draft.project_id), draft.id)
-            }
+            Mode::Draft(draft) => match draft.project_id {
+                Some(project) => ThreadTarget::Draft(self.client.project_ref(project), draft.id),
+                None => ThreadTarget::NoProject(self.client.host_id(), draft.id),
+            },
             Mode::Thread(opened) => {
                 let thread = self.client.thread_ref(opened.thread_id);
                 match opened.subagent {
@@ -959,10 +1246,7 @@ impl ThreadView {
 
     // `None` until the thread has loaded.
     pub fn subagent_title(&self, cx: &App) -> Option<SharedString> {
-        let call = self
-            .store()?
-            .read(cx)
-            .subagent_call(self.subagent_call()?)?;
+        let call = self.store()?.read(cx).tool_call(self.subagent_call()?)?;
         Some(tools::title(call).into())
     }
 
@@ -975,8 +1259,29 @@ impl ThreadView {
         }
     }
 
+    // Whether the host is known to be at it, so the timeline can say so.
+    fn echo_in_progress(&self) -> bool {
+        self.echo.is_some() && self.unconfirmed.is_none()
+    }
+
+    // Of the worktree made for this thread, not one it shares with the thread that started it or
+    // the one it continues.
+    fn worktree_branch<'a>(&self, cx: &'a App) -> Option<&'a str> {
+        if self.subagent_call().is_some() {
+            return None;
+        }
+        let host = self.host_store.read(cx);
+        let thread = host.thread(self.thread_id()?)?;
+        let tree = thread.worktree.as_ref()?;
+        let source = thread.forked_from.map(|from| from.thread_id);
+        let shared = (thread.parent.into_iter().chain(source))
+            .filter_map(|other| host.thread(other)?.worktree.as_ref())
+            .any(|others| others.path == tree.path);
+        (!shared).then_some(tree.branch.as_str())
+    }
+
     // What the timeline shows: the thread's items, or its subagent's.
-    fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
+    pub(crate) fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
         match (self.store(), self.subagent_call()) {
             (None, _) => &[],
             (Some(store), None) => store.read(cx).items(),
@@ -1050,10 +1355,12 @@ impl ThreadView {
         window.focus(&handle, cx);
     }
 
+    // `path` is from the thread's folder, or absolute.
     pub fn mention_path(
         &mut self,
         path: &str,
         directory: bool,
+        lines: Option<LineRange>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1061,8 +1368,13 @@ impl ThreadView {
             return;
         }
         self.composer.update(cx, |input, cx| {
-            let (text, name, icon) = file_pill(path, directory);
-            input.insert_pill(&text, name, icon, window, cx);
+            // Agents only see a mention where a word starts.
+            let before = input.text_before();
+            if !before.is_empty() && !before.ends_with(char::is_whitespace) {
+                input.insert_text(" ", window, cx);
+            }
+            let (text, name, icon) = file_pill(path, directory, lines);
+            input.insert_pill(&text, &name, icon, window, cx);
         });
         self.focus_composer(window, cx);
     }
@@ -1080,6 +1392,7 @@ impl ThreadView {
                 self.markdown.clear();
                 self.diffs.clear();
                 self.arrivals.clear();
+                self.recheck_all_code_files();
                 self.reset = true;
             }
             ThreadStoreEvent::ItemsInserted { range } if self.subagent_call().is_none() => {
@@ -1106,6 +1419,9 @@ impl ThreadView {
             // Its row is taller than the plain call's it takes the place of; nothing else
             // changes its height.
             ThreadStoreEvent::Subagent { call, change } => {
+                if *change == SubagentChange::Status {
+                    self.recheck_all_code_files();
+                }
                 if *change == SubagentChange::Status
                     && let Some(index) = self.items(cx).iter().rposition(|i| i.id == *call)
                 {
@@ -1115,20 +1431,39 @@ impl ThreadView {
         }
     }
 
-    fn items_inserted(&mut self, range: Range<usize>, cx: &App) {
+    fn items_inserted(&mut self, range: Range<usize>, cx: &Context<Self>) {
         self.mark_dirty(range.start);
+        for index in range.clone() {
+            self.recheck_code_files(index, cx);
+        }
         if !cx.reduce_motion()
             && let Some(items) = self.items(cx).get(range)
         {
-            self.arrivals.inserted(items);
+            let shown = self.echo.as_ref().map(|echo| echo.message.id);
+            (self.arrivals).inserted(items.iter().filter(|item| Some(item.id) != shown));
         }
     }
 
-    fn item_changed(&mut self, index: usize, cx: &App) {
+    fn item_changed(&mut self, index: usize, cx: &Context<Self>) {
+        self.recheck_code_files(index, cx);
         if let Some(item) = self.items(cx).get(index) {
             self.diffs.remove(&item.id);
         }
         self.mark_dirty(index);
+    }
+
+    pub(crate) fn open_source(&mut self, cx: &mut Context<Self>) {
+        if let Some(source) = self.source_thread(cx) {
+            let thread = self.client.thread_ref(source.id);
+            cx.emit(ThreadViewEvent::OpenThread(thread));
+        }
+    }
+
+    pub(crate) fn continue_elsewhere(&mut self, turn: TurnId, cx: &mut Context<Self>) {
+        if let Some(thread_id) = self.thread_id() {
+            let thread = self.client.thread_ref(thread_id);
+            cx.emit(ThreadViewEvent::Continue(thread, turn));
+        }
     }
 
     // From a subagent's view, back to its thread.
@@ -1165,21 +1500,56 @@ impl ThreadView {
                     ),
                 };
                 let working = self.working(cx);
+                // A subagent's items can have the turn of the thread's own.
+                let changes = match self.subagent_call() {
+                    None => Cow::Borrowed(store.read(cx).changes()),
+                    Some(_) => Cow::Owned(HashMap::new()),
+                };
                 blocks::blocks(
                     self.items(cx),
                     active,
                     &interrupted,
                     &shown,
                     &working,
+                    &changes,
                     reasoning,
                 )
             }
             None => Vec::new(),
         };
+        if self.echo.is_some() {
+            let at = self.items(cx).len();
+            let status = matches!(blocks.last(), Some(Block::Status(_)));
+            blocks.insert(blocks.len() - status as usize, Block::Echo(at));
+            if !status && self.echo_in_progress() && self.store().is_some() {
+                blocks.push(Block::Status(at));
+            }
+        }
+        let making = self.echo_in_progress() && self.echo.as_ref().is_some_and(|e| e.worktree);
+        if making || self.worktree_branch(cx).is_some() {
+            let items = self.items(cx);
+            let first = blocks.iter().position(|block| match block {
+                Block::Item(ix) => matches!(items[*ix].kind, ItemKind::UserMessage { .. }),
+                Block::Echo(_) => true,
+                _ => false,
+            });
+            if let Some(row) = first {
+                let at = blocks[row].items().end;
+                blocks.insert(row + 1, Block::Worktree(at));
+            }
+        }
+        if !blocks.is_empty() && self.source(cx).is_some() {
+            blocks.insert(0, Block::Source);
+        }
         // The bar under a subagent's timeline says how it's doing.
         if self.subagent_call().is_some() {
             blocks.retain(|block| !matches!(block, Block::Status(_)));
         }
+        let at = self.items(cx).len();
+        blocks.extend(
+            self.waiting_messages()
+                .map(|(id, _)| Block::Waiting { at, id }),
+        );
         if std::mem::take(&mut self.reset) {
             self.list.reset(blocks.len());
             self.selection.clear();
@@ -1295,6 +1665,42 @@ impl ThreadView {
         cx.notify();
     }
 
+    // The row with what the turn changed has another height now.
+    pub(crate) fn changes_resized(&self, turn: TurnId, cx: &mut Context<Self>) {
+        self.remeasure_changes(turn);
+        cx.notify();
+    }
+
+    fn remeasure_changes(&self, turn: TurnId) {
+        self.remeasure(|block| matches!(block, Block::Changes { turn: of, .. } if *of == turn));
+    }
+
+    fn remeasure(&self, is_it: impl Fn(&Block) -> bool) {
+        if let Some(row) = self.blocks.iter().rposition(is_it) {
+            self.list.remeasure_items(row..row + 1);
+        }
+    }
+
+    // Messages at the end of the timeline that the agent hasn't read, by the ID they have here:
+    // steered ones, then those that wait for its turn to end.
+    fn waiting_messages(&self) -> impl Iterator<Item = (usize, &Item)> {
+        waiting_messages(&self.steering, &self.queue)
+    }
+
+    fn waiting_message(&self, id: usize) -> Option<&Item> {
+        self.waiting_messages()
+            .find_map(|(waiting, message)| (waiting == id).then_some(message))
+    }
+
+    // Whether the rows have the messages that wait now.
+    fn shows_waiting(&self) -> bool {
+        let shown = self.blocks.iter().filter_map(|block| match block {
+            Block::Waiting { id, .. } => Some(*id),
+            _ => None,
+        });
+        shown.eq(self.waiting_messages().map(|(id, _)| id))
+    }
+
     fn mark_fold_dirty(&mut self, fold: Fold, cx: &App) {
         let mut items = self.items(cx).iter();
         let index = match fold {
@@ -1302,9 +1708,21 @@ impl ThreadView {
                 items.position(|item| item.id == id)
             }
             Fold::Turn(turn) => items.position(|item| item.turn_id == Some(turn)),
+            // Its row has no item of its own.
+            Fold::Changes(turn) | Fold::File(turn, _) => return self.remeasure_changes(turn),
         };
-        if let Some(index) = index {
-            self.mark_dirty(index);
+        match (index, fold) {
+            (Some(index), _) => self.mark_dirty(index),
+            (None, Fold::Item(id)) => {
+                let waiting = (self.waiting_messages()).find(|(_, message)| message.id == id);
+                let waiting = waiting.map(|(id, _)| id);
+                self.remeasure(|block| match block {
+                    Block::Waiting { id, .. } => Some(*id) == waiting,
+                    Block::Echo(_) => waiting.is_none(),
+                    _ => false,
+                });
+            }
+            _ => {}
         }
     }
 
@@ -1339,23 +1757,26 @@ impl ThreadView {
     }
 
     // The folder the thread runs in, on its host: its worktree, or its project's folder. Only
-    // a worktree gets the thread in its root, so a project's threads share one otherwise.
+    // a worktree gets the thread in its root, so a project's threads share one otherwise. A
+    // draft that continues a thread starts in that one's.
     pub fn files(&self, cx: &App) -> Option<(FileRoot, HostPath)> {
         let host = self.host_store.read(cx);
-        let project_id = match &self.mode {
-            Mode::Draft(draft) => draft.project_id,
+        let (project_id, thread) = match &self.mode {
+            Mode::Draft(draft) => (draft.project_id?, self.source_thread(cx)),
             Mode::Thread(opened) => {
                 let thread = host.thread(opened.thread_id)?;
-                if let Some(tree) = &thread.worktree {
-                    let root = FileRoot {
-                        project_id: thread.project_id,
-                        thread_id: Some(thread.id),
-                    };
-                    return Some((root, tree.path.clone()));
-                }
-                thread.project_id
+                (thread.project_id, Some(thread))
             }
         };
+        if let Some(thread) = thread
+            && let Some(tree) = &thread.worktree
+        {
+            let root = FileRoot {
+                project_id,
+                thread_id: Some(thread.id),
+            };
+            return Some((root, tree.path.clone()));
+        }
         let root = FileRoot {
             project_id,
             thread_id: None,
@@ -1364,6 +1785,18 @@ impl ThreadView {
     }
 
     // For showing paths relative to it.
+    pub(crate) fn open_file(&mut self, place: FilePlace, cx: &mut Context<Self>) {
+        let FilePlace { path, line } = place;
+        cx.emit(ThreadViewEvent::OpenFile { path, line });
+    }
+
+    pub(crate) fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        let root = self.root(cx);
+        if let Some(place) = root.and_then(|root| FilePlace::of_link(url, &root)) {
+            self.open_file(place, cx);
+        }
+    }
+
     fn root(&self, cx: &App) -> Option<String> {
         self.files(cx).map(|(_, path)| path.to_string())
     }
@@ -1371,13 +1804,31 @@ impl ThreadView {
     fn update_turn_status(&mut self, now: Instant, cx: &mut Context<Self>) {
         let running = self.active_turn(cx).map(|(turn, started_at)| {
             let items = self.items(cx);
-            let live = (items.iter().rev())
+            let mut live = (items.iter().rev())
                 .take_while(|item| item.turn_id == Some(turn))
-                .any(|item| item.status == ItemStatus::InProgress);
+                .filter(|item| item.status == ItemStatus::InProgress)
+                .peekable();
+            let is_live = live.peek().is_some();
+            let root = self.root(cx);
+            let doing = live.find_map(|item| tools::doing(item, root.as_deref()));
             let tail = (items.len(), items.last().map(|item| (item.id, item.status)));
-            (started_at, tail, self.waiting(cx), live)
+            (started_at, tail, self.waiting(cx), is_live, doing)
         });
-        if running.is_none() && self.working(cx).is_empty() {
+        // The host has the message, its turn hasn't started yet.
+        let starting = (self.echo.as_ref())
+            .filter(|_| self.echo_in_progress() && self.store().is_some())
+            .map(|echo| echo.message.created_at);
+        // A single task shows its time with the list closed too.
+        let listed = match (self.store()).map_or(0, |store| store.read(cx).background().len()) {
+            0 => false,
+            count => count == 1 || self.background_open,
+        };
+        // Without a turn, only one that waits shows a time.
+        let waits = self.goal_row(cx).is_some_and(
+            |row| matches!(row, ShelfRow::Goal { pursuit, .. } if pursuit == Pursuit::Waiting),
+        );
+        let listed = listed || waits;
+        if running.is_none() && starting.is_none() && !listed && self.working(cx).is_empty() {
             self.ticker = None;
         } else if self.ticker.is_none() {
             self.ticker = Some(cx.spawn(async move |this, cx| {
@@ -1389,8 +1840,15 @@ impl ThreadView {
                 }
             }));
         }
-        let Some((since, tail, waiting, live)) = running else {
-            self.turn_status = None;
+        let Some((since, tail, waiting, live, doing)) = running else {
+            self.turn_status = starting.map(|since| TurnStatus {
+                label: match self.session_open(cx) {
+                    true => "Working".into(),
+                    false => "Starting".into(),
+                },
+                since,
+                waiting: false,
+            });
             self.idle = None;
             return;
         };
@@ -1401,7 +1859,11 @@ impl ThreadView {
         };
         let thinking = self.idle.is_some_and(|(_, since)| now - since >= IDLE);
         self.turn_status = Some(TurnStatus {
-            label: if thinking { "Thinking" } else { "Working" },
+            label: match doing {
+                Some(doing) => doing.into(),
+                None if thinking => "Thinking".into(),
+                None => "Working".into(),
+            },
             since,
             waiting,
         });
@@ -1424,6 +1886,13 @@ impl ThreadView {
     fn message_key(&self, ix: usize, items: &[Item]) -> Option<MessageKey> {
         match self.blocks.get(ix)? {
             Block::Footer { turn, .. } => Some(MessageKey::Answer(*turn)),
+            Block::Echo(_) => (self.echo.as_ref()).map(|echo| MessageKey::Message(echo.message.id)),
+            Block::Waiting { id, .. } => {
+                (self.waiting_message(*id)).map(|message| MessageKey::Message(message.id))
+            }
+            Block::Changes { turn, .. } => (self.blocks.get(ix + 1))
+                .is_some_and(|next| matches!(next, Block::Footer { .. }))
+                .then_some(MessageKey::Answer(*turn)),
             Block::Item(item_ix) => {
                 let item = items.get(*item_ix)?;
                 match item.kind {
@@ -1431,7 +1900,7 @@ impl ThreadView {
                     ItemKind::AssistantMessage { .. } => {
                         match self.blocks[ix + 1..]
                             .iter()
-                            .find(|b| !matches!(b, Block::Item(_)))
+                            .find(|b| !matches!(b, Block::Item(_) | Block::Changes { .. }))
                         {
                             Some(Block::Footer { turn, answer }) if answer.contains(item_ix) => {
                                 Some(MessageKey::Answer(*turn))
@@ -1446,31 +1915,23 @@ impl ThreadView {
         }
     }
 
-    pub(crate) fn copy(&mut self, copied: MessageKey, text: String, cx: &mut Context<Self>) {
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        self.copied = Some(copied);
+    pub(crate) fn mark_copied(&mut self, key: MessageKey, copied: bool, cx: &mut Context<Self>) {
+        match copied {
+            true => self.copied = Some(key),
+            false if self.copied == Some(key) => self.copied = None,
+            false => return,
+        }
         cx.notify();
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(COPIED).await;
-            this.update(cx, |this, cx| {
-                if this.copied == Some(copied) {
-                    this.copied = None;
-                    cx.notify();
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
-    fn turn_running(&self, cx: &App) -> bool {
+    pub(crate) fn turn_running(&self, cx: &App) -> bool {
         self.store()
             .is_some_and(|store| store.read(cx).active_turn().is_some())
     }
 
     // A turn runs, or one was asked for and hasn't started yet; the host refuses an ordinary
     // message meanwhile.
-    fn agent_working(&self, cx: &App) -> bool {
+    pub(crate) fn agent_working(&self, cx: &App) -> bool {
         let Some(thread_id) = self.thread_id() else {
             return false;
         };
@@ -1491,7 +1952,12 @@ impl ThreadView {
         self.composer.read(cx).value().to_string()
     }
 
-    fn has_draft(&self, cx: &App) -> bool {
+    // A message was sent, and the thread doesn't have it yet.
+    pub(crate) fn on_its_way(&self) -> bool {
+        self.sending || self.echo.is_some()
+    }
+
+    pub(crate) fn has_draft(&self, cx: &App) -> bool {
         !self.attachments.is_empty() || !self.composer.read(cx).value().trim().is_empty()
     }
 
@@ -1506,6 +1972,7 @@ impl ThreadView {
             && !self.sending
             && self.unconfirmed.is_none()
             && attachments_ready
+            && !self.lacks_project()
             && self.has_draft(cx)
     }
 
@@ -1517,6 +1984,7 @@ impl ThreadView {
         let store = opened.store.read(cx);
         let waiting = cx.settings().suggest_prompts
             && !store.is_loading()
+            && self.dictation.is_none()
             && !self.sending
             && self.unconfirmed.is_none()
             && self.queue.is_empty()
@@ -1559,14 +2027,52 @@ impl ThreadView {
         }
     }
 
+    fn moment(&self, cx: &App) -> Moment {
+        // On its way: what comes next isn't known yet.
+        if self.sending {
+            return self.moment;
+        }
+        if self.follows_up(cx) {
+            return match cx.settings().follow_up {
+                FollowUp::Steer if self.queue.is_empty() => Moment::Steer,
+                FollowUp::Interrupt if self.agent_working(cx) => Moment::Interrupt,
+                _ => Moment::Queue,
+            };
+        }
+        let Some(store) = self.store() else {
+            return match self.source(cx) {
+                Some(_) => Moment::Reply,
+                None => Moment::New,
+            };
+        };
+        let store = store.read(cx);
+        let stopped = (store.last_finished_turn())
+            .is_some_and(|turn| store.interrupted_turns().contains(&turn));
+        match stopped {
+            true => Moment::Stopped,
+            false => Moment::Reply,
+        }
+    }
+
     // Before the composer's shape is worked out, which depends on it.
     fn sync_placeholder(&mut self, cx: &mut Context<Self>) {
+        let moment = self.moment(cx);
+        if self.moment != moment {
+            self.moment = moment;
+            self.line_pick = self.line_pick.wrapping_add(1);
+        }
         let prompting = match self.suggestion(cx) {
+            _ if self.hears_nothing() => (NO_SOUND.into(), None),
+            _ if self.held() > 0. => (KEEP_HOLDING.into(), None),
+            _ if self.is_dictating() => (LISTENING.into(), None),
             Some(suggestion) => (
                 suggestion.text.clone().into(),
                 keymap::keys_for(&AcceptSuggestion, cx),
             ),
-            None => (PLACEHOLDER.into(), None),
+            None => {
+                let line = (self.moment).line(self.line_pick, |sigil| self.opens_menu(sigil, cx));
+                (line.into(), None)
+            }
         };
         if self.prompting == prompting {
             return;
@@ -1584,7 +2090,7 @@ impl ThreadView {
             draft: self.composer.read(cx).snapshot(),
             attachments: std::mem::take(&mut self.attachments),
         };
-        // The timeline shows the sent images from what the composer already has.
+        // The timeline shows the sent files from what the composer already has.
         for pending in &outgoing.attachments {
             if let (PendingState::Ready(attachment), Some(preview)) =
                 (&pending.state, &pending.preview)
@@ -1603,12 +2109,27 @@ impl ThreadView {
 
     // While the agent works: queued for after its turn (commands always are), steered into the
     // turn, or put first in the queue and the turn stopped.
-    fn send(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn send(&mut self, cx: &mut Context<Self>) {
+        self.send_as(cx.settings().follow_up, cx);
+    }
+
+    pub(crate) fn send_as(&mut self, follow_up: FollowUp, cx: &mut Context<Self>) {
         if !self.can_send(cx) {
             return;
         }
+        // As a message it would wait for the turn, which goes on until the goal is met.
+        let has_goal = (self.store()).is_some_and(|store| store.read(cx).goal().is_some());
+        if has_goal
+            && self.attachments.is_empty()
+            && commands::clears_goal(self.composer.read(cx).value().trim())
+        {
+            self.take_outgoing(cx);
+            self.clear_goal(cx);
+            cx.notify();
+            return;
+        }
         self.queue_held = false;
-        let follow_up = self.follows_up(cx).then(|| cx.settings().follow_up);
+        let follow_up = self.follows_up(cx).then_some(follow_up);
         let outgoing = self.take_outgoing(cx);
         let steer = match follow_up {
             None => false,
@@ -1617,7 +2138,9 @@ impl ThreadView {
                 let index = (self.queue.iter())
                     .take_while(|queued| queued.first)
                     .count();
-                self.enqueue(index, outgoing, true);
+                let id = self.next_queued();
+                self.enqueue(index, id, outgoing, true, cx);
+                self.list.set_follow_mode(FollowMode::Tail);
                 if self.turn_running(cx) {
                     self.interrupt_turn(false, cx);
                 }
@@ -1626,7 +2149,9 @@ impl ThreadView {
                 return;
             }
             Some(_) => {
-                self.enqueue(self.queue.len(), outgoing, false);
+                let id = self.next_queued();
+                self.enqueue(self.queue.len(), id, outgoing, false, cx);
+                self.list.set_follow_mode(FollowMode::Tail);
                 self.drain_queue(cx);
                 cx.notify();
                 return;
@@ -1637,11 +2162,14 @@ impl ThreadView {
             _ => None,
         };
         let worktree = self.draft_worktree(cx);
+        // A thread that continues another starts with its title.
+        let titled =
+            (self.source_thread(cx)).is_some_and(|source| source.title != DEFAULT_THREAD_TITLE);
         let attempt = match &mut self.mode {
             Mode::Draft(current) => {
                 let draft = Draft {
                     worktree,
-                    harness: Self::draft_harness(current, self.host_store.read(cx)),
+                    harness: Self::draft_harness(current, self.host_store.read(cx), cx),
                     ..current.clone()
                 };
                 // Without a reply this thread may exist, so a message written anew gets another.
@@ -1650,14 +2178,16 @@ impl ThreadView {
                 Attempt {
                     thread_id: draft.thread_id,
                     message_id: ItemId::generate(),
-                    title: (outgoing.auto_title(&draft.harness)).map(|title| AutoTitle {
-                        branch: draft.worktree.is_some(),
-                        ..title
-                    }),
+                    title: (outgoing.auto_title(&draft.harness))
+                        .filter(|_| !titled)
+                        .map(|title| AutoTitle {
+                            branch: draft.worktree.is_some(),
+                            ..title
+                        }),
                     draft: Some(draft),
                     outgoing,
                     steer: false,
-                    queued: false,
+                    queued: None,
                 }
             }
             Mode::Thread(opened) => Attempt {
@@ -1667,18 +2197,20 @@ impl ThreadView {
                 draft: None,
                 outgoing,
                 steer,
-                queued: false,
+                queued: None,
             },
         };
         self.try_send(attempt, cx);
     }
 
     // Has the agent started while the message is still being written: it takes seconds to come
-    // up. Not for a worktree, which only exists once the thread does.
+    // up. Not for a worktree, which only exists once the thread does, nor for one that will copy
+    // another thread's conversation as it starts.
     fn prepare(&mut self, cx: &mut Context<Self>) {
         let wanted = self.client.is_connected()
             && !self.sending
             && self.unconfirmed.is_none()
+            && !self.lacks_project()
             && self.has_draft(cx)
             && !self.agent_working(cx);
         if !wanted {
@@ -1688,12 +2220,22 @@ impl ThreadView {
             return;
         }
         let host = self.host_store.read(cx);
+        if let Mode::Draft(draft) = &self.mode
+            && let Some(source) = self.source_thread(cx)
+        {
+            let harness = Self::draft_harness(draft, host, cx);
+            let model = |config: &RunConfig| host.harness(&harness)?.fit(config).model;
+            let copies = source.harness == harness && model(&source.config) == model(&draft.config);
+            if copies || source.worktree.is_some() {
+                return;
+            }
+        }
         let (thread_id, harness, config, project_id) = match &self.mode {
             Mode::Draft(draft) => (
                 draft.thread_id,
-                Self::draft_harness(draft, host),
+                Self::draft_harness(draft, host, cx),
                 draft.config.clone(),
-                Some(draft.project_id),
+                draft.project_id,
             ),
             Mode::Thread(opened) => {
                 let Some(thread) = host.thread(opened.thread_id) else {
@@ -1734,15 +2276,28 @@ impl ThreadView {
         .detach();
     }
 
-    fn enqueue(&mut self, index: usize, outgoing: Outgoing, first: bool) {
+    fn next_queued(&mut self) -> usize {
         let id = self.next_queued;
         self.next_queued += 1;
+        id
+    }
+
+    fn enqueue(&mut self, index: usize, id: usize, outgoing: Outgoing, first: bool, cx: &App) {
         let queued = Queued {
             id,
+            message: self.arriving(&outgoing, cx),
             outgoing,
             first,
         };
         self.queue.insert(index, queued);
+    }
+
+    fn arriving(&mut self, outgoing: &Outgoing, cx: &App) -> Item {
+        let message = outgoing.message(ItemId::generate());
+        if !cx.reduce_motion() {
+            self.arrivals.inserted([&message]);
+        }
+        message
     }
 
     // The first queued message goes once the agent is done and nothing else is on its way.
@@ -1753,7 +2308,9 @@ impl ThreadView {
         if !self.steering.is_empty() {
             let items = opened.store.read(cx).items();
             let working = self.agent_working(cx);
-            (self.steering).retain(|(id, _)| working && !items.iter().any(|item| item.id == *id));
+            (self.steering).retain(|steering| {
+                working && !items.iter().any(|item| item.id == steering.message_id)
+            });
         }
         let idle = !self.queue_held
             && !opened.store.read(cx).is_loading()
@@ -1773,7 +2330,7 @@ impl ThreadView {
             outgoing: queued.outgoing,
             title: None,
             steer: false,
-            queued: true,
+            queued: Some(queued.id),
         };
         self.list.set_follow_mode(FollowMode::Tail);
         self.try_send(attempt, cx);
@@ -1789,6 +2346,97 @@ impl ThreadView {
         self.queue_held = false;
         self.drain_queue(cx);
         cx.notify();
+    }
+
+    fn can_stop_for_message(&self, cx: &App) -> bool {
+        let turn = (self.store()).and_then(|store| Some(store.read(cx).active_turn()?.turn_id));
+        turn.is_some()
+            && turn != self.stopped_for_message
+            && !self.sending
+            && self.unconfirmed.is_none()
+    }
+
+    // Stops the turn, so a queued message goes next. A steered one the agent already has, and
+    // goes on with by itself.
+    pub(crate) fn stop_and_send(&mut self, id: usize, cx: &mut Context<Self>) {
+        if !self.can_stop_for_message(cx) {
+            return;
+        }
+        if let Some(index) = self.queue.iter().position(|queued| queued.id == id) {
+            let mut queued = self.queue.remove(index);
+            queued.first = true;
+            self.queue.insert(0, queued);
+            self.queue_held = false;
+        } else if !self.steering.iter().any(|steering| steering.id == id) {
+            return;
+        }
+        self.stopped_for_message =
+            (self.store()).and_then(|store| Some(store.read(cx).active_turn()?.turn_id));
+        self.list.set_follow_mode(FollowMode::Tail);
+        self.interrupt_turn(false, cx);
+        cx.notify();
+    }
+
+    pub(crate) fn remove_message(&mut self, id: usize, cx: &mut Context<Self>) {
+        match self.steering.iter().find(|steering| steering.id == id) {
+            Some(steering) => self.withdraw_steered(steering.message_id, cx),
+            None => self.remove_queued(id, cx),
+        }
+    }
+
+    // If the agent has read it by then, it shows up in the timeline instead.
+    fn withdraw_steered(&mut self, message_id: ItemId, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id() else {
+            return;
+        };
+        let withdrawn = self.client.withdraw_message(thread_id, message_id, cx);
+        cx.spawn(async move |this, cx| {
+            let result = withdrawn.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => (this.steering).retain(|steering| steering.message_id != message_id),
+                    Err(err) => {
+                        tracing::warn!(%thread_id, "couldn't take back a message: {err}");
+                        this.error = Some(err.to_string().into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // Whether a message that interrupts goes at once. While a turn is still starting, or another
+    // such message waits for one to end, it would only go after the next turn.
+    pub(crate) fn can_interrupt(&self, cx: &App) -> bool {
+        let settled = self.turn_running(cx) || !self.agent_working(cx);
+        let waits = !self.queue_held && self.queue.iter().any(|queued| queued.first);
+        settled && !waits && !self.on_its_way()
+    }
+
+    // Every message the agent would go on with after a stop: steered ones it hasn't read, and
+    // those that interrupted it.
+    pub(crate) fn withdraw_unread(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id() else {
+            return;
+        };
+        self.queue.retain(|queued| !queued.first);
+        for steering in self.steering.iter().filter(|steering| steering.sent) {
+            let message_id = steering.message_id;
+            let withdrawn = self.client.withdraw_message(thread_id, message_id, cx);
+            cx.spawn(async move |this, cx| {
+                // It may have been read by now.
+                if withdrawn.await.is_ok() {
+                    this.update(cx, |this, cx| {
+                        (this.steering).retain(|steering| steering.message_id != message_id);
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
     }
 
     // Into the running turn now, instead of after it.
@@ -1810,8 +2458,15 @@ impl ThreadView {
             outgoing: queued.outgoing,
             title: None,
             steer: true,
-            queued: true,
+            queued: Some(id),
         };
+        // Already, so it stays in the timeline while it's on its way.
+        self.steering.push(Steering {
+            message_id: attempt.message_id,
+            id,
+            message: queued.message,
+            sent: false,
+        });
         self.list.set_follow_mode(FollowMode::Tail);
         self.try_send(attempt, cx);
     }
@@ -1825,7 +2480,7 @@ impl ThreadView {
     }
 
     // The thread sat until its context was no longer cached: offers to compact it before going on.
-    fn compaction_card(&mut self, cx: &mut Context<Self>) -> Option<ShelfItem> {
+    fn compaction_offer(&mut self, cx: &mut Context<Self>) -> Option<ShelfRow> {
         let expiry = self.cache_expiry(cx).filter(|expiry| {
             cx.settings().idle_compact == IdleCompact::OnReturn
                 && self.dismissed_compaction != Some(*expiry)
@@ -1861,44 +2516,35 @@ impl ThreadView {
             && self.queue.is_empty()
             && !self.agent_working(cx)
             && self.shown_approval(cx).is_none();
-        if !waiting {
-            return None;
-        }
-        let dismiss = Button::new("idle-compact-dismiss")
-            .label("Not now")
-            .size(ButtonSize::Small)
-            .variant(ButtonVariant::Ghost)
-            .on_click(cx.listener(move |this, _, window, cx| {
+        waiting.then_some(ShelfRow::Compaction { expiry, tokens })
+    }
+
+    fn compaction_item(expiry: Timestamp, tokens: &str, cx: &mut Context<Self>) -> ShelfCard {
+        let button = |id: &'static str, label: &'static str, variant| {
+            Button::new(id)
+                .debug_selector(move || id.into())
+                .label(label)
+                .size(ButtonSize::Small)
+                .variant(variant)
+        };
+        let dismiss = button("idle-compact-dismiss", "Not now", ButtonVariant::Ghost).on_click(
+            cx.listener(move |this, _, window, cx| {
                 this.dismissed_compaction = Some(expiry);
                 this.focus_composer(window, cx);
                 cx.notify();
-            }));
-        let compact = Button::new("idle-compact")
-            .label("Compact")
-            .size(ButtonSize::Small)
-            .variant(ButtonVariant::Accent)
+            }),
+        );
+        let about = Tooltip::new("Makes the messages after it cheaper").side(ui::Side::Top);
+        let compact = button("idle-compact", "Compact", ButtonVariant::Accent)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.focus_composer(window, cx);
                 this.compact(cx);
-            }));
-        let body = format!(
-            "Its {tokens} tokens are no longer cached. Compacting makes the messages after it \
-             cheaper."
-        );
-        Some(
-            ShelfItem::new(IconName::Clock, "Compact this idle thread?")
-                .child(Text::new(body).size(TextSize::Small).color(Color::Muted))
-                .action(
-                    div()
-                        .debug_selector(|| "idle-compact-dismiss".into())
-                        .child(dismiss),
-                )
-                .action(
-                    div()
-                        .debug_selector(|| "idle-compact".into())
-                        .child(compact),
-                ),
-        )
+            }))
+            .with_tooltip(about);
+        ShelfCard::new(IconName::Clock, "Compact this idle thread?")
+            .detail(format!("{tokens} tokens, no longer cached"))
+            .action(dismiss)
+            .action(compact)
     }
 
     // As its own message; what's typed stays in the composer.
@@ -1916,46 +2562,192 @@ impl ThreadView {
             },
             title: None,
             steer: false,
-            queued: false,
+            queued: None,
         };
         self.error = None;
         self.list.set_follow_mode(FollowMode::Tail);
         self.try_send(attempt, cx);
     }
 
-    // Above the composer, in the shelf: what each says, and steering or removing it.
-    fn queue_items(&self, cx: &mut Context<Self>) -> Vec<ShelfItem> {
-        let can_steer = self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
-        // Already with the agent, so they can't be taken back.
-        let steering = (self.steering.iter())
-            .map(|(_, preview)| ShelfItem::new(IconName::Clock, preview.clone()));
-        let queued = (self.queue.iter()).map(|queued| {
-            let id = queued.id;
-            let steer = (can_steer && !queued.outgoing.is_command()).then(|| {
-                Button::new(("queued-steer", id))
-                    .icon(IconName::ArrowUp)
-                    .size(ButtonSize::XSmall)
-                    .variant(ButtonVariant::Ghost)
-                    .on_click(cx.listener(move |this, _, _, cx| this.steer_queued(id, cx)))
-                    .with_tooltip(Tooltip::new("Send now").side(ui::Side::Top))
-            });
-            let remove = Button::new(("queued-remove", id))
-                .icon(IconName::WindowClose)
-                .size(ButtonSize::XSmall)
-                .variant(ButtonVariant::Ghost)
-                .on_click(cx.listener(move |this, _, _, cx| this.remove_queued(id, cx)))
-                .with_tooltip(Tooltip::new("Remove").side(ui::Side::Top));
-            ShelfItem::new(IconName::Clock, queued.outgoing.preview()).end(
-                div()
-                    .debug_selector(|| format!("queued-{id}"))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .children(steer)
-                    .child(remove),
-            )
+    // What's on the shelf above the composer, from the top down.
+    fn shelf_rows(&mut self, cx: &mut Context<Self>) -> Vec<(ShelfKey, ShelfRow)> {
+        let card = match self.shown_approval(cx).is_some() {
+            true => Some(ShelfRow::Approval),
+            false => self.compaction_offer(cx),
+        };
+        let background =
+            (self.store()).is_some_and(|store| !store.read(cx).background().is_empty());
+        (self
+            .source_row(cx)
+            .map(|row| (ShelfKey::Source, row))
+            .into_iter())
+        .chain(self.usage_row(cx).map(|row| (ShelfKey::Usage, row)))
+        .chain(self.goal_row(cx).map(|row| (ShelfKey::Goal, row)))
+        .chain(background.then_some((ShelfKey::Background, ShelfRow::Background)))
+        .chain(card.map(|row| (ShelfKey::Card, row)))
+        .collect()
+    }
+
+    fn source_row(&self, cx: &App) -> Option<ShelfRow> {
+        if !matches!(self.mode, Mode::Draft(_)) {
+            return None;
+        }
+        self.source(cx)?;
+        let title = match self.source_thread(cx) {
+            Some(source) => source.title.clone(),
+            None if self.host_store.read(cx).is_loaded() => "a deleted thread".to_owned(),
+            None => "another thread".to_owned(),
+        };
+        Some(ShelfRow::Source {
+            title,
+            removable: self.can_move(),
+        })
+    }
+
+    fn goal_row(&self, cx: &App) -> Option<ShelfRow> {
+        let store = self.store()?.read(cx);
+        let goal = store.goal()?.clone();
+        let harness = store.sessions().last().map(|session| &session.harness);
+        let background = !store.background().is_empty();
+        let pursuit = Pursuit::of(self.agent_working(cx), background, harness);
+        Some(ShelfRow::Goal { goal, pursuit })
+    }
+
+    // Only informs: messages can still be sent.
+    fn usage_row(&self, cx: &App) -> Option<ShelfRow> {
+        let (info, config) = self.harness_config(cx)?;
+        let limit = usage_notice::limit(self.client.host_id(), &info, &config, cx)?;
+        Some(ShelfRow::Usage {
+            harness: info.id,
+            limit,
+        })
+    }
+
+    // What can be done with one that waits.
+    fn waiting_look(&self, id: usize, cx: &App) -> Option<Waiting<'_>> {
+        let message = self.waiting_message(id)?;
+        let interrupt = self.can_stop_for_message(cx);
+        let steering = self.steering.iter().find(|steering| steering.id == id);
+        Some(match steering {
+            Some(steering) => Waiting {
+                id,
+                message,
+                steering: true,
+                steer: false,
+                interrupt: steering.sent && interrupt,
+                remove: steering.sent,
+            },
+            None => {
+                let command = (self.queue.iter())
+                    .any(|queued| queued.id == id && queued.outgoing.is_command());
+                let can_steer =
+                    self.turn_running(cx) && !self.sending && self.unconfirmed.is_none();
+                Waiting {
+                    id,
+                    message,
+                    steering: false,
+                    steer: can_steer && !command,
+                    interrupt,
+                    remove: true,
+                }
+            }
+        })
+    }
+
+    fn source_item(title: &str, removable: bool, cx: &mut Context<Self>) -> ShelfLine {
+        ShelfLine::new("source", IconName::Transfer, "Continuing", title.to_owned()).when(
+            removable,
+            |line| {
+                line.action(row_action(
+                    "source-remove",
+                    IconName::WindowClose,
+                    "Start without it",
+                    cx.listener(|this, _, window, cx| {
+                        this.drop_source(cx);
+                        this.focus_composer(window, cx);
+                    }),
+                ))
+            },
+        )
+    }
+
+    fn usage_item(
+        &self,
+        harness: HarnessId,
+        limit: UsageLimit,
+        cx: &mut Context<Self>,
+    ) -> ShelfLine {
+        let host = self.client.host_id();
+        let hint = usage::usage_hint(&limit, Timestamp::now());
+        let ring = usage::usage_ring(&limit);
+        ShelfLine::with_mark("usage", ring, usage::usage_state(&limit))
+            .verb(usage::usage_name(&limit))
+            .when(!hint.is_empty(), |line| line.note(hint))
+            .action(row_action(
+                "usage-dismiss",
+                IconName::WindowClose,
+                "Hide",
+                cx.listener(move |this, _, window, cx| {
+                    usage_notice::dismiss(host, harness.clone(), &limit, cx);
+                    this.focus_composer(window, cx);
+                }),
+            ))
+    }
+
+    pub(crate) fn toggle_goal(&mut self, cx: &mut Context<Self>) {
+        self.goal_open = !self.goal_open;
+        cx.notify();
+    }
+
+    pub(crate) fn clear_goal(&mut self, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id() else {
+            return;
+        };
+        let cleared = self.client.clear_goal(thread_id, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(err) = cleared.await {
+                this.update(cx, |this, cx| {
+                    this.error = Some(format!("Couldn't clear the goal: {err}").into());
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn background_item(&mut self, window: &mut Window, cx: &mut Context<Self>) -> ShelfLine {
+        let root = self.root(cx);
+        let running = self.store().map_or_else(Vec::new, |store| {
+            background::running(store.read(cx), root.as_deref())
         });
-        steering.chain(queued).collect()
+        // Once none are left the row itself leaves, with the list as it was.
+        if !running.is_empty() {
+            let animate = self.background_open && !self.background_tasks.is_empty();
+            (self.background_tasks).sync(running, animate, window, cx);
+        }
+        let open = self.background_open && background::opens(&self.background_tasks);
+        let shown = self.background_fold.step(open, window, cx);
+        let elapsed = self.chat_layout.show_elapsed_time;
+        background::item(&self.background_tasks, open, shown, elapsed, cx)
+    }
+
+    pub(crate) fn toggle_background(&mut self, cx: &mut Context<Self>) {
+        self.background_open = !self.background_open;
+        cx.notify();
+    }
+
+    pub(crate) fn stop_background(&mut self, call: ItemId, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.thread_id() else {
+            return;
+        };
+        let stopped = self.client.stop_background(thread_id, call, cx);
+        cx.spawn(async move |_, _| {
+            if let Err(err) = stopped.await {
+                tracing::warn!(%thread_id, "couldn't stop a background task: {err}");
+            }
+        })
+        .detach();
     }
 
     fn auto_title(&self, opened: &Opened, outgoing: &Outgoing, cx: &App) -> Option<AutoTitle> {
@@ -1976,37 +2768,62 @@ impl ThreadView {
     // so the host can tell a retry from a new message.
     fn try_send(&mut self, mut attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = true;
+        // One steered in waits under the timeline until the agent takes it in.
+        if !attempt.steer {
+            self.show_echo(&attempt, cx);
+        }
         cx.notify();
-        if let Some(draft) = &attempt.draft {
+        if let Some(draft) = &attempt.draft
+            && let Some(project_id) = draft.project_id
+        {
             let settings = cx.settings();
+            let source = self.source_thread(cx).map(|source| source.title.clone());
             let worktree = (draft.worktree.clone()).map(|base| WorktreeOptions {
                 prefix: settings.branch_prefix(),
-                name: (attempt.title.as_ref()).map(|title| title.fallback.clone()),
+                name: (attempt.title.as_ref())
+                    .map(|title| title.fallback.clone())
+                    .or(source),
                 base,
                 copy: settings.worktree_files(),
             });
-            let created = self.client.create_thread(
-                draft.project_id,
-                draft.harness.clone(),
-                Some(attempt.thread_id),
-                worktree,
-                draft.config.clone(),
-                cx,
-            );
+            let (harness, config) = (draft.harness.clone(), draft.config.clone());
+            let created = match draft.from {
+                Some(from) => (self.client).fork_thread(
+                    attempt.thread_id,
+                    from,
+                    harness,
+                    worktree,
+                    config,
+                    cx,
+                ),
+                None => (self.client).create_thread(
+                    project_id,
+                    harness,
+                    Some(attempt.thread_id),
+                    worktree,
+                    config,
+                    cx,
+                ),
+            };
+            let client = self.client.clone();
             cx.spawn(async move |this, cx| {
                 let result = created.await;
+                let Some(this) = this.upgrade() else {
+                    match result {
+                        Ok(_) => send_unseen(client, attempt, cx).await,
+                        Err(err) => tracing::warn!("couldn't create a closed tab's thread: {err}"),
+                    }
+                    return;
+                };
                 this.update(cx, |this, cx| match result {
                     Ok(thread) => {
-                        if let Some(draft) = attempt.draft.take()
-                            && matches!(this.mode, Mode::Draft(_))
-                        {
-                            this.become_thread(draft.project_id, thread.id, cx);
+                        if attempt.draft.take().is_some() && matches!(this.mode, Mode::Draft(_)) {
+                            this.become_thread(project_id, thread.id, cx);
                         }
                         this.try_send(attempt, cx);
                     }
                     Err(err) => this.failed(err, attempt, cx),
-                })
-                .ok();
+                });
             })
             .detach();
             return;
@@ -2037,12 +2854,45 @@ impl ThreadView {
         .detach();
     }
 
+    // Under the ID the thread will have it by, so it doesn't come in again once it's there.
+    fn show_echo(&mut self, attempt: &Attempt, cx: &mut Context<Self>) {
+        self.blocks_stale = true;
+        // Another step or try of the same message.
+        if (self.echo.as_ref()).is_some_and(|echo| echo.message.id == attempt.message_id) {
+            return;
+        }
+        let message = attempt.outgoing.message(attempt.message_id);
+        if !cx.reduce_motion() {
+            self.arrivals.inserted([&message]);
+        }
+        let worktree = (attempt.draft.as_ref()).is_some_and(|draft| draft.worktree.is_some());
+        self.echo = Some(Echo { message, worktree });
+    }
+
+    fn sync_echo(&mut self, cx: &App) {
+        let Some((echo, store)) = self.echo.as_ref().zip(self.store()) else {
+            return;
+        };
+        let items = store.read(cx).items();
+        if items.iter().rev().any(|item| item.id == echo.message.id) {
+            self.drop_echo();
+        }
+    }
+
+    fn drop_echo(&mut self) {
+        self.echo = None;
+        self.blocks_stale = true;
+    }
+
     fn become_thread(
         &mut self,
         project_id: ProjectId,
         thread_id: ThreadId,
         cx: &mut Context<Self>,
     ) {
+        let Mode::Draft(Draft { id: draft, .. }) = self.mode else {
+            return;
+        };
         let opened = Self::open(&self.client, thread_id, None, cx);
         self.markdown.clear();
         self.diffs.clear();
@@ -2054,6 +2904,7 @@ impl ThreadView {
         self.sync_blocks(cx);
         self.fresh = true;
         cx.emit(ThreadViewEvent::Created {
+            draft,
             project: self.client.project_ref(project_id),
             thread: self.client.thread_ref(thread_id),
         });
@@ -2063,7 +2914,20 @@ impl ThreadView {
     fn sent(&mut self, attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = false;
         if attempt.steer {
-            (self.steering).push((attempt.message_id, attempt.outgoing.preview()));
+            let message_id = attempt.message_id;
+            let known = (self.steering.iter_mut()).find(|s| s.message_id == message_id);
+            if let Some(steering) = known {
+                steering.sent = true;
+            } else {
+                let id = attempt.queued.unwrap_or_else(|| self.next_queued());
+                let message = self.arriving(&attempt.outgoing, cx);
+                self.steering.push(Steering {
+                    message_id,
+                    id,
+                    message,
+                    sent: true,
+                });
+            }
         } else {
             self.last_sent = Some((attempt.message_id, attempt.outgoing));
         }
@@ -2079,27 +2943,34 @@ impl ThreadView {
     // thread has it, and until then can be retried with the same IDs or taken back.
     fn failed(&mut self, err: ClientError, attempt: Attempt, cx: &mut Context<Self>) {
         self.sending = false;
+        (self.steering).retain(|steering| steering.message_id != attempt.message_id);
         if matches!(err, ClientError::Disconnected | ClientError::Timeout) {
             tracing::info!(target = ?self.target(), "the message may not have been sent: {err}");
             self.unconfirmed = Some(attempt);
+            self.blocks_stale = true;
             self.confirm_sent(cx);
             cx.notify();
             return;
         }
+        self.drop_echo();
         // The agent started again before it got there (its status hadn't caught up): it waits
         // for this turn instead.
         let busy =
             matches!(&err, ClientError::Command(error) if error.code == ErrorCode::InvalidState);
-        if attempt.queued && !attempt.steer && busy && self.agent_working(cx) {
-            self.enqueue(0, attempt.outgoing, true);
+        if let Some(id) = attempt.queued
+            && !attempt.steer
+            && busy
+            && self.agent_working(cx)
+        {
+            self.enqueue(0, id, attempt.outgoing, true, cx);
             cx.notify();
             return;
         }
         tracing::warn!(target = ?self.target(), "couldn't send the message: {err}");
         // Kept first in the queue, which waits until the user does something about it.
-        if attempt.queued {
+        if let Some(id) = attempt.queued {
             self.error = Some(err.to_string().into());
-            self.enqueue(0, attempt.outgoing, true);
+            self.enqueue(0, id, attempt.outgoing, true, cx);
             self.queue_held = true;
             cx.notify();
             return;
@@ -2130,9 +3001,10 @@ impl ThreadView {
             return;
         };
         if let Some(draft) = &attempt.draft
+            && let Some(project_id) = draft.project_id
             && self.host_store.read(cx).thread(attempt.thread_id).is_some()
         {
-            let (project_id, thread_id) = (draft.project_id, attempt.thread_id);
+            let thread_id = attempt.thread_id;
             attempt.draft = None;
             if matches!(self.mode, Mode::Draft(_)) {
                 self.become_thread(project_id, thread_id, cx);
@@ -2159,6 +3031,7 @@ impl ThreadView {
 
     fn take_back(&mut self, cx: &mut Context<Self>) {
         if let Some(attempt) = self.unconfirmed.take() {
+            self.drop_echo();
             self.restore(attempt.outgoing, cx);
         }
     }
@@ -2171,23 +3044,18 @@ impl ThreadView {
             false => "Your message may not have been sent. Checking once reconnected…",
         };
         Some(
-            div()
-                .flex()
+            notice(Color::Warning, Text::new(text), cx)
                 .items_center()
-                .gap(px(8.))
-                .px(px(4.))
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Text::new(text).size(TextSize::Small).color(Color::Warning)),
-                )
-                .child(
-                    Button::new("unconfirmed-take-back")
-                        .label("Edit")
-                        .size(ButtonSize::Small)
-                        .variant(ButtonVariant::Ghost)
-                        .on_click(cx.listener(|this, _, _, cx| this.take_back(cx))),
+                        .debug_selector(|| "unconfirmed-take-back".into())
+                        .child(
+                            Button::new("unconfirmed-take-back")
+                                .label("Edit")
+                                .size(ButtonSize::Small)
+                                .variant(ButtonVariant::Ghost)
+                                .on_click(cx.listener(|this, _, _, cx| this.take_back(cx))),
+                        ),
                 )
                 .child(
                     div().debug_selector(|| "unconfirmed-retry".into()).child(
@@ -2255,14 +3123,15 @@ impl ThreadView {
                 .unwrap_or_else(|| path.to_string_lossy().into_owned());
             let id = self.add_pending(name.clone(), 0, None);
             let read = cx.background_spawn(async move {
-                let meta = std::fs::metadata(&path).map_err(|err| err.to_string())?;
+                let meta = std::fs::metadata(&path).map_err(|err| (err.to_string(), 0))?;
                 if meta.is_dir() {
-                    return Err(format!("{name} is a folder"));
+                    return Err((format!("{name} is a folder"), 0));
                 }
-                if attachments::too_large(meta.len()) {
-                    return Err(attachments::too_large_error(&name).to_string());
+                let size = meta.len();
+                if attachments::too_large(size) {
+                    return Err((attachments::too_large_error(&name).to_string(), size));
                 }
-                std::fs::read(&path).map_err(|err| format!("couldn't read {name}: {err}"))
+                (std::fs::read(&path)).map_err(|err| (format!("couldn't read {name}: {err}"), size))
             });
             cx.spawn_in(window, async move |this, cx| {
                 let read = read.await;
@@ -2272,7 +3141,12 @@ impl ThreadView {
                             .and_then(|pending| attachments::preview(&pending.name, &bytes));
                         this.upload(id, Arc::new(bytes), preview, cx);
                     }
-                    Err(error) => this.attachment_failed(id, error.into(), cx),
+                    Err((error, size)) => {
+                        if let Some(pending) = this.attachments.iter_mut().find(|p| p.id == id) {
+                            pending.size = size;
+                        }
+                        this.attachment_failed(id, error.into(), cx);
+                    }
                 })
                 .ok();
             })
@@ -2366,10 +3240,14 @@ impl ThreadView {
     }
 
     fn load_thumbnails(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
-            return;
+        let item = match self.blocks.get(ix) {
+            Some(Block::Item(item_ix)) => self.items(cx).get(*item_ix),
+            Some(Block::Echo(_)) => self.echo.as_ref().map(|echo| &echo.message),
+            Some(Block::Waiting { id, .. }) => (waiting_messages(&self.steering, &self.queue))
+                .find_map(|(waiting, message)| (waiting == *id).then_some(message)),
+            _ => None,
         };
-        let Some(item) = self.items(cx).get(*item_ix) else {
+        let Some(item) = item else {
             return;
         };
         let images = match &item.kind {
@@ -2393,7 +3271,10 @@ impl ThreadView {
         let loading = match &image {
             ImageRef::Stored(path) => {
                 let loading = self.client.attachment_image(path.clone(), cx);
-                cx.spawn(async move |_, _| Ok(loading.await?.map(Thumbnail::Ready)))
+                cx.spawn(async move |_, _| {
+                    let image = loading.await?;
+                    Ok(image.map(Thumbnail::Ready))
+                })
             }
             ImageRef::Linked(_, url) => {
                 let Some((root, _)) = self.files(cx) else {
@@ -2403,13 +3284,22 @@ impl ThreadView {
                 cx.spawn(async move |_, _| Ok(loading.await?.map(Thumbnail::Linked)))
             }
         };
+        self.keep_thumbnail(image, loading, cx);
+    }
+
+    fn keep_thumbnail(
+        &mut self,
+        image: ImageRef,
+        loading: Task<Result<Option<Thumbnail>, client::ClientError>>,
+        cx: &mut Context<Self>,
+    ) {
         self.thumbnails.insert(image.clone(), Thumbnail::Loading);
         cx.spawn(async move |this, cx| {
-            let loaded: Result<_, client::ClientError> = loading.await;
+            let loaded = loading.await;
             let thumbnail = match loaded {
                 Ok(thumbnail) => thumbnail.unwrap_or(Thumbnail::Failed),
                 Err(err) => {
-                    tracing::warn!(?image, "couldn't load an image: {err}");
+                    tracing::warn!(?image, "couldn't load an attachment or image: {err}");
                     Thumbnail::Failed
                 }
             };
@@ -2423,26 +3313,52 @@ impl ThreadView {
     }
 
     // After `load_thumbnails`, which parses the message.
+    fn load_diagrams(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
+            return;
+        };
+        let Some(item) = self.items(cx).get(*item_ix) else {
+            return;
+        };
+        if !matches!(item.kind, ItemKind::AssistantMessage { .. }) {
+            return;
+        }
+        let Some(markdown) = self.markdown.get(&item.id) else {
+            return;
+        };
+        for source in markdown.diagrams() {
+            (self.diagrams.entry(source))
+                .or_insert_with_key(|source| diagrams::load(source.clone(), cx));
+        }
+    }
+
+    pub(crate) fn diagram_drawn(
+        &mut self,
+        source: &SharedString,
+        diagram: Diagram,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(loading) = self.diagrams.get_mut(source) {
+            loading.diagram = Some(diagram);
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn view_diagram(&mut self, source: &SharedString, cx: &mut Context<Self>) {
+        let drawn = self.diagrams.get(source).and_then(|d| d.diagram.as_ref());
+        if let Some(diagram) = drawn {
+            let image = diagram.svg.clone();
+            let name = "Diagram".into();
+            self.open_viewer(vec![ViewerImage::Local { image, name }], 0, cx);
+        }
+    }
+
+    // After `load_thumbnails`, which parses the message.
     fn load_link_previews(&mut self, ix: usize, cx: &mut Context<Self>) {
         if !cx.settings().link_previews || self.selection.has_selection() {
             return;
         }
-        let Some(Block::Item(item_ix)) = self.blocks.get(ix) else {
-            return;
-        };
-        let item = self.items(cx).get(*item_ix);
-        let Some(Item {
-            id,
-            kind: ItemKind::AssistantMessage { .. },
-            ..
-        }) = item
-        else {
-            return;
-        };
-        let Some(markdown) = self.markdown.get(id) else {
-            return;
-        };
-        for url in markdown.web_links() {
+        for url in self.previewed_links(ix, cx) {
             if self.link_previews.contains_key(&url) {
                 continue;
             }
@@ -2467,6 +3383,32 @@ impl ThreadView {
         }
     }
 
+    // The links in a row's message, and the sites its web searches show the icons of.
+    fn previewed_links(&self, ix: usize, cx: &App) -> Vec<SharedString> {
+        let items = self.items(cx);
+        let items = match self.blocks.get(ix) {
+            Some(Block::Item(ix)) => items.get(*ix..*ix + 1),
+            Some(Block::Run { items: run, .. }) => (items.get(run.clone()))
+                .filter(|items| items.first().is_some_and(|i| self.shows(Fold::Run(i.id)))),
+            _ => None,
+        };
+        (items.unwrap_or_default().iter())
+            .flat_map(|item| match &item.kind {
+                ItemKind::AssistantMessage { .. } => {
+                    (self.markdown.get(&item.id)).map_or_else(Vec::new, Markdown::web_links)
+                }
+                ItemKind::ToolCall(call) => match tools::web_answer(call) {
+                    Some(found) if self.shows(Fold::Tool(item.id)) => {
+                        (found.pages.into_iter().map(|page| page.home.into())).collect()
+                    }
+                    Some(found) => timeline::shown_sites(&found.pages),
+                    None => Vec::new(),
+                },
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
     pub fn viewed_image(&self) -> Option<usize> {
         (self.viewer.as_ref())
             .filter(|viewer| viewer.open)
@@ -2480,7 +3422,10 @@ impl ThreadView {
     // Among every image in the thread, sent or shown by the agent. Files its messages link to
     // are only in it once loaded: they may well be gone by now.
     pub(crate) fn view(&mut self, image: &ImageRef, cx: &mut Context<Self>) {
-        let shown: Vec<(ImageRef, SharedString)> = (self.items(cx).iter())
+        let echo = self.echo.as_ref().map(|echo| &echo.message);
+        let waiting = self.waiting_messages().map(|(_, message)| message);
+        let shown: Vec<(ImageRef, SharedString)> = (self.items(cx).iter().chain(echo))
+            .chain(waiting)
             .flat_map(item_images)
             .filter(|(image, _)| match (image, self.thumbnails.get(image)) {
                 (ImageRef::Stored(_), thumbnail) => !matches!(thumbnail, Some(Thumbnail::Failed)),
@@ -2638,6 +3583,7 @@ impl ThreadView {
 
     // Ahead of anything written meanwhile, whose pills then become their text.
     fn put_back(&mut self, outgoing: Outgoing, cx: &mut Context<Self>) {
+        self.drop_echo();
         let written = self.composer.read(cx).value().trim().to_owned();
         self.composer.update(cx, |composer, cx| {
             if written.is_empty() {
@@ -2669,16 +3615,23 @@ impl ThreadView {
         let Some(key) = self.draft_key() else {
             return;
         };
+        // Kept once it has a project to be listed under.
+        if self.lacks_project() {
+            return;
+        }
+        let project = self.project();
         let start = match &self.mode {
-            Mode::Draft(draft) => Some(Start {
-                project: self.client.project_ref(draft.project_id),
+            Mode::Draft(draft) => project.map(|project| Start {
+                project,
                 harness: draft.harness.clone(),
                 worktree: draft.worktree.clone(),
                 config: draft.config.clone(),
+                from: draft.from,
             }),
             Mode::Thread(_) => None,
         };
-        let kept = self.has_draft(cx).then(|| Kept {
+        let continues = start.as_ref().is_some_and(|start| start.from.is_some());
+        let kept = (self.has_draft(cx) || continues).then(|| Kept {
             outgoing: Outgoing {
                 draft: self.composer.read(cx).snapshot(),
                 attachments: self.attachments.clone(),
@@ -2749,18 +3702,18 @@ impl ThreadView {
                 continue;
             }
             let id = pending.id;
-            let loading = self.client.attachment_image(attachment.path.clone(), cx);
+            let loading = (self.client).attachment_image(attachment.path.clone(), cx);
             cx.spawn(async move |this, cx| {
-                let image = match loading.await {
-                    Ok(image) => image,
+                let preview = match loading.await {
+                    Ok(preview) => preview,
                     Err(err) => {
-                        tracing::warn!("couldn't load a draft's image: {err}");
+                        tracing::warn!("couldn't load a draft's attachment: {err}");
                         return;
                     }
                 };
                 this.update(cx, |this, cx| {
                     if let Some(pending) = this.attachments.iter_mut().find(|p| p.id == id) {
-                        pending.preview = image;
+                        pending.preview = preview;
                         cx.notify();
                     }
                 })
@@ -2770,7 +3723,7 @@ impl ThreadView {
         }
     }
 
-    fn interrupt_turn(&mut self, take_back: bool, cx: &mut Context<Self>) {
+    pub(crate) fn interrupt_turn(&mut self, take_back: bool, cx: &mut Context<Self>) {
         let Some(thread_id) = self.thread_id() else {
             return;
         };
@@ -2796,7 +3749,25 @@ impl ThreadView {
         });
     }
 
-    pub(crate) fn save_secret(&mut self, cx: &mut Context<Self>) {
+    // Whether the secret being typed is also saved to the project.
+    pub(crate) fn keep_secret(&mut self, cx: &mut Context<Self>) {
+        let saved = (self.shown_approval(cx))
+            .and_then(|shown| self.saved_secrets(shown.thread_id, cx))
+            .map(|(_, saved)| saved);
+        if let Some(form) = &mut self.secret {
+            form.set_keep(saved.filter(|_| !form.keeps()));
+            cx.notify();
+        }
+    }
+
+    // The names a thread's project has.
+    fn saved_secrets(&self, thread_id: ThreadId, cx: &App) -> Option<(ProjectId, Vec<String>)> {
+        let host = self.host_store.read(cx);
+        let project = host.project(host.thread(thread_id)?.project_id)?;
+        Some((project.id, project.secrets.clone()))
+    }
+
+    pub(crate) fn submit_secret(&mut self, cx: &mut Context<Self>) {
         let Some((thread_id, form)) = (self.shown_approval(cx))
             .zip(self.secret.as_ref())
             .filter(|(shown, form)| shown.approval.id == form.approval_id)
@@ -2808,8 +3779,25 @@ impl ThreadView {
             return;
         };
         let approval_id = form.approval_id;
+        if !form.keeps() {
+            self.send_answer(thread_id, approval_id, cx, |client, cx| {
+                client.provide_secret(thread_id, approval_id, secret, cx)
+            });
+            return;
+        }
+        let Some((name, (project_id, _))) = form.name(cx).zip(self.saved_secrets(thread_id, cx))
+        else {
+            return;
+        };
         self.send_answer(thread_id, approval_id, cx, |client, cx| {
-            client.provide_secret(thread_id, approval_id, secret, cx)
+            let client = client.clone();
+            // A name that's taken says so on the card.
+            let save = client.save_secret(project_id, name.clone(), secret, true, cx);
+            cx.spawn(async move |cx| {
+                save.await?;
+                cx.update(|cx| client.provide_saved_secret(thread_id, approval_id, name, cx))
+                    .await
+            })
         });
     }
 
@@ -2831,7 +3819,7 @@ impl ThreadView {
                 if let Err(err) = result {
                     tracing::warn!(%thread_id, %approval_id, "couldn't answer the approval: {err}");
                     this.answering.remove(&approval_id);
-                    this.error = Some(err.to_string().into());
+                    this.error = Some(save_error(&err));
                 }
                 cx.notify();
             })
@@ -2891,11 +3879,7 @@ impl ThreadView {
         let host = self.host_store.read(cx);
         self.children.iter().find_map(|(id, child)| {
             let approval = child.store.read(cx).pending_approvals().first()?.clone();
-            let from = host.thread(*id).map(|thread| {
-                let harness = (host.harness(&thread.harness))
-                    .map_or_else(|| thread.harness.to_string(), |h| h.name.clone());
-                format!("{harness} · {}", thread.title)
-            });
+            let from = host.thread(*id).map(|thread| thread.title.clone());
             Some(Shown {
                 thread_id: *id,
                 approval,
@@ -2919,8 +3903,11 @@ impl ThreadView {
     fn answer_shown(&mut self, decision: ApprovalDecision, cx: &mut Context<Self>) {
         let shown = self.shown_approval(cx).filter(|shown| {
             let approval = &shown.approval;
-            (approval.questions.is_empty() && approval.secret.is_none())
-                || decision == ApprovalDecision::Deny
+            match decision {
+                ApprovalDecision::Deny => true,
+                ApprovalDecision::AllowForSession => approval.can_allow_for_session(),
+                _ => approval.questions.is_empty() && approval.secret.is_none(),
+            }
         });
         match shown {
             Some(shown) => {
@@ -3021,7 +4008,7 @@ impl ThreadView {
         leaving: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<ShelfItem> {
+    ) -> Option<ShelfCard> {
         if self.thread_id().is_none() {
             self.questions = None;
             self.close_secret(window, cx);
@@ -3029,14 +4016,15 @@ impl ThreadView {
             return None;
         }
         let count = self.pending_count(cx);
-        let (shown, busy) = match self.shown_approval(cx) {
+        let ((shown, ask), busy) = match self.shown_approval(cx) {
             Some(shown) => {
                 let busy = self.answering.contains(&shown.approval.id);
-                self.last_approval = Some(shown.clone());
-                (shown, busy)
+                let ask = self.ask(&shown, cx);
+                self.last_approval = Some((shown.clone(), ask.clone()));
+                ((shown, ask), busy)
             }
             None => match self.last_approval.clone().filter(|_| leaving) {
-                Some(shown) => (shown, true),
+                Some(last) => (last, true),
                 None => {
                     self.questions = None;
                     self.close_secret(window, cx);
@@ -3045,20 +4033,20 @@ impl ThreadView {
                 }
             },
         };
+        if shown.approval.secret.is_some() {
+            self.questions = None;
+            if self.secret.as_ref().map(|form| form.approval_id) != Some(shown.approval.id) {
+                self.close_secret(window, cx);
+                self.secret = Some(SecretForm::new(&shown.approval, window, cx));
+            }
+            let form = self.secret.as_ref()?;
+            return Some(form.card(shown, count, busy, window, cx));
+        }
         let Shown {
             thread_id,
             approval,
             from,
         } = shown;
-        if approval.secret.is_some() {
-            self.questions = None;
-            if self.secret.as_ref().map(|form| form.approval_id) != Some(approval.id) {
-                self.close_secret(window, cx);
-                self.secret = Some(SecretForm::new(&approval, window, cx));
-            }
-            let form = self.secret.as_ref()?;
-            return Some(form.card(thread_id, approval, from, count, busy, cx));
-        }
         self.close_secret(window, cx);
         if !approval.questions.is_empty() {
             if self.questions.as_ref().map(|form| form.approval_id) != Some(approval.id) {
@@ -3068,9 +4056,14 @@ impl ThreadView {
             return Some(form.card(busy, cx));
         }
         self.questions = None;
+        if approval.computer_use {
+            return Some(self.apps_item(thread_id, approval.id, from, busy, cx));
+        }
         let id = approval.id;
-        let button = |element_id: &'static str, label: &'static str, decision, variant| {
+        let for_session = approval.can_allow_for_session();
+        let button = |element_id: &'static str, label: SharedString, decision, variant| {
             Button::new(element_id)
+                .debug_selector(move || element_id.into())
                 .label(label)
                 .size(ButtonSize::Small)
                 .variant(variant)
@@ -3079,52 +4072,154 @@ impl ThreadView {
                     this.answer(thread_id, id, decision, Vec::new(), cx)
                 }))
         };
-        let item = ShelfItem::new(IconName::ShieldWarning, approval.title)
-            .icon_color(Color::Warning)
-            .when(count > 1, |this| {
-                this.end(
-                    Text::new(format!("1 of {count}"))
-                        .size(TextSize::XSmall)
-                        .color(Color::Muted),
-                )
-            })
-            .children(from.map(|from| {
-                Text::new(format!("From {from}"))
-                    .size(TextSize::Small)
-                    .color(Color::Muted)
-                    .truncate(true)
-            }))
-            .children(
-                approval
-                    .detail
-                    .map(|detail| Text::new(detail).size(TextSize::Small).color(Color::Muted)),
-            )
+        let muted = |text: String| Text::new(text).color(Color::Muted);
+        // The last of them goes beside the buttons.
+        let mut notes: Vec<AnyElement> = Vec::new();
+        notes.extend(
+            approval
+                .detail
+                .map(|detail| muted(detail).into_any_element()),
+        );
+        notes.extend(approval.reason.map(|reason| {
+            div()
+                .debug_selector(|| "approval-reason".into())
+                .child(muted(reason))
+                .into_any_element()
+        }));
+        notes.extend(from.map(|from| {
+            muted(format!("From {from}"))
+                .truncate(true)
+                .into_any_element()
+        }));
+        let action = approval.action.as_ref();
+        let facts = action.and_then(|action| action::facts(&action.details, window, cx));
+        let warning = action.and_then(|action| action.warning.as_deref());
+        let last = match warning {
+            Some(warning) => Some(action::warning(warning).into_any_element()),
+            None if facts.is_some() => None,
+            None => notes.pop(),
+        };
+        let subject = ask.subject.map(|subject| {
+            action::panel(cx)
+                .id("approval-subject")
+                .debug_selector(|| "approval-subject".into())
+                .max_h(SUBJECT)
+                .overflow_y_scroll()
+                .font_family(MONOSPACE)
+                .text_size(TextSize::Small.px())
+                .line_height(px(19.))
+                .text_color(cx.theme().colors.text)
+                .child(subject)
+        });
+        let card = ShelfCard::new(ask.icon, ask.question)
+            .when(count > 1, |card| card.note(format!("1 of {count}")))
+            .children(subject)
+            .children(notes)
+            .children(facts)
+            .when_some(last, ShelfCard::last)
             .action(button(
                 "approval-deny",
-                "Deny",
+                "Deny".into(),
                 ApprovalDecision::Deny,
                 ButtonVariant::Ghost,
             ))
-            .action(button(
-                "approval-allow-session",
-                "Allow for session",
-                ApprovalDecision::AllowForSession,
-                ButtonVariant::Outline,
-            ))
+            .when(for_session, |card| {
+                card.action(button(
+                    "approval-allow-session",
+                    "Allow for session".into(),
+                    ApprovalDecision::AllowForSession,
+                    ButtonVariant::Ghost,
+                ))
+            })
             .action(button(
                 "approval-allow",
-                "Allow",
+                (approval.action).map_or_else(|| "Allow".into(), |action| action.label.into()),
                 ApprovalDecision::Allow,
                 ButtonVariant::Accent,
             ));
-        Some(item)
+        Some(card)
+    }
+
+    fn ask(&self, shown: &Shown, cx: &App) -> Ask {
+        let store = match self.children.get(&shown.thread_id) {
+            Some(child) => Some(&child.store),
+            None => self.store(),
+        };
+        let call = (shown.approval.item_id.zip(store))
+            .and_then(|(id, store)| store.read(cx).tool_call(id));
+        Ask::new(&shown.approval, call, self.root(cx).as_deref())
+    }
+
+    // Whether an agent may use the device's apps.
+    fn apps_item(
+        &self,
+        thread_id: ThreadId,
+        id: ApprovalId,
+        from: Option<SharedString>,
+        busy: bool,
+        cx: &mut Context<Self>,
+    ) -> ShelfCard {
+        let host = self.host_store.read(cx);
+        let agent = match host.thread(thread_id).map(|thread| &thread.harness) {
+            Some(id) if *id == HarnessId::CLAUDE_CODE => "Claude".to_owned(),
+            Some(id) => (host.harness(id)).map_or_else(|| id.to_string(), |h| h.name.clone()),
+            None => "this agent".to_owned(),
+        };
+        let button = |name: &'static str, label: &'static str, decision, variant| {
+            Button::new(name)
+                .debug_selector(move || name.into())
+                .label(label)
+                .size(ButtonSize::Small)
+                .variant(variant)
+                .disabled(busy)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.answer(thread_id, id, decision, Vec::new(), cx);
+                    this.focus_composer(window, cx);
+                }))
+        };
+        let pointer = Icon::new(IconName::Pointer)
+            .icon_size(IconSize::Small)
+            .when(!cx.reduce_motion(), |icon| {
+                let click = Transformation::scale(size(0.84, 0.84));
+                icon.timed_transform(
+                    (TimedTransformation::new(CLICKS).to(click)).with_easing(Easing::Heartbeat),
+                )
+            });
+        let about = Tooltip::new("Works in them with its own cursor")
+            .meta("To type, it waits until you pause")
+            .side(ui::Side::Top);
+        let last = from.map_or_else(
+            || "Sees all open windows. Esc twice stops it".into(),
+            |from| SharedString::from(format!("From {from}")),
+        );
+        ShelfCard::with_mark(pointer, format!("Let {agent} use your apps?"))
+            .last(Text::new(last).color(Color::Muted))
+            .action(button(
+                "apps-deny",
+                "Not now",
+                ApprovalDecision::Deny,
+                ButtonVariant::Ghost,
+            ))
+            .action(
+                button(
+                    "apps-allow",
+                    "Allow",
+                    ApprovalDecision::Allow,
+                    ButtonVariant::Accent,
+                )
+                .with_tooltip(about),
+            )
     }
 
     fn open_menu(&mut self, trigger: char, at: usize, cx: &mut Context<Self>) {
         match trigger {
             '@' => {
                 let files = (self.files(cx)).map(|(root, _)| (self.client.clone(), root));
-                (self.menu).update(cx, |menu, cx| menu.open_mentions(at, files, cx));
+                let secrets = (files.as_ref())
+                    .and_then(|(_, root)| self.host_store.read(cx).project(root.project_id))
+                    .map(|project| project.secrets.clone())
+                    .unwrap_or_default();
+                (self.menu).update(cx, |menu, cx| menu.open_mentions(at, files, secrets, cx));
             }
             '/' => {
                 let commands = self.slash_commands(cx);
@@ -3141,15 +4236,33 @@ impl ThreadView {
         }
     }
 
-    fn slash_commands(&self, cx: &App) -> Vec<SlashCommand> {
+    // Whether `open_menu` has something to show for it.
+    fn opens_menu(&self, trigger: char, cx: &App) -> bool {
+        match trigger {
+            '@' => self.files(cx).is_some(),
+            '/' => !self.slash_commands(cx).is_empty(),
+            '$' => {
+                let host = self.host_store.read(cx);
+                (self.harness_id(cx))
+                    .and_then(|harness| host.harness(&harness))
+                    .is_some_and(|harness| harness.skills)
+            }
+            _ => false,
+        }
+    }
+
+    fn harness_id(&self, cx: &App) -> Option<HarnessId> {
         let host = self.host_store.read(cx);
-        let harness = match &self.mode {
-            Mode::Draft(draft) => Some(Self::draft_harness(draft, host)),
+        match &self.mode {
+            Mode::Draft(draft) => Some(Self::draft_harness(draft, host, cx)),
             Mode::Thread(opened) => {
                 (host.thread(opened.thread_id)).map(|thread| thread.harness.clone())
             }
-        };
-        harness.map_or_else(Vec::new, |harness| {
+        }
+    }
+
+    fn slash_commands(&self, cx: &App) -> Vec<SlashCommand> {
+        (self.harness_id(cx)).map_or_else(Vec::new, |harness| {
             commands::commands(&harness, !self.blocks.is_empty())
         })
     }
@@ -3158,7 +4271,7 @@ impl ThreadView {
     fn list_skills(&self, cx: &App) -> Option<Task<Result<Vec<Skill>, ClientError>>> {
         let host = self.host_store.read(cx);
         let (harness, project_id) = match &self.mode {
-            Mode::Draft(draft) => (Self::draft_harness(draft, host), draft.project_id),
+            Mode::Draft(draft) => (Self::draft_harness(draft, host, cx), draft.project_id?),
             Mode::Thread(opened) => {
                 let thread = host.thread(opened.thread_id)?;
                 (thread.harness.clone(), thread.project_id)
@@ -3178,7 +4291,7 @@ impl ThreadView {
         }
         let host = self.host_store.read(cx);
         let (harness, config) = match &self.mode {
-            Mode::Draft(draft) => (Self::draft_harness(draft, host), &draft.config),
+            Mode::Draft(draft) => (Self::draft_harness(draft, host, cx), &draft.config),
             Mode::Thread(opened) => {
                 let thread = host.thread(opened.thread_id)?;
                 (thread.harness.clone(), &thread.config)
@@ -3187,21 +4300,15 @@ impl ThreadView {
         Some((host.harness(&harness)?.clone(), config.clone()))
     }
 
-    fn access_trigger(
-        &mut self,
-        radius: Pixels,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
+    fn access_trigger(&self, radius: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (harness, config) = self.harness_config(cx)?;
         let current = harness.fit(&config).access?;
         let next = access::next(&access::levels(&harness), current);
-        let progress = self.access_flip.progress(current, window, cx);
         let keys = keymap::keys_for(&CycleAccess, cx);
         let on_click = cx.listener(|this, _, _, cx| {
             this.cycle_access(cx);
         });
-        let trigger = access::trigger(current, next, progress, radius, keys, on_click, cx);
+        let trigger = access::trigger(current, next, radius, keys, on_click, cx);
         Some(trigger.into_any_element())
     }
 
@@ -3242,12 +4349,9 @@ impl ThreadView {
             .on_change(cx.listener(move |this, config: &RunConfig, _, cx| {
                 this.pick_model(id.clone(), config.clone(), cx)
             }));
-        if !matches!(self.mode, Mode::Draft(_)) {
-            return Some(picker);
-        }
-        // A thread keeps its harness; a draft can still switch.
+        let settings = cx.settings();
         let harnesses = (self.host_store.read(cx).harnesses().iter())
-            .filter(|harness| harness.available)
+            .filter(|harness| harness.available && settings.harness_enabled(harness.id.as_str()))
             .cloned()
             .collect();
         let on_switch = cx.listener(|this, (harness, config): &(HarnessId, RunConfig), _, cx| {
@@ -3260,10 +4364,15 @@ impl ThreadView {
         )
     }
 
-    // The draft's harness while the host has it installed, else Claude Code, else any that is;
-    // so a default harness that went missing doesn't leave the draft without a picker.
-    fn draft_harness(draft: &Draft, host: &HostStore) -> HarnessId {
-        let installed = |id: &HarnessId| host.harness(id).is_some_and(|harness| harness.available);
+    // The draft's harness while the host has it installed and it's on, else Claude Code, else
+    // any that is; so a default harness that went missing or was turned off doesn't leave the
+    // draft without a picker.
+    fn draft_harness(draft: &Draft, host: &HostStore, cx: &App) -> HarnessId {
+        let settings = cx.settings();
+        let usable = |harness: &HarnessInfo| {
+            harness.available && settings.harness_enabled(harness.id.as_str())
+        };
+        let installed = |id: &HarnessId| host.harness(id).is_some_and(usable);
         if installed(&draft.harness) {
             return draft.harness.clone();
         }
@@ -3271,13 +4380,14 @@ impl ThreadView {
             return HarnessId::CLAUDE_CODE;
         }
         (host.harnesses().iter())
-            .find(|harness| harness.available)
+            .find(|harness| usable(harness))
             .map_or_else(|| draft.harness.clone(), |harness| harness.id.clone())
     }
 
     // Makes the config's model, effort and fast mode the harness's defaults for new threads. A
     // draft also takes the harness and makes it the default one, even when it only stood in for
-    // a missing one: new drafts look their model up by the default harness.
+    // a missing one: new drafts look their model up by the default harness. A thread's next
+    // message goes to the model, along with what it missed.
     pub fn pick_model(&mut self, harness: HarnessId, config: RunConfig, cx: &mut Context<Self>) {
         let id = harness.to_string();
         let defaults = ModelDefaults {
@@ -3287,7 +4397,7 @@ impl ThreadView {
         };
         let draft = match &mut self.mode {
             Mode::Draft(draft) => {
-                draft.harness = harness;
+                draft.harness = harness.clone();
                 true
             }
             Mode::Thread(_) => false,
@@ -3298,10 +4408,14 @@ impl ThreadView {
             }
             settings.default_models.insert(id, defaults);
         });
-        self.set_config(config, cx);
+        self.configure(Some(harness), config, cx);
     }
 
     fn set_config(&mut self, config: RunConfig, cx: &mut Context<Self>) {
+        self.configure(None, config, cx);
+    }
+
+    fn configure(&mut self, harness: Option<HarnessId>, config: RunConfig, cx: &mut Context<Self>) {
         let thread_id = match &mut self.mode {
             Mode::Draft(draft) => {
                 draft.config = config;
@@ -3312,7 +4426,12 @@ impl ThreadView {
             }
             Mode::Thread(opened) => opened.thread_id,
         };
-        let set = self.client.set_thread_config(thread_id, config, cx);
+        let current = self.host_store.read(cx).thread(thread_id);
+        let other = harness.filter(|id| current.is_some_and(|thread| thread.harness != *id));
+        let set = match other {
+            Some(harness) => (self.client).set_thread_harness(thread_id, harness, config, cx),
+            None => self.client.set_thread_config(thread_id, config, cx),
+        };
         cx.spawn(async move |this, cx| {
             let result = set.await;
             this.update(cx, |this, cx| match result {
@@ -3349,7 +4468,16 @@ impl ThreadView {
         .detach();
     }
 
+    fn loading(&self, cx: &App) -> bool {
+        // A new thread has nothing before the message on its way.
+        let shows_echo = self.echo.is_some() && (self.fresh || self.store().is_none());
+        !shows_echo && self.store().is_none_or(|store| store.read(cx).is_loading())
+    }
+
     fn starting(&self, cx: &App) -> bool {
+        if self.echo.is_some() {
+            return false;
+        }
         match &self.mode {
             Mode::Draft(_) => true,
             Mode::Thread(opened) if opened.subagent.is_some() => false,
@@ -3364,6 +4492,10 @@ impl ThreadView {
     // drawn.
     fn row_text(&self, row: usize, cx: &App) -> Option<RowContent> {
         let block = self.blocks.get(row)?;
+        if let Block::Changes { turn, .. } = block {
+            let text = self.changes.text(*turn, |fold| self.shows(fold))?;
+            return Some(RowContent::Text(text));
+        }
         let items = self.items(cx);
         let diffs: Vec<String> = (self.open_diffs(block, items).into_iter())
             .map(|(id, call)| {
@@ -3377,10 +4509,18 @@ impl ThreadView {
         if !diffs.is_empty() {
             return Some(RowContent::Text(diffs.join("\n")));
         }
-        let Block::Item(ix) = block else {
-            return None;
+        let item = match block {
+            Block::Item(ix) => items.get(*ix)?,
+            Block::Echo(_) => &self.echo.as_ref()?.message,
+            Block::Waiting { id, .. } => self.waiting_message(*id)?,
+            Block::Run { items: run, .. } => {
+                let texts: Vec<_> = (items.get(run.clone())?.iter())
+                    .filter_map(|item| self.markdown_text(item))
+                    .collect();
+                return (!texts.is_empty()).then(|| RowContent::Text(texts.join("\n")));
+            }
+            _ => return None,
         };
-        let item = items.get(*ix)?;
         if let ItemKind::UserMessage { content } = &item.kind {
             return Some(RowContent::Text(timeline::user_text(content)));
         }
@@ -3394,14 +4534,18 @@ impl ThreadView {
         })
     }
 
-    // What an item shows as markdown: a message, an open thought, or the answer another thread
-    // gave, in an open `wait_thread` call.
+    // What an item shows as markdown: a message, an open thought, or in an open call the answer
+    // another thread gave (`wait_thread`) or a web search's summary.
     fn markdown_text<'a>(&self, item: &'a Item) -> Option<std::borrow::Cow<'a, str>> {
         match &item.kind {
             ItemKind::AssistantMessage { text } => Some(text.into()),
             ItemKind::Reasoning { text } if self.shows(Fold::Item(item.id)) => Some(text.into()),
             ItemKind::ToolCall(call) if self.shows(Fold::Tool(item.id)) => {
-                tools::waited(call)?.answer.map(Into::into)
+                let text = match tools::waited(call) {
+                    Some(waited) => waited.answer,
+                    None => tools::web_answer(call)?.summary,
+                };
+                text.map(Into::into)
             }
             _ => None,
         }
@@ -3410,39 +4554,65 @@ impl ThreadView {
     fn render_row(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         self.selection.row(ix);
         self.load_thumbnails(ix, cx);
+        self.load_diagrams(ix, cx);
         self.load_link_previews(ix, cx);
+        self.load_code_files(ix, cx);
         self.make_diffs(ix, cx);
-        let Some(entity) = self.store().cloned() else {
-            return div().into_any_element();
-        };
         let root = self.root(cx);
-        let store = entity.read(cx);
+        let store = self.store().map(|store| store.read(cx));
+        let subagents = store.map_or(&[][..], |store| store.subagents());
+        let branch = self.worktree_branch(cx);
         let items = self.items(cx);
-        let harness = (self.thread_id())
-            .and_then(|thread_id| self.host_store.read(cx).thread(thread_id))
-            .map(|thread| &thread.harness);
         let Some(block) = self.blocks.get(ix).filter(|b| b.items().end <= items.len()) else {
             return div().into_any_element();
         };
-        let markdown = match block {
-            Block::Item(item_ix) => {
-                let item = &items[*item_ix];
-                self.markdown_text(item).map(|text| {
-                    let markdown = self.markdown.entry(item.id).or_default();
-                    markdown.set_source(&text, item.status == ItemStatus::InProgress);
-                    &*markdown
-                })
+        let host = self.host_store.read(cx);
+        let session = (items.get(block.items().start).zip(store))
+            .and_then(|(item, store)| {
+                (store.sessions().iter()).find(|session| session.id == item.session_id)
+            })
+            .map(|session| &session.harness);
+        let harness = session.or_else(|| Some(&host.thread(self.thread_id()?)?.harness));
+        let source = self.source_thread(cx).map(|source| source.title.as_str());
+        let continues = self.subagent_call().is_none();
+        let parsed = match block {
+            Block::Item(item_ix) => *item_ix..item_ix + 1,
+            Block::Run { items, .. } => items.clone(),
+            _ => 0..0,
+        };
+        let mut shows_markdown = false;
+        for item in &items[parsed] {
+            if let Some(text) = self.markdown_text(item) {
+                let markdown = self.markdown.entry(item.id).or_default();
+                markdown.set_source(&text, item.status == ItemStatus::InProgress);
+                shows_markdown = true;
             }
+        }
+        let markdown = match block {
+            Block::Item(item_ix) if shows_markdown => self.markdown.get(&items[*item_ix].id),
             _ => None,
         };
-        let awaiting: HashSet<ItemId> = (store.pending_approvals().iter())
+        let awaiting: HashSet<ItemId> = (store.into_iter())
+            .flat_map(|store| store.pending_approvals())
             .filter_map(|approval| approval.item_id)
             .collect();
         let now = Instant::now();
+        let echo = self.echo.as_ref().map(|echo| &echo.message);
+        let waiting = match block {
+            Block::Waiting { id, .. } => self.waiting_look(*id, cx),
+            _ => None,
+        };
         let timeline = Timeline {
             items,
-            subagents: store.subagents(),
+            echo,
+            waiting: waiting.as_ref(),
+            subagents,
+            sessions: store.map_or(&[][..], |store| store.sessions()),
             harness,
+            harnesses: host.harnesses(),
+            source,
+            continues,
+            branch,
             open: &self.folds,
             elapsed: cx.settings().show_elapsed_time,
             awaiting: &awaiting,
@@ -3454,24 +4624,35 @@ impl ThreadView {
             copied: self.copied,
             hovered: self.hovered.as_ref().map(|(_, key)| *key),
             selection: &self.selection,
+            markdown: &self.markdown,
             thumbnails: &self.thumbnails,
+            diagrams: &self.diagrams,
+            code_files: &self.code_files,
             link_previews: (cx.settings().link_previews).then_some(&self.link_previews),
             diffs: &self.diffs,
             whole_diffs: &self.whole_diffs,
+            changes: &self.changes,
             viewing: self.viewer.as_ref().is_some_and(|viewer| viewer.open),
         };
         let content = timeline::render_block(block, &timeline, markdown, cx);
 
-        let line = |block: &Block| timeline::is_line(block, items, store.subagents());
+        let line = |block: &Block| timeline::is_line(block, items, subagents);
         let between = |above: &Block, below: &Block| match below {
             Block::Footer { .. } => px(4.),
+            Block::Waiting { .. } if matches!(above, Block::Waiting { .. }) => px(3.),
             _ if line(above) && line(below) => px(0.),
             _ => px(6.),
         };
         let before = ix.checked_sub(1).and_then(|prev| self.blocks.get(prev));
         let after = self.blocks.get(ix + 1);
         let arrived = match block {
-            Block::Item(_) | Block::Run { .. } => self.arrivals.item(items[block.items().start].id),
+            Block::Item(_) | Block::Pages(_) | Block::Run { .. } => {
+                self.arrivals.item(items[block.items().start].id)
+            }
+            Block::Echo(_) => echo.and_then(|message| self.arrivals.item(message.id)),
+            Block::Waiting { id, .. } => {
+                (self.waiting_message(*id)).and_then(|message| self.arrivals.item(message.id))
+            }
             _ => None,
         };
         let content = match arrived {
@@ -3486,7 +4667,11 @@ impl ThreadView {
             Some(key) => {
                 let id = match block {
                     Block::Footer { turn, .. } => format!("footer-{turn}"),
-                    _ => format!("row-{}", items[block.items().start].id),
+                    Block::Changes { turn, .. } => format!("changes-row-{turn}"),
+                    _ => match key {
+                        MessageKey::Message(id) => format!("row-{id}"),
+                        MessageKey::Answer(_) => format!("row-{}", items[block.items().start].id),
+                    },
                 };
                 let block = block.clone();
                 row.id(ElementId::Name(id.into()))
@@ -3507,10 +4692,20 @@ impl ThreadView {
     }
 
     fn header(&self, cx: &Context<Self>) -> Option<Div> {
-        let thread = self.host_store.read(cx).thread(self.thread_id()?)?;
+        let host = self.host_store.read(cx);
+        let (harness, title) = match &self.mode {
+            Mode::Draft(draft) => (
+                Self::draft_harness(draft, host, cx),
+                DEFAULT_THREAD_TITLE.to_owned(),
+            ),
+            Mode::Thread(opened) => {
+                let thread = host.thread(opened.thread_id)?;
+                (thread.harness.clone(), thread.title.clone())
+            }
+        };
         let title = match self.subagent_call() {
-            Some(_) => self.breadcrumb(thread.title.clone().into(), cx),
-            None => Text::new(thread.title.clone())
+            Some(_) => self.breadcrumb(title.into(), cx),
+            None => Text::new(title)
                 .size(TextSize::Small)
                 .weight(FontWeight::MEDIUM)
                 .truncate(true)
@@ -3524,27 +4719,8 @@ impl ThreadView {
                 .h(px(40.))
                 .px(px(16.))
                 .gap(px(8.))
-                .child(crate::status::thread_icon(Some(&thread.harness)))
-                .child(div().flex_1().min_w_0().child(title))
-                .when(!self.client.is_local(), |this| {
-                    this.child(
-                        div()
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.))
-                            .child(
-                                Icon::new(IconName::Devices)
-                                    .icon_size(IconSize::XSmall)
-                                    .color(Color::Muted),
-                            )
-                            .child(
-                                Text::new(self.client.host().name.clone())
-                                    .size(TextSize::XSmall)
-                                    .color(Color::Muted),
-                            ),
-                    )
-                }),
+                .child(crate::status::thread_icon(Some(&harness)))
+                .child(div().flex_1().min_w_0().child(title)),
         )
     }
 
@@ -3589,14 +4765,29 @@ impl ThreadView {
     }
 
     fn timeline(&self, cx: &mut Context<Self>) -> AnyElement {
-        let loading = self.store().is_none_or(|store| store.read(cx).is_loading());
-        if loading {
-            return centered(Spinner::new().size(IconSize::Large).color(Color::Muted));
+        if self.loading(cx) {
+            return skeleton(cx);
         }
         if self.subagent_call().is_some() && self.shown_subagent(cx).is_none() {
             return centered(Text::new("This subagent is gone").color(Color::Muted));
         }
         let away_from_end = self.list.is_scrolled_to_end() == Some(false);
+        let top = self.list.logical_scroll_top();
+        let bg = cx.theme().colors.bg;
+        // So what scrolls under the header fades instead of being cut.
+        let fade = (top.item_ix > 0 || top.offset_in_item > px(0.)).then(|| {
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .h(px(28.))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(bg, 0.),
+                    linear_color_stop(bg.opacity(0.), 1.),
+                ))
+        });
         let rows = list(self.list.clone(), cx.processor(Self::render_row)).size_full();
         div()
             .relative()
@@ -3607,8 +4798,11 @@ impl ThreadView {
                     .area("timeline-selection", cx, |_| rows)
                     .size_full(),
             )
+            .children(fade)
             .child(Scrollbar::vertical(&self.list))
             .when(away_from_end, |this| {
+                let colors = &cx.theme().colors;
+                let (raised, text) = (colors.raised, colors.text);
                 this.child(
                     div()
                         .absolute()
@@ -3616,22 +4810,40 @@ impl ThreadView {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .child(keep_press(
-                            Button::new("jump-to-bottom")
-                                .icon(IconName::ChevronDown)
-                                .size(ButtonSize::Small)
+                        .child(
+                            keep_press(div().id("jump-to-bottom"))
+                                .debug_selector(|| "jump-to-bottom".into())
+                                .group("jump-to-bottom")
+                                .size(px(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(colors.border)
+                                .bg(colors.surface)
+                                .cursor_pointer()
+                                .hover(move |style| style.bg(raised))
                                 .with_tooltip(Tooltip::new("Jump to bottom"))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.list.set_follow_mode(FollowMode::Tail);
                                     cx.notify();
-                                })),
-                        )),
+                                }))
+                                .child(
+                                    Icon::new(IconName::ChevronDown)
+                                        .icon_size(IconSize::Small)
+                                        .color(Color::Muted)
+                                        .group_hover("jump-to-bottom", move |style| {
+                                            style.text_color(text)
+                                        }),
+                                ),
+                        ),
                 )
             })
             .into_any_element()
     }
 
-    fn start_screen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn start_screen(&mut self, composer: Glide, cx: &mut Context<Self>) -> AnyElement {
         let heading = self.start_heading(cx);
         let toggle = cx.listener(|this, _, window, cx| {
             this.updates_open = !this.updates_open;
@@ -3652,15 +4864,18 @@ impl ThreadView {
                         .flex_col()
                         .gap(px(20.))
                         .child(
-                            div().flex().justify_center().child(
-                                Text::new(heading)
-                                    .size(TextSize::XLarge)
-                                    .weight(FontWeight::MEDIUM),
-                            ),
+                            (div().w_full().text_center())
+                                .debug_selector(|| "start-heading".into())
+                                .child(
+                                    Text::new(heading)
+                                        .size(TextSize::XLarge)
+                                        .weight(FontWeight::MEDIUM),
+                                ),
                         )
                         .child(
-                            self.composer_card(window, cx)
-                                .debug_selector(|| "start-composer".into()),
+                            div()
+                                .debug_selector(|| "start-composer".into())
+                                .child(composer),
                         ),
                     cx,
                 )
@@ -3672,25 +4887,81 @@ impl ThreadView {
                     .flex_1()
                     .flex()
                     .flex_col()
-                    .justify_end()
-                    .items_center()
-                    .pt(px(64.))
-                    .px(SIDE_PADDING)
+                    .pt(px(12.))
                     .pb(px(16.))
-                    .children(updates),
+                    .children(self.recent_threads(cx).map(|recent| column(recent, cx)))
+                    .child(div().flex_1().min_h(px(24.)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .px(SIDE_PADDING)
+                            .children(updates),
+                    ),
             )
             .into_any_element()
+    }
+
+    // The project's last few, for going back to one instead.
+    fn recent_threads(&self, cx: &Context<Self>) -> Option<Div> {
+        let Mode::Draft(draft) = &self.mode else {
+            return None;
+        };
+        let project_id = draft.project_id.filter(|_| draft.from.is_none())?;
+        let now = Timestamp::now();
+        let mut threads: Vec<&Thread> = (self.host_store.read(cx).all_threads().iter())
+            .filter(|thread| thread.project_id == project_id && thread.parent.is_none())
+            .filter(|thread| !thread.archived && !thread.is_hidden(now))
+            .collect();
+        threads.sort_by_key(|thread| Reverse(thread.updated_at));
+        let text = cx.theme().colors.text;
+        let rows = threads.into_iter().take(RECENT_THREADS).map(|thread| {
+            let id = SharedString::from(format!("recent-{}", thread.id));
+            let to = self.client.thread_ref(thread.id);
+            div()
+                .id(ElementId::Name(id.clone()))
+                .debug_selector(move || id.to_string())
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(TextSize::Medium.px())
+                .text_color(Color::Soft.hsla(cx))
+                .cursor_pointer()
+                .hover(move |style| style.text_color(text))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ThreadViewEvent::OpenThread(to))))
+                .child(crate::status::thread_icon(Some(&thread.harness)))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(thread.title.clone()),
+                )
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(TextSize::Small.px())
+                        .text_color(Color::Faint.hsla(cx))
+                        .child(relative_time(thread.updated_at.0, now.0)),
+                )
+        });
+        Some(div().px(px(16.)).flex().flex_col().children(rows))
     }
 
     fn start_heading(&self, cx: &App) -> String {
         let store = self.host_store.read(cx);
         let project_id = match &self.mode {
-            Mode::Draft(draft) => Some(draft.project_id),
+            Mode::Draft(draft) => draft.project_id,
             Mode::Thread(opened) => store
                 .thread(opened.thread_id)
                 .map(|thread| thread.project_id),
         };
         match project_id.and_then(|id| store.project(id)) {
+            Some(project) if self.source(cx).is_some() => {
+                format!("What's next in {}?", project.name)
+            }
             Some(project) => format!("What should we build in {}?", project.name),
             None => "What should we build?".to_owned(),
         }
@@ -3723,46 +4994,83 @@ impl ThreadView {
                 (Color::Danger, format!("Disconnected from {host}: {error}"))
             }
         };
-        let hsla = color.hsla(cx);
-        Some(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(12.))
-                .py(px(8.))
-                .rounded(px(8.))
-                .bg(hsla.opacity(0.1))
-                .border_1()
-                .border_color(hsla.opacity(0.4))
-                .child(div().flex_none().size(px(7.)).rounded_full().bg(hsla))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(Text::new(label).size(TextSize::Small).truncate(true)),
-                )
-                .into_any_element(),
-        )
+        Some(notice(color, Text::new(label).truncate(true), cx).into_any_element())
+    }
+
+    // Everything on it comes and goes on its own: see `Rows`.
+    fn shelf(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Shelf {
+        let now = self.shelf_rows(cx);
+        let ready = self.shelf_ready;
+        self.shelf_ready |= match self.store() {
+            Some(store) => !store.read(cx).is_loading(),
+            None => self.host_store.read(cx).is_loaded(),
+        };
+        let mut rows = mem::take(&mut self.shelf);
+        rows.sync(now, ready, window, cx);
+        let find = |key| rows.iter().find(|row| row.key == key);
+
+        if find(ShelfKey::Goal).is_none() {
+            self.goal_open = false;
+            self.goal_fold.snap(false);
+        }
+        if find(ShelfKey::Background).is_none() {
+            self.background_tasks = Rows::default();
+        }
+        let card = find(ShelfKey::Card);
+        let asks = card.filter(|card| matches!(card.value, ShelfRow::Approval));
+        let leaving = asks.is_some_and(|card| card.leaving);
+        // Also without one: it lets go of the last one's form.
+        let mut approval = self.approval_card(leaving, window, cx);
+        // One that's leaving goes as it was.
+        let content = card.filter(|card| !card.leaving).map(|_| {
+            let shown = (self.last_approval.as_ref()).map(|(shown, _)| shown.approval.id);
+            let step = self.questions.as_ref().map_or(0, |form| form.step);
+            (shown, step)
+        });
+        let opacity = self.arrivals.card(content, ready && !cx.reduce_motion());
+        if opacity < 1. {
+            window.request_animation_frame();
+        }
+
+        let mut shelf = Shelf::new().tuck(composer::SHELF_TUCK);
+        for row in rows.iter() {
+            let item = match &row.value {
+                ShelfRow::Source { title, removable } => {
+                    Self::source_item(title, *removable, cx).into_any_element()
+                }
+                ShelfRow::Usage { harness, limit } => self
+                    .usage_item(harness.clone(), limit.clone(), cx)
+                    .into_any_element(),
+                ShelfRow::Goal { goal, pursuit } => {
+                    let shown = self.goal_fold.step(self.goal_open, window, cx);
+                    let elapsed = self.chat_layout.show_elapsed_time;
+                    goal::item(goal, *pursuit, self.goal_open, shown, elapsed, cx)
+                        .into_any_element()
+                }
+                ShelfRow::Background => self.background_item(window, cx).into_any_element(),
+                ShelfRow::Approval => match approval.take() {
+                    Some(card) => card.opacity(opacity).into_any_element(),
+                    None => continue,
+                },
+                ShelfRow::Compaction { expiry, tokens } => {
+                    (Self::compaction_item(*expiry, tokens, cx).opacity(opacity)).into_any_element()
+                }
+            };
+            shelf = shelf.row(row.key.element_id(), row.shown, row.leaving, item);
+        }
+        self.shelf = rows;
+        shelf
     }
 
     fn composer_card(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let pending = self.shown_approval(cx).map(|shown| shown.approval.id);
-        let loaded = (self.store()).is_some_and(|store| !store.read(cx).is_loading());
-        // The card's motion moves the whole shelf, queued messages too, so they hold it still.
-        let animate = !cx.reduce_motion() && self.queue.is_empty() && self.steering.is_empty();
-        let motion = self.arrivals.card(pending, loaded, animate);
-        let leaving = matches!(motion, CardMotion::Leaving(_));
-        let card = (self.approval_card(leaving, window, cx)).or_else(|| self.compaction_card(cx));
-        let items: Vec<ShelfItem> = self.queue_items(cx).into_iter().chain(card).collect();
+        let shelf = self.shelf(window, cx);
         // An approval comes first: the agent waits for it.
-        let shown = pending.is_none() && self.menu.read(cx).is_visible();
+        let shown = self.shown_approval(cx).is_none() && self.menu.read(cx).is_visible();
         let room = self.shelf_top.get() - self.top.get() - MENU_GAP;
         let menu = (self.menu).update(cx, |menu, cx| {
-            menu.shelf(shown, !items.is_empty(), room, window, cx)
+            menu.shelf(shown, !self.shelf.is_empty(), room, window, cx)
         });
         let (raised, menu) = menu.unzip();
-        let shelf = Shelf::new().tuck(composer::SHELF_TUCK).children(items);
         let composer = div()
             .relative()
             .flex()
@@ -3771,6 +5079,15 @@ impl ThreadView {
             .child(self.composer_box(window, cx));
         let composer = match shown {
             true => (self.menu).update(cx, |menu, cx| menu.handle_keys(composer, cx)),
+            false => composer,
+        };
+        let composer = match self.is_dictating() {
+            true => div()
+                .key_context(DICTATING)
+                .on_action(cx.listener(|this, _: &FinishDictating, _, cx| {
+                    this.finish_dictating(Then::Stay, cx)
+                }))
+                .child(composer),
             false => composer,
         };
         div()
@@ -3789,38 +5106,48 @@ impl ThreadView {
                     // The menu goes over the timeline, between the composer and what's on the
                     // shelf already, so nothing else moves.
                     .child(
-                        (div().relative().top(-raised.unwrap_or_default()))
-                            .child((self.arrivals).card_frame(shelf, motion, composer::SHELF_TUCK)),
+                        div()
+                            .debug_selector(|| "composer-shelf".into())
+                            .relative()
+                            .top(-raised.unwrap_or_default())
+                            .child(shelf),
                     )
                     .child(composer)
-                    .child(self.composer_footer(window, cx)),
+                    .child(self.composer_footer(cx)),
             )
-            .children(self.error.clone().map(|error| {
-                div()
-                    .px(px(4.))
-                    .child(Text::new(error).size(TextSize::Small).color(Color::Danger))
-            }))
+            .children(
+                self.error
+                    .clone()
+                    .map(|error| notice(Color::Danger, Text::new(error), cx)),
+            )
             .children(self.unconfirmed_notice(cx))
     }
 
-    fn composer_footer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn composer_footer(&mut self, cx: &mut Context<Self>) -> Div {
+        let show_percent = cx.settings().show_context_percentage;
         let context = (self.store())
             .and_then(|store| store.read(cx).context())
-            .map(context::meter);
+            .map(|context| context::meter(context, show_percent));
         let picker = self.model_picker(px(8.), cx);
-        let access = self.access_trigger(px(8.), window, cx);
+        let access = self.access_trigger(px(8.), cx);
+        let add_project = self.lacks_project().then(|| composer::add_project(cx));
         div()
             .flex()
+            .flex_wrap()
             .items_center()
+            .justify_end()
             .gap(px(2.))
             .pt(px(4.))
             .px(px(4.))
+            .debug_selector(|| "composer-footer".into())
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    // Less room than this puts the rest on a row of their own.
+                    .min_w(px(120.))
                     .flex()
-                    .children(self.project_picker(cx)),
+                    .children(self.project_picker(cx))
+                    .children(add_project),
             )
             .children(picker)
             .children(access)
@@ -3836,11 +5163,15 @@ impl ThreadView {
         let frame = (self.shape).frame(self.composer.read(cx), has_attachments, window, cx);
         let focused = self.composer.focus_handle(cx).is_focused(window);
 
-        // While a turn runs it's Stop until there's something to send.
-        let mode = if self.turn_running(cx) && !self.has_draft(cx) {
+        // While a turn runs it's Stop until there's something to send, which voice mode does by itself.
+        let voice = self.is_in_voice_mode();
+        let mode = if self.turn_running(cx) && (voice || !self.has_draft(cx)) {
             SendMode::Stop {
-                keys: keymap::keys_for(&Interrupt, cx),
+                // Escape ends voice mode first.
+                keys: keymap::keys_for(&Interrupt, cx).filter(|_| !voice),
             }
+        } else if self.lacks_project() {
+            SendMode::Blocked("Add a project to send")
         } else {
             let label = match self.follows_up(cx).then(|| cx.settings().follow_up) {
                 None => "Send",
@@ -3850,7 +5181,8 @@ impl ThreadView {
             };
             SendMode::Send {
                 enabled: self.can_send(cx),
-                sending: self.sending,
+                // The timeline says what it waits for then.
+                sending: (self.sending && self.echo.is_none()) || self.sends_when_heard(),
                 label,
             }
         };
@@ -3864,13 +5196,44 @@ impl ThreadView {
             }),
             cx,
         );
+        let dictating = self.is_dictating();
+        let taken = (self.takeover).step(dictating && !(voice && stop), window, cx);
+        let held = self.held();
+        if self.mic_hold.is_some() {
+            window.request_animation_frame();
+        }
+        if held > 0. || voice {
+            self.filled = if voice { 1. } else { held };
+        }
+        let look = composer::MicLook {
+            taken,
+            listens: self.listens.step(dictating, window, cx),
+            filled: self.filled,
+            voiced: self.voiced.step(voice || held > 0., window, cx),
+        };
+        let mic = self.mic_mode(cx).map(|mode| {
+            composer::mic_button(
+                mode,
+                look,
+                frame.control_radius,
+                cx.listener(|this, _, window, cx| this.press_mic(window, cx)),
+                cx.listener(|this, _, _, cx| this.release_mic(cx)),
+                cx.listener(|this, _, window, cx| this.click_mic(window, cx)),
+                cx,
+            )
+        });
+        let send = match mic {
+            Some(_) => composer::beside_mic(send, taken).into_any_element(),
+            None => send.into_any_element(),
+        };
         let controls = div()
             .relative()
             .flex_none()
             .h(composer::ROW)
+            .pl(composer::SEND_GAP)
             .flex()
             .items_center()
-            .gap(px(2.))
+            .children(mic)
             .child(send)
             .child(self.shape.measure_controls());
         let attach = composer::attach_button(
@@ -3892,6 +5255,7 @@ impl ThreadView {
             .top(frame.field_offset.y)
             .w_full()
             .min_w_0()
+            .capture_action(cx.listener(Self::catch_secrets))
             .child(self.composer.clone());
 
         let deck = if frame.tall {
@@ -3921,6 +5285,7 @@ impl ThreadView {
 
         let composer = self.composer.clone();
         div()
+            .relative()
             .flex()
             .flex_col()
             .p(composer::PADDING)
@@ -3947,6 +5312,7 @@ impl ThreadView {
                     .child(deck.flex_none())
                     .child(self.shape.measure_deck()),
             )
+            .child(drop_hint(frame.radius, cx))
             .into_any_element()
     }
 }
@@ -3959,7 +5325,7 @@ impl Focusable for ThreadView {
 
 impl Render for ThreadView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.blocks_stale {
+        if self.blocks_stale || !self.shows_waiting() {
             self.sync_blocks(cx);
         }
         if !self.selection.has_selection() {
@@ -3989,6 +5355,7 @@ impl Render for ThreadView {
                 bounds.top()
             }));
         if self.subagent_call().is_some() {
+            self.place.clear();
             return root
                 .children(self.header(cx))
                 .child(self.timeline(cx))
@@ -3999,70 +5366,124 @@ impl Render for ThreadView {
             .on_action(cx.listener(Self::paste))
             .on_drop(cx.listener(Self::drop_files))
             .group(DROP_GROUP);
-        let root = if self.starting(cx) {
-            root.child(self.start_screen(window, cx))
+        let starting = self.starting(cx);
+        let loading = !starting && self.loading(cx);
+        let moved = self.place.go(starting, loading);
+        let moving = moved || self.place.glide.is_moving();
+        let bg = cx.theme().colors.bg;
+        // Opaque on its way, as it passes over the timeline.
+        let card = (self.composer_card(window, cx)).when(moving, |card| card.bg(bg));
+        let composer = Glide::from_place(&self.place.glide, card)
+            .animate(moved)
+            .duration(COMPOSER_GLIDE)
+            .easing(ease_out_cubic);
+        let root = if starting {
+            root.child(self.start_screen(composer, cx))
         } else {
+            let timeline = div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .opacity(self.place.timeline_opacity(window, cx))
+                .child(self.timeline(cx));
             root.children(self.header(cx))
-                .child(self.timeline(cx))
-                .child(
-                    column(self.composer_card(window, cx), cx)
-                        .flex_none()
-                        .pb(px(16.)),
-                )
+                .child(timeline)
+                .child(column(composer, cx).flex_none().pb(px(16.)))
         };
-        root.child(drop_overlay(cx)).children(self.viewer(cx))
+        root.children(self.viewer(cx)).child(self.paste_dialog(cx))
     }
 }
 
 const DROP_GROUP: &str = "thread-view-drop";
 
-// Shows while files are dragged over the view; it takes no input, so the drop lands on the
-// view itself.
-fn drop_overlay(cx: &App) -> impl IntoElement {
+// Over the composer while files are dragged over the view. It takes no input, so the drop lands
+// on the view itself.
+fn drop_hint(radius: Pixels, cx: &App) -> impl IntoElement {
     let colors = &cx.theme().colors;
     div()
         .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .p(px(12.))
+        .top(px(-1.))
+        .left(px(-1.))
+        .right(px(-1.))
+        .bottom(px(-1.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        .rounded(radius)
+        .border_1()
+        .border_color(colors.accent.opacity(0.6))
+        .bg(colors.raised)
         .opacity(0.)
+        // GPUI only looks at `group_drag_over` on what has a hitbox, which this alone doesn't give.
+        .group("drop-hint")
         .group_drag_over::<ExternalPaths>(DROP_GROUP, |style| style.opacity(1.))
         .child(
+            Icon::new(IconName::Paperclip)
+                .icon_size(IconSize::Small)
+                .color(Color::Muted),
+        )
+        .child(Text::new("Drop to attach"))
+}
+
+// A line by the composer about something that's wrong.
+fn notice(color: Color, text: Text, cx: &App) -> Div {
+    let line = px(20.);
+    div()
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .px(px(4.))
+        .line_height(line)
+        .child(
             div()
-                .size_full()
-                .rounded(px(16.))
-                .border_2()
-                .border_color(colors.accent.opacity(0.5))
-                .bg(colors.bg.opacity(0.85))
+                .flex_none()
+                .h(line)
                 .flex()
                 .items_center()
-                .justify_center()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(14.))
-                        .py(px(8.))
-                        .rounded_full()
-                        .bg(colors.raised)
-                        .border_1()
-                        .border_color(colors.border)
-                        .child(
-                            Icon::new(IconName::Paperclip)
-                                .icon_size(IconSize::Small)
-                                .color(Color::Muted),
-                        )
-                        .child(Text::new("Drop to attach").size(TextSize::Small)),
-                ),
+                .child(div().size(px(7.)).rounded_full().bg(color.hsla(cx))),
         )
+        .child(div().flex_1().min_w_0().child(text.color(Color::Soft)))
+}
+
+// A message and an answer to come, while a thread loads.
+fn skeleton(cx: &App) -> AnyElement {
+    let raised = cx.theme().colors.raised;
+    let bar = |width: f32| {
+        div()
+            .w(relative(width))
+            .h(px(12.))
+            .rounded(px(6.))
+            .bg(raised)
+    };
+    let lines = div()
+        .debug_selector(|| "timeline-loading".into())
+        .pt(px(20.))
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(bar(0.44).h(px(36.)).rounded(px(18.)).ml_auto().mb(px(10.)))
+        .children([0.92, 0.84, 0.56].map(bar));
+    div()
+        .flex_1()
+        .min_h_0()
+        .child(column(lines, cx))
+        .into_any_element()
 }
 
 // A mentioned file's text, label and icon.
-fn file_pill(path: &str, directory: bool) -> (String, &str, &'static str) {
-    let name = path.rsplit('/').next().unwrap_or(path);
-    (format!("@{path}"), name, assets::file_icon(name, directory))
+fn file_pill(path: &str, directory: bool, lines: Option<LineRange>) -> (String, String, FileIcon) {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let label = match lines {
+        Some(lines) => format!("{name}:{lines}"),
+        None => name.to_owned(),
+    };
+    let icon = match directory {
+        true => FileIcon::folder(false),
+        false => FileIcon::new(name),
+    };
+    (file_mention(path, lines), label, icon)
 }
 
 fn column(content: impl IntoElement, cx: &App) -> Div {
@@ -4099,6 +5520,29 @@ fn default_base(cx: &App) -> WorktreeBase {
     }
 }
 
+// The first message of a thread whose tab was closed while its worktree was made.
+async fn send_unseen(client: Client, attempt: Attempt, cx: &mut AsyncApp) {
+    let thread_id = attempt.thread_id;
+    let sent = cx.update(|cx| {
+        client.send_message(
+            thread_id,
+            attempt.outgoing.content(),
+            Some(attempt.message_id),
+            attempt.steer,
+            cx.settings().suggest_prompts,
+            cx,
+        )
+    });
+    match sent.await {
+        Ok(()) => {
+            if let Some(title) = attempt.title {
+                cx.update(|cx| auto_title(client, thread_id, title, cx));
+            }
+        }
+        Err(err) => tracing::warn!(%thread_id, "couldn't send a closed tab's message: {err}"),
+    }
+}
+
 // Not tied to the view: closing the tab doesn't stop the title from arriving.
 fn auto_title(client: Client, thread_id: ThreadId, title: AutoTitle, cx: &mut App) {
     let settings = cx.settings();
@@ -4108,6 +5552,10 @@ fn auto_title(client: Client, thread_id: ThreadId, title: AutoTitle, cx: &mut Ap
     let prompt = title.prompt.filter(|_| titles || prefix.is_some());
     let generated = (prompt.zip(text_generation_model(&client, cx)))
         .map(|(prompt, (harness, model))| client.generate_text(harness, model, prompt, cx));
+    let thread = client.thread_ref(thread_id);
+    if titles && generated.is_some() {
+        Titling::start(thread, cx);
+    }
     cx.spawn(async move |cx| {
         let generated = match generated {
             Some(generated) => match generated.await {
@@ -4121,7 +5569,7 @@ fn auto_title(client: Client, thread_id: ThreadId, title: AutoTitle, cx: &mut Ap
         };
         let branch = prefix.zip(generated.clone());
         let title = generated.filter(|_| titles).unwrap_or(title.fallback);
-        cx.update(|cx| {
+        let renamed = cx.update(|cx| {
             if let Some((prefix, name)) = branch {
                 let renamed = client.rename_worktree_branch(thread_id, prefix, name, cx);
                 cx.spawn(async move |_| {
@@ -4134,22 +5582,38 @@ fn auto_title(client: Client, thread_id: ThreadId, title: AutoTitle, cx: &mut Ap
             let host_store = client.host_store();
             let untitled = (host_store.read(cx).thread(thread_id))
                 .is_some_and(|thread| thread.title == DEFAULT_THREAD_TITLE);
-            if untitled {
-                rename(&client, thread_id, title, cx);
-            }
+            untitled.then(|| client.rename_thread(thread_id, title, cx))
         });
+        if let Some(renamed) = renamed
+            && let Err(err) = renamed.await
+        {
+            tracing::warn!(%thread_id, "couldn't title the thread: {err}");
+        }
+        cx.update(|cx| Titling::stop(thread, cx));
     })
     .detach();
 }
 
 // Titles the thread anew from its conversation with the text generation model, replacing
-// whatever title it has. Failures are logged; the task ends either way.
-pub fn generate_title(thread: ThreadRef, cx: &mut App) -> Task<()> {
-    let thread_id = thread.thread;
+// whatever title it has. Does nothing while it's already getting one; failures are logged.
+pub fn generate_title(thread: ThreadRef, cx: &mut App) {
+    if Titling::contains(thread, cx) {
+        return;
+    }
     let Some(client) = Client::for_host(thread.host, cx) else {
         tracing::warn!(%thread, "the thread's host is gone");
-        return Task::ready(());
+        return;
     };
+    Titling::start(thread, cx);
+    let titled = retitle(client, thread.thread, cx);
+    cx.spawn(async move |cx| {
+        titled.await;
+        cx.update(|cx| Titling::stop(thread, cx));
+    })
+    .detach();
+}
+
+fn retitle(client: Client, thread_id: ThreadId, cx: &mut App) -> Task<()> {
     let loaded = client.load_thread(thread_id, cx);
     cx.spawn(async move |cx| {
         let store = match loaded.await {
@@ -4192,26 +5656,16 @@ pub fn generate_title(thread: ThreadRef, cx: &mut App) -> Task<()> {
 fn text_generation_model(client: &Client, cx: &App) -> Option<(HarnessId, Option<String>)> {
     let host_store = client.host_store();
     let host = host_store.read(cx);
+    let settings = cx.settings();
     let available = |id: &str| {
         (host.harness(&HarnessId::new(id.to_owned())))
-            .filter(|harness| harness.available)
+            .filter(|harness| harness.available && settings.harness_enabled(id))
             .map(|harness| harness.id.clone())
     };
-    let settings = cx.settings();
     if let Some(saved) = &settings.text_generation_model
         && let Some(harness) = available(&saved.harness)
     {
         return Some((harness, Some(saved.model.clone())));
     }
     Some((available(&settings.default_harness)?, None))
-}
-
-fn rename(client: &Client, thread_id: ThreadId, title: String, cx: &mut App) {
-    let renamed = client.rename_thread(thread_id, title, cx);
-    cx.spawn(async move |_| {
-        if let Err(err) = renamed.await {
-            tracing::warn!(%thread_id, "couldn't title the thread: {err}");
-        }
-    })
-    .detach();
 }

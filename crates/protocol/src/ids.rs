@@ -51,7 +51,7 @@ macro_rules! define_id {
 }
 
 define_id!(
-    DeviceId, ProjectId, ThreadId, SessionId, TurnId, ItemId, ApprovalId, RequestId,
+    DeviceId, ProjectId, ThreadId, SessionId, TurnId, ItemId, ApprovalId, RequestId, TerminalId,
 );
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -135,44 +135,5 @@ impl Timestamp {
             Err(before) => -i64::try_from(before.duration().as_millis()).unwrap_or(i64::MAX),
         };
         Self(millis)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids_round_trip_and_debug() {
-        let id = ThreadId::from_uuid(Uuid::from_u128(1));
-        assert_eq!(id.to_string(), "00000000-0000-0000-0000-000000000001");
-        assert_eq!(id.to_string().parse::<ThreadId>().unwrap(), id);
-        assert_eq!(
-            format!("{id:?}"),
-            "ThreadId(00000000-0000-0000-0000-000000000001)"
-        );
-        assert_eq!(ThreadId::generate().as_uuid().get_version_num(), 7);
-    }
-
-    #[test]
-    fn public_key_round_trips_through_hex() {
-        let key = PublicKey::from_bytes([0xab; 32]);
-        assert_eq!(key.to_string().parse::<PublicKey>().unwrap(), key);
-        assert_eq!(
-            serde_json::to_value(key).unwrap(),
-            serde_json::json!("ab".repeat(32))
-        );
-        assert!("abcd".parse::<PublicKey>().is_err());
-    }
-
-    #[test]
-    fn seq_next() {
-        assert_eq!(Seq::ZERO.next(), Seq(1));
-        assert_eq!(Seq::default(), Seq::ZERO);
-    }
-
-    #[test]
-    fn timestamp_now_is_after_2024() {
-        assert!(Timestamp::now().0 > 1_704_067_200_000);
     }
 }

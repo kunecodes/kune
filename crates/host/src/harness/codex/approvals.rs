@@ -12,6 +12,8 @@ pub(super) enum Kind {
     Decision,
     // `{ permissions, scope }`, granting what was asked.
     Permissions(Value),
+    // An MCP server's tool: `{ action }`.
+    Elicitation,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -100,6 +102,22 @@ pub(super) fn request(
                 allowed: full,
             })
         }
+        // Also how a server asks the user something itself, which isn't an approval.
+        "mcpServer/elicitation/request"
+            if params["_meta"]["codex_approval_kind"] == "mcp_tool_call" =>
+        {
+            let server = params["serverName"].as_str().unwrap_or_default();
+            let title = match params["_meta"]["tool_name"].as_str() {
+                Some(tool) => format!("Use {tool} from {server}"),
+                None => format!("Use {server}"),
+            };
+            Some(Request {
+                kind: Kind::Elicitation,
+                title,
+                detail: describe_arguments(&params["_meta"]["tool_params"]),
+                allowed: full,
+            })
+        }
         _ => None,
     }
 }
@@ -133,6 +151,15 @@ pub(super) fn response(kind: &Kind, decision: ApprovalDecision) -> Value {
             };
             json!({ "permissions": granted, "scope": scope })
         }
+        Kind::Elicitation => match decision {
+            ApprovalDecision::Allow => json!({ "action": "accept", "content": {} }),
+            ApprovalDecision::AllowForSession => json!({
+                "action": "accept",
+                "content": {},
+                "_meta": { "persist": "session" },
+            }),
+            ApprovalDecision::Deny | ApprovalDecision::Unknown => json!({ "action": "decline" }),
+        },
     }
 }
 
@@ -141,6 +168,7 @@ pub(super) fn cancel(kind: &Kind) -> Value {
     match kind {
         Kind::Decision => json!({ "decision": "cancel" }),
         Kind::Permissions(_) => response(kind, ApprovalDecision::Deny),
+        Kind::Elicitation => json!({ "action": "cancel" }),
     }
 }
 
@@ -155,6 +183,16 @@ fn relative(path: &str, cwd: &Path) -> String {
         .unwrap_or(path)
         .to_string_lossy()
         .into_owned()
+}
+
+fn describe_arguments(arguments: &Value) -> Option<String> {
+    let lines: Vec<String> = (arguments.as_object().into_iter().flatten())
+        .map(|(name, value)| match value.as_str() {
+            Some(text) => format!("{name}: {text}"),
+            None => format!("{name}: {value}"),
+        })
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 // What a permissions request asks for, a line each.

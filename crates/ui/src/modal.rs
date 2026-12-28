@@ -12,6 +12,7 @@ use theme::ActiveTheme;
 use crate::{
     Button, ButtonSize, ButtonVariant, Color, IconName, Scrollbar, Text, TextSize,
     animation::{Presence, inert},
+    covers::cover,
 };
 
 const CONTEXT: &str = "Modal";
@@ -34,6 +35,7 @@ pub enum ModalWidth {
     Medium,
     Large,
     XLarge,
+    Custom(Pixels),
 }
 
 impl ModalWidth {
@@ -43,6 +45,7 @@ impl ModalWidth {
             ModalWidth::Medium => px(480.),
             ModalWidth::Large => px(640.),
             ModalWidth::XLarge => px(960.),
+            ModalWidth::Custom(width) => width,
         }
     }
 }
@@ -465,6 +468,11 @@ impl Element for FillWindow {
         window: &mut Window,
         cx: &mut App,
     ) {
+        cover(
+            Bounds::new(Point::default(), window.viewport_size()),
+            true,
+            window,
+        );
         window.with_element_offset(Point::default() - bounds.origin, |window| {
             self.0.prepaint(window, cx)
         });

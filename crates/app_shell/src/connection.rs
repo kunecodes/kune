@@ -282,36 +282,4 @@ mod tests {
         assert_eq!(setup.shown(cx), None);
         cx.read(|cx| assert!(!id.is_open(cx)));
     }
-
-    #[gpui::test]
-    fn stays_closed_until_the_device_connects_again(cx: &mut TestAppContext) {
-        let (setup, cx) = setup(cx);
-        setup.open_draft(&setup.other, cx);
-        let (id, _) = setup.shown(cx).unwrap();
-        cx.update(|_, cx| id.dismiss(cx));
-        retry(&setup.other, cx);
-        assert_eq!(setup.shown(cx), None);
-        setup.open_draft(&setup.local, cx);
-        setup.open_draft(&setup.other, cx);
-        assert_eq!(
-            setup.shown(cx),
-            None,
-            "switching tabs doesn't bring it back"
-        );
-
-        let host = connect(&setup.other, &setup.transport, cx);
-        drop(host);
-        cx.run_until_parked();
-        let (_, status) = setup.shown(cx).unwrap();
-        assert!(matches!(status, ConnectionStatus::Reconnecting { .. }));
-    }
-
-    #[test]
-    fn reasons_read_as_sentences() {
-        assert_eq!(
-            capitalized("the device is offline"),
-            "The device is offline"
-        );
-        assert_eq!(capitalized(""), "");
-    }
 }

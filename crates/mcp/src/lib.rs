@@ -1,11 +1,14 @@
+mod computer;
 mod jsonrpc;
 mod server;
 mod tools;
 
 use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
 
+use computer_use::{Action, Open, Opened, Report, Screenshot, Window};
 use protocol::{
-    Attachment, DeviceId, Effort, HarnessId, HostState, SessionId, Thread, ThreadId, ThreadState,
+    ActionRequest, Attachment, DeviceId, Effort, HarnessId, HostState, SessionId, Thread, ThreadId,
+    ThreadState,
 };
 use serde_json::{Value, json};
 
@@ -60,6 +63,35 @@ pub trait Backend: Send + Sync + 'static {
         secret: SecretAsk,
     ) -> McpFuture<Result<PathBuf, String>>;
 
+    // Asks the user before the agent does something, whatever the thread's access.
+    fn request_approval(&self, origin: Origin, ask: ApprovalAsk) -> McpFuture<Result<(), String>>;
+
+    // Whether agents may use this device's apps at all; the tools for it are hidden otherwise.
+    fn uses_computer(&self) -> bool;
+
+    // Topmost first.
+    fn list_windows(&self, origin: Origin) -> McpFuture<Result<Vec<Window>, String>>;
+
+    // Asks like `read_window` does.
+    fn open_app(&self, origin: Origin, what: Open) -> McpFuture<Result<Opened, String>>;
+
+    // The window's outline. Like `screenshot_window`, asks the user the first time a thread
+    // wants to use an app, whatever its access.
+    fn read_window(
+        &self,
+        origin: Origin,
+        window: u32,
+    ) -> McpFuture<Result<(Window, String), String>>;
+
+    fn screenshot_window(
+        &self,
+        origin: Origin,
+        window: u32,
+    ) -> McpFuture<Result<(Window, Screenshot), String>>;
+
+    fn use_window(&self, origin: Origin, actions: Vec<Action>)
+    -> McpFuture<Result<Report, String>>;
+
     // Resolves once the thread's turn is over (not while it waits for the user), or after
     // `timeout`.
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()>;
@@ -84,6 +116,14 @@ pub struct SecretAsk {
     pub label: String,
     pub reason: String,
     pub placeholder: Option<String>,
+}
+
+// What a `request_approval` call asks for.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ApprovalAsk {
+    pub title: String,
+    pub reason: String,
+    pub action: ActionRequest,
 }
 
 // The copy a `show_image` call made, and the image's own size in pixels.

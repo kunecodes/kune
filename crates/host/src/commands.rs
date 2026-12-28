@@ -1,21 +1,22 @@
 use std::path::{Path, PathBuf};
 
 use protocol::{
-    Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort, HarnessId, Hidden, HostEvent, HostPath,
-    Project, ProjectId, Reply, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, Worktree,
-    WorktreeOptions,
+    Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort, ForkedFrom, HarnessId, Hidden, HostEvent,
+    HostPath, Project, ProjectIcon, ProjectId, Reply, RunConfig, Secret, Thread, ThreadId,
+    ThreadStatus, Timestamp, Worktree, WorktreeOptions, secret_name,
 };
 use tokio::task::JoinSet;
 
 use crate::{
     HostError, attachments,
     branches::{self, Target},
-    files,
+    changes, checkpoints, files,
     harness::GenerateOptions,
-    images, project_icon, providers,
+    history, images, project_icon, providers, recent_folders,
     secrets::MAX_SECRET,
     shared::{Core, Shared, set_idle},
-    thread::ThreadCommand,
+    terminals::can_start_in,
+    thread::{SecretAnswer, ThreadCommand},
     warm, worktrees,
 };
 
@@ -24,7 +25,18 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::CreateProject { root, name } => create_project(core, root, name).await,
         Command::RemoveProject { project_id } => remove_project(core, project_id).await,
         Command::HideProject { project_id } => hide_project(core, project_id).await,
+        Command::RenameProject { project_id, name } => rename_project(core, project_id, name).await,
+        Command::SetProjectIcon { project_id, icon } => {
+            set_project_icon(core, project_id, icon).await
+        }
         Command::GetProjectIcon { project_id } => project_icon(core, project_id).await,
+        Command::SaveSecret {
+            project_id,
+            name,
+            secret,
+            replace,
+        } => save_secret(core, project_id, name, secret, replace).await,
+        Command::RemoveSecret { project_id, name } => remove_secret(core, project_id, name).await,
         Command::CreateThread {
             project_id,
             harness,
@@ -48,9 +60,59 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
                 },
                 config,
                 parent: None,
+                forked_from: None,
             };
             let thread = create_thread(core, new).await?;
             Ok(Reply::Thread { thread })
+        }
+        Command::ForkThread {
+            thread_id,
+            from,
+            harness,
+            title,
+            config,
+            worktree,
+            worktree_options,
+        } => {
+            let source = fork_source(core, from, harness.clone()).await?;
+            if source.worktree.is_some() {
+                worktrees::ensure(core, source.id).await?;
+            }
+            let checkout = match (worktree, source.worktree) {
+                (true, tree) => Checkout::New {
+                    options: worktree_options,
+                    from: tree.map(|tree| tree.path.as_path().to_owned()),
+                },
+                (false, Some(tree)) => Checkout::Shared(tree),
+                (false, None) => Checkout::Project,
+            };
+            let new = NewThread {
+                thread_id: Some(thread_id),
+                project_id: source.project_id,
+                harness,
+                title: trimmed(title).or(Some(source.title)),
+                checkout,
+                config,
+                parent: None,
+                forked_from: Some(from),
+            };
+            let thread = create_thread(core, new).await?;
+            Ok(Reply::Thread { thread })
+        }
+        Command::SetThreadHarness {
+            thread_id,
+            harness,
+            config,
+        } => {
+            installed(core, harness.clone()).await?;
+            let reply = update_thread(core, thread_id, false, move |t| {
+                replace(&mut t.harness, harness) | replace(&mut t.config, config)
+            })
+            .await?;
+            if let Err(error) = sync_access(core, thread_id).await {
+                tracing::warn!(%thread_id, %error, "couldn't change the session's access");
+            }
+            Ok(reply)
         }
         Command::SetThreadConfig { thread_id, config } => {
             // Not a change to what's in the thread, so it keeps its place in the list.
@@ -145,7 +207,7 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         }
         Command::SendMessage {
             thread_id,
-            content,
+            mut content,
             message_id,
             steer,
             suggest,
@@ -154,6 +216,9 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
                 return Err(HostError::InvalidRequest("the message is empty".into()));
             }
             check_attachments(core, &content).await?;
+            find_secrets(core, thread_id, &mut content).await?;
+            // Going on with an archived thread brings it back.
+            update_thread(core, thread_id, false, |t| replace(&mut t.archived, false)).await?;
             worktrees::ensure(core, thread_id).await?;
             let command = ThreadCommand::SendMessage {
                 message_id,
@@ -177,10 +242,20 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             thread_id,
             take_back,
         } => thread_command(core, thread_id, ThreadCommand::Interrupt { take_back }).await,
+        Command::WithdrawMessage {
+            thread_id,
+            message_id,
+        } => thread_command(core, thread_id, ThreadCommand::Withdraw { message_id }).await,
         Command::StopThread { thread_id } => {
             core.with(move |core| core.warm.discard(thread_id)).await?;
             core.owner(thread_id).await?.stop().await?;
             Ok(Reply::Ok)
+        }
+        Command::StopBackground { thread_id, call } => {
+            thread_command(core, thread_id, ThreadCommand::StopBackground { call }).await
+        }
+        Command::ClearGoal { thread_id } => {
+            thread_command(core, thread_id, ThreadCommand::ClearGoal).await
         }
         Command::ResolveApproval {
             thread_id,
@@ -200,15 +275,24 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             approval_id,
             secret,
         } => {
-            if secret.0.trim().is_empty() {
-                return Err(HostError::InvalidRequest("the value is empty".into()));
-            }
-            if secret.0.len() > MAX_SECRET {
-                return Err(HostError::InvalidRequest("the value is too long".into()));
-            }
+            check_secret(&secret)?;
             let command = ThreadCommand::ProvideSecret {
                 approval_id,
-                secret,
+                secret: SecretAnswer::Value(secret),
+            };
+            thread_command(core, thread_id, command).await
+        }
+        Command::ProvideSavedSecret {
+            thread_id,
+            approval_id,
+            name,
+        } => {
+            let path = core
+                .with(move |core| saved_secret(core, thread_id, &name))
+                .await??;
+            let command = ThreadCommand::ProvideSecret {
+                approval_id,
+                secret: SecretAnswer::Saved(path),
             };
             thread_command(core, thread_id, command).await
         }
@@ -234,10 +318,78 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             project_id,
         } => list_skills(core, harness, project_id).await,
         Command::BrowseFolders { path } => blocking(move || browse_folders(path)).await?,
+        Command::ListRecentFolders => recent_folders::list(core).await,
         Command::ListDirectory { root, path } => {
             let root = files::root(core, root).await?;
             blocking(move || files::list(&root, &path)).await?
         }
+        Command::ReadFile { root, path } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::read(&root, &path)).await?
+        }
+        Command::WriteFile {
+            root,
+            path,
+            text,
+            version,
+        } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::write(&root, &path, &text, version.as_deref())).await?
+        }
+        Command::ReadCommitted { root, path } => {
+            let root = files::root(core, root).await?;
+            files::committed(&root, &path).await
+        }
+        Command::ListChanges { root } => {
+            let root = files::root(core, root).await?;
+            files::changes(&root).await
+        }
+        Command::GetRepository { root } => {
+            let root = files::root(core, root).await?;
+            history::repository(&root).await
+        }
+        Command::ListCommits {
+            root,
+            tips,
+            query,
+            skip,
+            limit,
+        } => {
+            let root = files::root(core, root).await?;
+            history::commits(&root, &tips, query.as_deref(), skip, limit).await
+        }
+        Command::GetCommit { root, id } => {
+            let root = files::root(core, root).await?;
+            history::details(&root, &id).await
+        }
+        Command::ReadCommitFile {
+            root,
+            id,
+            path,
+            from,
+        } => {
+            let root = files::root(core, root).await?;
+            history::file(&root, &id, &path, from.as_deref()).await
+        }
+        Command::GetTurnChanges { thread_id, turn_id } => {
+            changes::of_turn(core, thread_id, turn_id).await
+        }
+        Command::ReadTurnFile {
+            thread_id,
+            turn_id,
+            path,
+            from,
+        } => {
+            let turns = [turn_id, turn_id];
+            checkpoints::file(core, thread_id, turns, &path, from.as_deref()).await
+        }
+        Command::GetChangedFiles { root, scope } => changes::list(core, root, scope).await,
+        Command::ReadChangedFile {
+            root,
+            scope,
+            path,
+            from,
+        } => changes::file(core, root, scope, path, from.as_deref()).await,
         Command::SearchFiles {
             root,
             query,
@@ -245,6 +397,10 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         } => {
             let root = files::root(core, root).await?;
             blocking(move || files::search(&root, &query, show_hidden)).await
+        }
+        Command::FindFiles { root, paths } => {
+            let root = files::root(core, root).await?;
+            blocking(move || files::find(&root, &paths)).await
         }
         Command::CreateEntry {
             root,
@@ -287,6 +443,32 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
             prefix,
             name,
         } => worktrees::rename(core, thread_id, prefix, name).await,
+        Command::OpenTerminal {
+            terminal_id,
+            root,
+            folder,
+            size,
+        } => {
+            let root = match root {
+                Some(root) => files::root(core, root).await?,
+                None => home_dir()?,
+            };
+            let (terminals, shell) = core
+                .with(|core| (core.terminals.clone(), core.shell.clone()))
+                .await?;
+            blocking(move || {
+                let folder = folder.filter(|folder| can_start_in(folder.as_path(), &root));
+                let dir = folder.as_ref().map_or(root.as_path(), HostPath::as_path);
+                terminals.open(terminal_id, shell.as_ref(), dir, size)
+            })
+            .await??;
+            Ok(Reply::Ok)
+        }
+        Command::CloseTerminal { terminal_id } => {
+            let terminals = core.with(|core| core.terminals.clone()).await?;
+            blocking(move || terminals.close(terminal_id)).await?;
+            Ok(Reply::Ok)
+        }
         Command::Unknown => Err(HostError::Unsupported("unknown command".into())),
     }
 }
@@ -317,6 +499,54 @@ async fn check_attachments(core: &Shared, content: &[ContentBlock]) -> Result<()
         Some(path) => Err(HostError::InvalidRequest(format!("no attachment {path}"))),
         None => Ok(()),
     }
+}
+
+fn check_secret(secret: &Secret) -> Result<(), HostError> {
+    if secret.0.trim().is_empty() {
+        return Err(HostError::InvalidRequest("the value is empty".into()));
+    }
+    if secret.0.len() > MAX_SECRET {
+        return Err(HostError::InvalidRequest("the value is too long".into()));
+    }
+    Ok(())
+}
+
+// The file with the value, of one the thread's project has.
+fn saved_secret(core: &mut Core, thread_id: ThreadId, name: &str) -> Result<PathBuf, HostError> {
+    let thread = (core.thread(thread_id))
+        .ok_or_else(|| HostError::NotFound(format!("thread {thread_id}")))?;
+    let project = find_project(core, thread.project_id)?;
+    if !project.secrets.iter().any(|saved| saved == name) {
+        return Err(HostError::NotFound(format!(
+            "{} has no secret {name}",
+            project.name
+        )));
+    }
+    let path = core.secrets.saved_path(project.id, name);
+    if !path.is_file() {
+        return Err(HostError::NotFound(format!(
+            "the value of {name} is gone, save it again"
+        )));
+    }
+    Ok(path)
+}
+
+// A path from the client is ignored: it could be any file.
+async fn find_secrets(
+    core: &Shared,
+    thread_id: ThreadId,
+    content: &mut [ContentBlock],
+) -> Result<(), HostError> {
+    for block in content {
+        if let ContentBlock::Secret { name, path } = block {
+            let name = name.clone();
+            let found = core
+                .with(move |core| saved_secret(core, thread_id, &name))
+                .await??;
+            *path = Some(HostPath::from(found.as_path()));
+        }
+    }
+    Ok(())
 }
 
 async fn thread_command(
@@ -358,13 +588,7 @@ async fn create_project(
 ) -> Result<Reply, HostError> {
     let root_path = project_root(path.as_path()).await?;
     let root = HostPath::from(root_path.as_path());
-    let name = trimmed(name)
-        .or_else(|| {
-            root_path
-                .file_name()
-                .map(|name| name.to_string_lossy().into_owned())
-        })
-        .unwrap_or_else(|| root.to_string());
+    let name = trimmed(name).unwrap_or_else(|| folder_name(&root));
     core.with(move |core| {
         if core.state.projects.iter().any(|p| p.root == root) {
             return Err(HostError::InvalidState(format!(
@@ -379,12 +603,122 @@ async fn create_project(
             name,
             root,
             created_at: Timestamp::now(),
+            custom_icon: false,
+            secrets: Vec::new(),
         };
         core.store.put_project(&project)?;
         core.emit(HostEvent::ProjectAdded(project.clone()));
         Ok(Reply::Project { project })
     })
     .await?
+}
+
+fn folder_name(root: &HostPath) -> String {
+    match root.as_path().file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => root.to_string(),
+    }
+}
+
+async fn rename_project(
+    core: &Shared,
+    project_id: ProjectId,
+    name: String,
+) -> Result<Reply, HostError> {
+    core.with(move |core| {
+        let mut project = find_project(core, project_id)?;
+        let name = trimmed(Some(name)).unwrap_or_else(|| folder_name(&project.root));
+        if replace(&mut project.name, name) {
+            core.store.put_project(&project)?;
+            core.emit(HostEvent::ProjectUpdated(project.clone()));
+        }
+        Ok(Reply::Project { project })
+    })
+    .await?
+}
+
+async fn set_project_icon(
+    core: &Shared,
+    project_id: ProjectId,
+    icon: Option<ProjectIcon>,
+) -> Result<Reply, HostError> {
+    if let Some(icon) = &icon {
+        project_icon::check(icon)?;
+    }
+    core.with(move |core| {
+        let mut project = find_project(core, project_id)?;
+        project.custom_icon = icon.is_some();
+        core.store.put_project_icon(&project, icon.as_ref())?;
+        // Also when one replaces another and the project stays the same: clients load the icon
+        // again on this.
+        core.emit(HostEvent::ProjectUpdated(project.clone()));
+        Ok(Reply::Project { project })
+    })
+    .await?
+}
+
+// The file first, so a name always has a value.
+async fn save_secret(
+    core: &Shared,
+    project_id: ProjectId,
+    name: String,
+    secret: Secret,
+    replace: bool,
+) -> Result<Reply, HostError> {
+    let name = secret_name(&name)
+        .ok_or_else(|| HostError::InvalidRequest("the name needs letters or digits".into()))?;
+    check_secret(&secret)?;
+    core.with(move |core| {
+        let mut project = find_project(core, project_id)?;
+        let place = project.secrets.binary_search(&name);
+        if place.is_ok() && !replace {
+            return Err(HostError::InvalidState(format!("{name} is already saved")));
+        }
+        if core.secrets.is_inside(project.root.as_path()) {
+            return Err(HostError::InvalidState(
+                "this project's folder contains Kune's own data folder, where secrets are kept"
+                    .into(),
+            ));
+        }
+        (core.secrets.save(project_id, &name, &secret))
+            .map_err(HostError::Secret)
+            .inspect_err(|error| {
+                tracing::warn!(%project_id, error = ?error, "couldn't save a secret");
+            })?;
+        if let Err(place) = place {
+            project.secrets.insert(place, name);
+            core.store.put_project(&project)?;
+            core.emit(HostEvent::ProjectUpdated(project.clone()));
+        }
+        Ok(Reply::Project { project })
+    })
+    .await?
+}
+
+// The file first here too: once the name is gone, so is the value.
+async fn remove_secret(
+    core: &Shared,
+    project_id: ProjectId,
+    name: String,
+) -> Result<Reply, HostError> {
+    core.with(move |core| {
+        let mut project = find_project(core, project_id)?;
+        if let Ok(place) = project.secrets.binary_search(&name) {
+            (core.secrets.remove(project_id, &name)).map_err(HostError::RemoveSecret)?;
+            project.secrets.remove(place);
+            core.store.put_project(&project)?;
+            core.emit(HostEvent::ProjectUpdated(project.clone()));
+        }
+        Ok(Reply::Project { project })
+    })
+    .await?
+}
+
+fn find_project(core: &Core, project_id: ProjectId) -> Result<Project, HostError> {
+    (core.state.projects.iter())
+        .find(|project| project.id == project_id)
+        .cloned()
+        .ok_or_else(|| HostError::NotFound(format!("no project {project_id}")))
 }
 
 fn show_project(core: &mut Core, project: Project) -> Result<Reply, HostError> {
@@ -399,6 +733,10 @@ fn show_project(core: &mut Core, project: Project) -> Result<Reply, HostError> {
     Ok(Reply::Project { project })
 }
 
+fn home_dir() -> Result<PathBuf, HostError> {
+    std::env::home_dir().ok_or_else(|| HostError::NotFound("the host has no home folder".into()))
+}
+
 fn browse_folders(path: Option<HostPath>) -> Result<Reply, HostError> {
     let dir: PathBuf = match path {
         Some(path) if !path.as_path().is_absolute() => {
@@ -407,8 +745,7 @@ fn browse_folders(path: Option<HostPath>) -> Result<Reply, HostError> {
             )));
         }
         Some(path) => path.as_path().components().collect(),
-        None => std::env::home_dir()
-            .ok_or_else(|| HostError::NotFound("the host has no home folder".into()))?,
+        None => home_dir()?,
     };
     let entries = std::fs::read_dir(&dir)
         .map_err(|error| HostError::NotFound(format!("can't open {}: {error}", dir.display())))?;
@@ -466,6 +803,7 @@ async fn project_root(path: &Path) -> Result<PathBuf, HostError> {
 
 async fn remove_project(core: &Shared, project_id: ProjectId) -> Result<Reply, HostError> {
     let trees = worktrees::of_project(core, project_id).await?;
+    let checkpoints = checkpoints::of_project(core, project_id).await?;
     for thread_id in trees.iter().flat_map(|(_, threads, _)| threads) {
         if let Err(error) = stop_started(core, *thread_id).await {
             tracing::warn!(%thread_id, %error, "couldn't stop a removed project's thread");
@@ -474,6 +812,9 @@ async fn remove_project(core: &Shared, project_id: ProjectId) -> Result<Reply, H
     let reply = delete_project(core, project_id).await?;
     if let Some((root, _, trees)) = trees {
         worktrees::remove_all(core, &root, trees).await;
+    }
+    if let Some((root, threads)) = checkpoints {
+        checkpoints::remove(&root, &threads).await;
     }
     Ok(reply)
 }
@@ -515,6 +856,9 @@ async fn delete_project(core: &Shared, project_id: ProjectId) -> Result<Reply, H
             return Err(HostError::NotFound(format!("no project {project_id}")));
         }
         core.store.delete_project(project_id)?;
+        if let Err(error) = core.secrets.remove_project(project_id) {
+            tracing::warn!(%project_id, %error, "couldn't delete a removed project's secrets");
+        }
         core.emit(HostEvent::ProjectRemoved { project_id });
         Ok(Reply::Ok)
     })
@@ -522,16 +866,19 @@ async fn delete_project(core: &Shared, project_id: ProjectId) -> Result<Reply, H
 }
 
 async fn project_icon(core: &Shared, project_id: ProjectId) -> Result<Reply, HostError> {
-    let root = core
+    let (root, chosen) = core
         .with(move |core| {
-            core.state
-                .projects
-                .iter()
-                .find(|p| p.id == project_id)
-                .map(|p| p.root.clone())
+            let project = find_project(core, project_id)?;
+            let chosen = match project.custom_icon {
+                true => core.store.project_icon(project_id)?,
+                false => None,
+            };
+            Ok::<_, HostError>((project.root, chosen))
         })
-        .await?
-        .ok_or_else(|| HostError::NotFound(format!("no project {project_id}")))?;
+        .await??;
+    if chosen.is_some() {
+        return Ok(Reply::ProjectIcon { icon: chosen });
+    }
     let icon = tokio::task::spawn_blocking(move || project_icon::find(root.as_path()))
         .await
         .map_err(|_| HostError::Stopped)?;
@@ -569,6 +916,7 @@ pub(crate) struct NewThread {
     pub checkout: Checkout,
     pub config: RunConfig,
     pub parent: Option<ThreadId>,
+    pub forked_from: Option<ForkedFrom>,
 }
 
 // Where a new thread works.
@@ -594,6 +942,7 @@ pub(crate) async fn create_thread(core: &Shared, new: NewThread) -> Result<Threa
         checkout,
         config,
         parent,
+        forked_from,
     } = new;
     let title = trimmed(title).unwrap_or_else(|| DEFAULT_THREAD_TITLE.to_owned());
     let name = title.clone();
@@ -616,6 +965,7 @@ pub(crate) async fn create_thread(core: &Shared, new: NewThread) -> Result<Threa
                 archived: false,
                 pinned_at: None,
                 parent,
+                forked_from,
                 unread: false,
                 muted: false,
                 hidden: None,
@@ -653,6 +1003,43 @@ pub(crate) async fn create_thread(core: &Shared, new: NewThread) -> Result<Threa
         worktrees::undo(&project, &tree).await;
     }
     stored
+}
+
+async fn installed(core: &Shared, harness_id: HarnessId) -> Result<(), HostError> {
+    let id = harness_id.clone();
+    let harness = core.with(move |core| core.harness(&id)).await?;
+    match harness.map(|harness| harness.info()) {
+        Some(info) if info.available => Ok(()),
+        Some(info) => Err(HostError::InvalidState(format!(
+            "{} isn’t installed",
+            info.name
+        ))),
+        None => Err(HostError::InvalidState(format!(
+            "harness {harness_id} is not available"
+        ))),
+    }
+}
+
+// The thread to continue, if the turn it's left at is over.
+async fn fork_source(
+    core: &Shared,
+    from: ForkedFrom,
+    harness: HarnessId,
+) -> Result<Thread, HostError> {
+    installed(core, harness).await?;
+    core.with(move |core| {
+        let source = (core.thread(from.thread_id).cloned())
+            .ok_or_else(|| HostError::NotFound(format!("no thread {}", from.thread_id)))?;
+        let state = core.store.thread_state(from.thread_id)?;
+        if !(state.items.iter()).any(|item| item.turn_id == Some(from.turn_id)) {
+            return Err(HostError::NotFound(format!("no turn {}", from.turn_id)));
+        }
+        if (state.active_turn).is_some_and(|turn| turn.turn_id == from.turn_id) {
+            return Err(HostError::InvalidState("that turn is still running".into()));
+        }
+        Ok(source)
+    })
+    .await?
 }
 
 fn created_before(

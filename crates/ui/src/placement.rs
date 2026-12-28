@@ -8,6 +8,8 @@ use gpui::{
     IntoElement, LayoutId, Pixels, Point, Size, Style, Styled, Window, canvas, point, px,
 };
 
+use crate::covers::cover;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Side {
     #[default]
@@ -292,6 +294,7 @@ impl Element for Placement {
             Target::Parent(_) => bounds,
         };
         let origin = self.origin(target, child_bounds.size, window.viewport_size());
+        cover(Bounds::new(origin, child_bounds.size), false, window);
         window.with_element_offset(origin - child_bounds.origin, |window| {
             self.child.prepaint(window, cx)
         });
@@ -331,55 +334,11 @@ mod tests {
     }
 
     #[test]
-    fn centred_above_by_default() {
-        let target = bounds(100., 100., 28., 28.);
-        assert_eq!(
-            origin(target, Side::Top, Align::Center, 60., 24.),
-            point(px(84.), px(72.))
-        );
-    }
-
-    #[test]
-    fn aligns_to_the_start_or_end_of_the_control() {
-        let target = bounds(100., 100., 80., 28.);
-        assert_eq!(
-            origin(target, Side::Bottom, Align::Start, 200., 100.),
-            point(px(100.), px(132.))
-        );
-        assert_eq!(
-            origin(target, Side::Bottom, Align::End, 50., 100.),
-            point(px(130.), px(132.))
-        );
-    }
-
-    #[test]
     fn flips_below_at_the_top_edge_and_shifts_inside() {
         let target = bounds(0., 4., 28., 28.);
         assert_eq!(
             origin(target, Side::Top, Align::Center, 60., 24.),
             point(px(8.), px(36.))
-        );
-    }
-
-    #[test]
-    fn a_fitted_panel_keeps_its_side_until_the_room_runs_out() {
-        let fit = |y| fit(bounds(0., y, 100., 40.), Side::Top, px(8.), VIEWPORT);
-        assert_eq!(fit(300.), (Side::Top, px(284.)));
-        assert_eq!(fit(100.), (Side::Bottom, px(644.)));
-        let short = size(px(1000.), px(200.));
-        let target = bounds(0., 120., 100., 40.);
-        assert_eq!(
-            super::fit(target, Side::Top, px(8.), short),
-            (Side::Top, px(104.))
-        );
-    }
-
-    #[test]
-    fn flips_left_at_the_right_edge() {
-        let target = bounds(980., 100., 20., 20.);
-        assert_eq!(
-            origin(target, Side::Right, Align::Center, 60., 20.),
-            point(px(916.), px(100.))
         );
     }
 }

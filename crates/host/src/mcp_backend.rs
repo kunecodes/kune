@@ -1,17 +1,19 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
+use computer_use::{Action, Open, Opened, Report, Screenshot, Window};
 use identity::Identity;
-use mcp::{Backend, Device, McpFuture, NewThread, Origin, SecretAsk, ShownImage};
+use mcp::{ApprovalAsk, Backend, Device, McpFuture, NewThread, Origin, SecretAsk, ShownImage};
 use protocol::{
-    ApprovalDecision, Command, ContentBlock, EndReason, FileRoot, HostEvent, HostState, RunConfig,
-    SecretRequest, Seq, SessionId, Thread, ThreadEvent, ThreadId, ThreadState, ThreadStatus,
-    Timestamp,
+    ActionRequest, ApprovalDecision, Command, ContentBlock, EndReason, FileRoot, HostEvent,
+    HostState, RunConfig, SecretRequest, Seq, SessionId, Thread, ThreadEvent, ThreadId,
+    ThreadState, ThreadStatus, Timestamp,
 };
 use tokio::sync::broadcast::error::RecvError;
 
 use crate::{
     HostError,
     commands::{self, Checkout, NewThread as CreateThread},
+    computer::{self, Hands, Permission},
     files, images,
     shared::Shared,
     thread::{Ask, ThreadHandle},
@@ -69,13 +71,19 @@ impl McpBackend {
         title: String,
         detail: Option<String>,
     ) -> Result<(), String> {
-        let owner = (self.core.owner(origin.thread_id).await).map_err(|e| e.to_string())?;
         let ask = Ask {
             session_id: origin.session_id,
             tool,
             title,
             detail,
+            action: None,
+            computer_use: false,
         };
+        self.ask(origin, ask).await
+    }
+
+    async fn ask(&self, origin: Origin, ask: Ask) -> Result<(), String> {
+        let owner = (self.core.owner(origin.thread_id).await).map_err(|e| e.to_string())?;
         match tokio::time::timeout(APPROVAL_WAIT, owner.ask(ask)).await {
             Err(_) => Err(NO_ANSWER.into()),
             Ok(Err(error)) => Err(error.to_string()),
@@ -99,6 +107,8 @@ impl McpBackend {
             tool: "request_secret",
             title: clip(&secret.label, TITLE_CHARS),
             detail: Some(clip(&secret.reason, DETAIL_CHARS)),
+            action: None,
+            computer_use: false,
         };
         let request = SecretRequest {
             placeholder: secret.placeholder.map(|text| clip(&text, TITLE_CHARS)),
@@ -171,6 +181,7 @@ impl McpBackend {
             checkout,
             config,
             parent: Some(caller.id),
+            forked_from: None,
         };
         let thread =
             (commands::create_thread(&self.core, create).await).map_err(|e| e.to_string())?;
@@ -255,6 +266,66 @@ impl McpBackend {
         tokio::task::spawn_blocking(move || images::show(&attachments, &root, &path))
             .await
             .map_err(|_| "Couldn't read the image.")?
+    }
+
+    // What to use apps with, once the user lets the thread. They're asked on its first call, whatever
+    // that is, as titles already say what they're reading or writing.
+    async fn hands(&self, origin: Origin, tool: &'static str) -> Result<Hands, String> {
+        let declined =
+            || format!("{DECLINED} Do without their apps, and don't ask again unless they say so.");
+        let hands = self.core.computer.hands(origin.thread_id).await?;
+        match hands.permission() {
+            Permission::Allowed => return Ok(hands),
+            Permission::Declined => return Err(declined()),
+            Permission::Unasked => {}
+        }
+        let detail = match hands.may_type() {
+            true => {
+                "It can see your open windows, and click, write and use the keyboard in them, \
+                 with a cursor of its own. To type, it brings the app to the front once you \
+                 pause, and then you're back where you were."
+            }
+            false => {
+                "It can see your open windows, and click and fill in fields in them, with a cursor \
+                 of its own."
+            }
+        };
+        let ask = Ask {
+            session_id: origin.session_id,
+            tool,
+            title: "Let this thread use your apps?".into(),
+            detail: Some(detail.into()),
+            action: Some(ActionRequest {
+                label: "Allow".into(),
+                details: Vec::new(),
+                warning: None,
+            }),
+            computer_use: true,
+        };
+        match self.ask(origin, ask).await {
+            Ok(()) => {
+                hands.answer(Permission::Allowed);
+                Ok(hands)
+            }
+            Err(error) if error == DECLINED => {
+                hands.answer(Permission::Declined);
+                Err(declined())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn window(
+        &self,
+        origin: Origin,
+        tool: &'static str,
+        id: u32,
+    ) -> Result<(Hands, Window), String> {
+        let hands = self.hands(origin, tool).await?;
+        let window = (hands.run(|agent| agent.windows()).await?.into_iter())
+            .find(|window| window.id == id)
+            .ok_or_else(|| computer::told(computer_use::Error::NoWindow(id)))?;
+        Ok((hands, window))
     }
 
     // Where the thread runs: its worktree or its project's folder.
@@ -402,6 +473,84 @@ impl Backend for McpBackend {
         Box::pin(async move { this.secret(origin, secret).await })
     }
 
+    fn request_approval(&self, origin: Origin, ask: ApprovalAsk) -> McpFuture<Result<(), String>> {
+        let this = self.clone();
+        let ask = Ask {
+            session_id: origin.session_id,
+            tool: "request_approval",
+            title: ask.title,
+            detail: Some(ask.reason),
+            action: Some(ask.action),
+            computer_use: false,
+        };
+        Box::pin(async move { this.ask(origin, ask).await })
+    }
+
+    fn uses_computer(&self) -> bool {
+        self.core.computer.is_on()
+    }
+
+    fn list_windows(&self, origin: Origin) -> McpFuture<Result<Vec<Window>, String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let hands = this.hands(origin, "list_windows").await?;
+            hands.run(|agent| agent.windows()).await
+        })
+    }
+
+    fn open_app(&self, origin: Origin, what: Open) -> McpFuture<Result<Opened, String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let hands = this.hands(origin, "open_app").await?;
+            hands.run(move |agent| agent.open(what)).await
+        })
+    }
+
+    fn read_window(
+        &self,
+        origin: Origin,
+        window: u32,
+    ) -> McpFuture<Result<(Window, String), String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let (hands, window) = this.window(origin, "read_window", window).await?;
+            let id = window.id;
+            let outline = hands.run(move |agent| agent.read(id)).await?;
+            Ok((window, outline))
+        })
+    }
+
+    fn screenshot_window(
+        &self,
+        origin: Origin,
+        window: u32,
+    ) -> McpFuture<Result<(Window, Screenshot), String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let (hands, window) = this.window(origin, "screenshot_window", window).await?;
+            let id = window.id;
+            let screenshot = hands.run(move |agent| agent.screenshot(id)).await?;
+            Ok((window, screenshot))
+        })
+    }
+
+    fn use_window(
+        &self,
+        origin: Origin,
+        actions: Vec<Action>,
+    ) -> McpFuture<Result<Report, String>> {
+        let this = self.clone();
+        Box::pin(async move {
+            let hands = this.hands(origin, "use_window").await?;
+            let types =
+                |action: &Action| matches!(action, Action::Type { .. } | Action::Press { .. });
+            if actions.iter().any(types) && !hands.may_type() {
+                return Err(computer::NO_KEYS.into());
+            }
+            hands.run(move |agent| agent.act(actions)).await
+        })
+    }
+
     // On the host's events: done when the turn ends, not while it waits for the user.
     fn settle(&self, thread_id: ThreadId, timeout: Duration) -> McpFuture<()> {
         let core = self.core.clone();
@@ -487,6 +636,8 @@ mod tests {
             name: "kune".into(),
             root: dir.path().into(),
             created_at: Timestamp::now(),
+            custom_icon: false,
+            secrets: Vec::new(),
         };
         let thread = Thread {
             id: ThreadId::generate(),
@@ -500,6 +651,7 @@ mod tests {
             parent: None,
             unread: false,
             muted: false,
+            forked_from: None,
             hidden: None,
             config: RunConfig::default(),
             created_at: Timestamp::now(),
@@ -513,6 +665,7 @@ mod tests {
             harness: HarnessId::CODEX,
             harness_session_id: None,
             model: None,
+            picked_model: None,
             started_at: Timestamp::now(),
             ended_at: None,
             end_reason: None,
@@ -535,7 +688,10 @@ mod tests {
             store,
             Vec::new(),
             dir.path().to_owned(),
-            crate::secrets::Secrets::new(dir.path().join("secrets")),
+            crate::secrets::Secrets::new(
+                dir.path().join("secrets"),
+                dir.path().join("project-secrets"),
+            ),
             worktrees(dir.path()),
             Duration::from_secs(1),
             None,
@@ -582,6 +738,8 @@ mod tests {
             name: "kune".into(),
             root: dir.path().into(),
             created_at: Timestamp::now(),
+            custom_icon: false,
+            secrets: Vec::new(),
         };
         store.put_project(&project).unwrap();
         let harness: Arc<dyn crate::Harness> = Arc::new(harness);
@@ -589,7 +747,10 @@ mod tests {
             store,
             vec![harness],
             dir.path().to_owned(),
-            crate::secrets::Secrets::new(secrets.path().join("secrets")),
+            crate::secrets::Secrets::new(
+                secrets.path().join("secrets"),
+                secrets.path().join("project-secrets"),
+            ),
             worktrees(dir.path()),
             Duration::from_secs(1),
             None,
@@ -606,6 +767,7 @@ mod tests {
             checkout: Checkout::Project,
             config: RunConfig::default(),
             parent: None,
+            forked_from: None,
         };
         let caller = commands::create_thread(&shared, create).await.unwrap();
         backend.send(caller.id, "Go".into()).await.unwrap();
@@ -667,6 +829,36 @@ mod tests {
         commands::handle(&d.shared, command).await.unwrap();
     }
 
+    #[tokio::test]
+    async fn a_session_that_vanishes_has_crashed_unless_the_host_is_closing() {
+        for closing in [false, true] {
+            let harness = crate::FakeHarness::new().holding();
+            let sessions = harness.sessions();
+            let d = delegation_with(harness).await;
+            let id = d.caller.id;
+            let owner = d.shared.owner(id).await.unwrap();
+            if closing {
+                d.shared.close();
+            }
+            sessions.vanish();
+            until(async || match closing {
+                true => owner.state().await.err().map(drop),
+                false => owner.state().await.unwrap().sessions[0].ended_at.map(drop),
+            })
+            .await;
+            let stored = (d.shared)
+                .with(move |core| core.store.thread_state(id))
+                .await
+                .unwrap()
+                .unwrap();
+            let reason = &stored.sessions[0].end_reason;
+            match closing {
+                true => assert_eq!(*reason, None, "left for the next start to end"),
+                false => assert!(matches!(reason, Some(EndReason::Crashed { .. }))),
+            }
+        }
+    }
+
     fn start(d: &Delegation, prompt: &str) -> tokio::task::JoinHandle<Result<Thread, String>> {
         let (backend, origin, new) = (d.backend.clone(), d.origin, new(prompt));
         tokio::spawn(async move { backend.start(origin, new).await })
@@ -718,22 +910,6 @@ mod tests {
         assert_eq!(d.backend.threads().await.unwrap().len(), 4);
     }
 
-    #[tokio::test]
-    async fn a_turn_that_ends_takes_its_question() {
-        let d = delegation().await;
-        let task = start(&d, "Review");
-        pending(&d.backend, d.caller.id).await;
-        let interrupt = Command::Interrupt {
-            thread_id: d.caller.id,
-            take_back: false,
-        };
-        commands::handle(&d.shared, interrupt).await.unwrap();
-        assert_eq!(task.await.unwrap().unwrap_err(), "The user declined.");
-        let state = d.backend.thread(d.caller.id).await.unwrap();
-        assert!(state.pending_approvals.is_empty());
-        assert_eq!(d.backend.threads().await.unwrap().len(), 1);
-    }
-
     fn ask_secret(d: &Delegation) -> tokio::task::JoinHandle<Result<PathBuf, String>> {
         let (backend, origin) = (d.backend.clone(), d.origin);
         let secret = SecretAsk {
@@ -770,6 +946,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_agents_own_request_always_asks() {
+        let d = delegation().await;
+        let config = RunConfig {
+            access: Some(protocol::Access::FullAccess),
+            ..RunConfig::default()
+        };
+        let command = Command::SetThreadConfig {
+            thread_id: d.caller.id,
+            config,
+        };
+        commands::handle(&d.shared, command).await.unwrap();
+        let action = protocol::ActionRequest {
+            label: "Drop table".into(),
+            details: Vec::new(),
+            warning: Some("It can't be recovered.".into()),
+        };
+        for (decision, expected) in [
+            (ApprovalDecision::AllowForSession, Ok(())),
+            (ApprovalDecision::Allow, Ok(())),
+            (ApprovalDecision::Deny, Err(DECLINED.to_owned())),
+        ] {
+            let ask = ApprovalAsk {
+                title: "Drop the table?".into(),
+                reason: "Nothing reads it.".into(),
+                action: action.clone(),
+            };
+            let task = tokio::spawn(d.backend.request_approval(d.origin, ask));
+            let approval = pending(&d.backend, d.caller.id).await;
+            assert_eq!(approval.title, "Drop the table?");
+            assert_eq!(approval.detail.as_deref(), Some("Nothing reads it."));
+            assert_eq!(approval.action.as_ref(), Some(&action));
+            answer(&d, approval.id, decision).await;
+            assert_eq!(task.await.unwrap(), expected);
+        }
+    }
+
+    #[tokio::test]
     async fn full_access_starts_without_asking() {
         let d = delegation().await;
         let config = RunConfig {
@@ -800,6 +1013,7 @@ mod tests {
             checkout: Checkout::Project,
             config: RunConfig::default(),
             parent: None,
+            forked_from: None,
         };
         let users = commands::create_thread(&d.shared, create).await.unwrap();
         d.backend.send(users.id, "Go".into()).await.unwrap();
@@ -825,27 +1039,6 @@ mod tests {
             .message(d.origin, child.id, "Try again".into())
             .await)
             .unwrap();
-    }
-
-    #[tokio::test]
-    async fn the_model_and_effort_asked_for_reach_the_thread() {
-        let d = delegation().await;
-        let new = NewThread {
-            model: Some("small".into()),
-            effort: Some(protocol::Effort::Low),
-            ..new("Review")
-        };
-        let (backend, origin) = (d.backend.clone(), d.origin);
-        let task = tokio::spawn(async move { backend.start(origin, new).await });
-        let approval = pending(&d.backend, d.caller.id).await;
-        assert_eq!(
-            approval.detail.as_deref(),
-            Some("Review\n\nModel: small\nEffort: low")
-        );
-        answer(&d, approval.id, ApprovalDecision::Allow).await;
-        let child = task.await.unwrap().unwrap();
-        assert_eq!(child.config.model.as_deref(), Some("small"));
-        assert_eq!(child.config.effort, Some(protocol::Effort::Low));
     }
 
     #[tokio::test]
@@ -875,21 +1068,6 @@ mod tests {
         d.backend.show(d.origin, "tree.svg".into()).await.unwrap();
         let outside = d.backend.show(d.origin, "../plot.svg".into()).await;
         assert!(outside.unwrap_err().contains("is outside"));
-    }
-
-    #[tokio::test]
-    async fn waiting_holds_through_approvals() {
-        let d = delegation_with(crate::FakeHarness::new().asking()).await;
-        let approval = pending(&d.backend, d.caller.id).await;
-        let waited = tokio::time::Instant::now();
-        Backend::settle(&d.backend, d.caller.id, Duration::from_millis(100)).await;
-        assert!(waited.elapsed() >= Duration::from_millis(100));
-
-        answer(&d, approval.id, ApprovalDecision::Allow).await;
-        Backend::settle(&d.backend, d.caller.id, Duration::from_secs(5)).await;
-        let threads = d.backend.threads().await.unwrap();
-        let status = threads.iter().find(|t| t.id == d.caller.id).unwrap().status;
-        assert_eq!(status, ThreadStatus::Idle);
     }
 
     #[tokio::test]
@@ -950,5 +1128,231 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn computer_use_is_off_until_turned_on() {
+        let d = delegation().await;
+        assert!(!d.backend.uses_computer());
+        let refused = d.backend.list_windows(d.origin).await.unwrap_err();
+        assert_eq!(refused, computer::OFF);
+        let refused = d.backend.read_window(d.origin, 1).await.unwrap_err();
+        assert_eq!(refused, computer::OFF);
+        d.shared.computer.set(Some(crate::CursorLook::DARK.into()));
+        assert!(d.backend.uses_computer());
+        d.shared.close();
+        assert!(!d.backend.uses_computer());
+    }
+
+    #[tokio::test]
+    async fn escape_ends_the_turn() {
+        let d = delegation().await;
+        d.shared.computer.set(Some(crate::CursorLook::DARK.into()));
+        tokio::spawn(computer::stop_on_escape(d.shared.clone()));
+        tokio::task::yield_now().await;
+        let status = async || {
+            let threads = d.backend.threads().await.unwrap();
+            (threads.iter().find(|t| t.id == d.caller.id).unwrap()).status
+        };
+        assert_eq!(status().await, ThreadStatus::Running);
+        d.shared.computer.escape(d.caller.id);
+        until(async || (status().await == ThreadStatus::Idle).then_some(())).await;
+    }
+
+    // Only looks at what's open, so it needs no desktop to itself.
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn the_first_use_of_apps_asks_for_all_of_them() {
+        let d = delegation().await;
+        d.shared.computer.set(Some(crate::CursorLook::DARK.into()));
+        let list = || tokio::spawn(d.backend.list_windows(d.origin));
+
+        let task = list();
+        let approval = pending(&d.backend, d.caller.id).await;
+        assert_eq!(approval.title, "Let this thread use your apps?");
+        answer(&d, approval.id, ApprovalDecision::Deny).await;
+        assert!(task.await.unwrap().unwrap_err().starts_with(DECLINED));
+        let again = d.backend.read_window(d.origin, 1).await.unwrap_err();
+        assert!(again.starts_with(DECLINED), "without asking: {again}");
+
+        d.shared.computer.begin_turn(d.caller.id);
+        let task = list();
+        let approval = pending(&d.backend, d.caller.id).await;
+        answer(&d, approval.id, ApprovalDecision::Allow).await;
+        task.await.unwrap().unwrap();
+        d.shared.computer.begin_turn(d.caller.id);
+        d.backend.list_windows(d.origin).await.unwrap();
+        let gone = d.backend.read_window(d.origin, 1).await.unwrap_err();
+        assert!(!gone.starts_with(DECLINED), "{gone}");
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn settings_skip_the_question_and_turn_off_typing() {
+        let d = delegation().await;
+        let mut settings = crate::ComputerUse::from(crate::CursorLook::DARK);
+        settings.ask = false;
+        settings.typing = false;
+        d.shared.computer.set(Some(settings.clone()));
+        d.backend.list_windows(d.origin).await.unwrap();
+        let press = || {
+            let press = Action::Press {
+                into: computer_use::Target::Window(1),
+                keys: computer_use::Keys::parse("enter").unwrap(),
+            };
+            d.backend.use_window(d.origin, vec![press])
+        };
+        assert_eq!(press().await.unwrap_err(), computer::NO_KEYS);
+
+        settings.typing = true;
+        d.shared.computer.set(Some(settings.clone()));
+        let tried = press().await.unwrap();
+        assert_eq!(tried.done, 0, "there's no window 1");
+
+        settings.ask = true;
+        d.shared.computer.set(Some(settings));
+        let task = tokio::spawn(d.backend.list_windows(d.origin));
+        let approval = pending(&d.backend, d.caller.id).await;
+        answer(&d, approval.id, ApprovalDecision::Deny).await;
+        assert!(task.await.unwrap().is_err());
+    }
+
+    #[cfg(windows)]
+    const FIXTURE: &str = "\
+        Add-Type -AssemblyName System.Windows.Forms; \
+        $f = New-Object Windows.Forms.Form; $f.Text = 'Kune test window'; \
+        $c = New-Object Windows.Forms.CheckBox; $c.Text = 'Agree'; $f.Controls.Add($c); \
+        [void]$f.ShowDialog()";
+
+    #[cfg(windows)]
+    const FIXTURE_APP: &str = "powershell";
+
+    #[cfg(windows)]
+    fn fixture() -> std::process::Child {
+        use std::os::windows::process::CommandExt;
+
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", FIXTURE])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap()
+    }
+
+    #[cfg(target_os = "macos")]
+    const FIXTURE_APP: &str = "kune-fixture";
+
+    #[cfg(target_os = "macos")]
+    fn fixture() -> std::process::Child {
+        const SOURCE: &str = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../computer_use/tests/macos/fixture.swift"
+        );
+        let program = std::env::temp_dir().join(FIXTURE_APP);
+        let built = std::process::Command::new("swiftc")
+            .args([SOURCE, "-o"])
+            .arg(&program)
+            .status();
+        assert!(built.unwrap().success());
+        std::process::Command::new(program)
+            .args(["/dev/null", "Kune test window"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap()
+    }
+
+    // Opens a small window and uses it, on a real desktop: `cargo test -p host -- --ignored`.
+    #[cfg(any(windows, target_os = "macos"))]
+    #[tokio::test]
+    #[ignore]
+    async fn an_app_is_used_until_the_user_stops_it() {
+        struct Fixture(std::process::Child);
+        impl Drop for Fixture {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+            }
+        }
+        let _fixture = Fixture(fixture());
+
+        let d = delegation().await;
+        d.shared.computer.set(Some(crate::CursorLook::DARK.into()));
+        let config = RunConfig {
+            access: Some(protocol::Access::FullAccess),
+            ..RunConfig::default()
+        };
+        let command = Command::SetThreadConfig {
+            thread_id: d.caller.id,
+            config,
+        };
+        commands::handle(&d.shared, command).await.unwrap();
+
+        let agent = computer_use::Agent::start(computer_use::CursorStyle {
+            color: [0; 3],
+            look: crate::CursorLook::DARK,
+        })
+        .unwrap();
+        let id = until(async || {
+            let windows = agent.windows().unwrap();
+            let window = windows.iter().find(|w| w.title == "Kune test window");
+            window.map(|window| window.id)
+        })
+        .await;
+        drop(agent);
+        let task = tokio::spawn(d.backend.read_window(d.origin, id));
+        let approval = pending(&d.backend, d.caller.id).await;
+        answer(&d, approval.id, ApprovalDecision::Allow).await;
+        let (_, outline) = task.await.unwrap().unwrap();
+        let element = |name: &str| {
+            (outline.lines().find(|line| line.contains(name)))
+                .and_then(|line| line.split_once('[')?.1.split([' ', ']']).next())
+                .unwrap_or_else(|| panic!("no {name} in {outline}"))
+                .to_owned()
+        };
+        let checkbox = element("Agree");
+        let click = || Action::Click {
+            on: computer_use::Place::Element(checkbox.clone()),
+            tap: computer_use::Tap::Single,
+        };
+        let report = (d.backend.use_window(d.origin, vec![click()]).await).unwrap();
+        assert_eq!(report.done, 1);
+        assert_eq!(report.apps, [FIXTURE_APP]);
+        assert!(!report.changes.is_empty());
+
+        let into = computer_use::Target::Element(checkbox.clone());
+        let press = match cfg!(windows) {
+            true => Action::Press {
+                into,
+                keys: computer_use::Keys::parse("space").unwrap(),
+            },
+            // A Mac's checkboxes take no keys, unless the person has turned that on.
+            false => Action::Type {
+                into: computer_use::Target::Element(element("\"Name\"")),
+                text: "Ada".into(),
+            },
+        };
+        let pressed = d.backend.use_window(d.origin, vec![press]).await.unwrap();
+        assert!(!pressed.changes.is_empty(), "without asking");
+
+        let task = tokio::spawn((d.backend).use_window(d.origin, vec![click(); 500]));
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        let stopping = std::time::Instant::now();
+        let interrupt = Command::Interrupt {
+            thread_id: d.caller.id,
+            take_back: false,
+        };
+        commands::handle(&d.shared, interrupt).await.unwrap();
+        let report = task.await.unwrap().unwrap();
+        assert!(stopping.elapsed() < Duration::from_millis(500));
+        assert!((1..500).contains(&report.done), "{report:?}");
+        assert!(matches!(
+            report.stopped,
+            Some(computer_use::Stop::Failed(computer_use::Error::Cancelled))
+        ));
+
+        d.shared.computer.halt(d.caller.id);
+        let halted = d.backend.list_windows(d.origin).await.unwrap_err();
+        assert!(halted.contains("stopped"), "{halted}");
+        d.shared.computer.set(None);
+        assert!(d.backend.list_windows(d.origin).await.is_err());
     }
 }

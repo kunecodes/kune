@@ -62,8 +62,14 @@ const IGNORED: &[(&str, Test)] = &[
     ("the_real_cli_suggests_a_prompt", || {
         Box::pin(the_real_cli_suggests_a_prompt())
     }),
+    ("the_real_cli_reaches_and_clears_a_goal", || {
+        Box::pin(the_real_cli_reaches_and_clears_a_goal())
+    }),
     ("the_real_cli_answers_and_stops", || {
         Box::pin(the_real_cli_answers_and_stops())
+    }),
+    ("the_real_cli_hands_conversations_over", || {
+        Box::pin(the_real_cli_hands_conversations_over())
     }),
 ];
 
@@ -128,6 +134,7 @@ const ACCOUNT: &str = r#"{
 //   the end
 // - `exit`: exits at once
 // - `crash`: reads a line, prints two lines to stderr, exits with 3
+// - `shutdown`: exits as if Windows ended it to shut down
 // - `hang`: ignores stdin for 30 s
 // - anything else: reads (and logs) stdin to the end
 fn fake_claude(args: &[String]) -> ExitCode {
@@ -171,6 +178,7 @@ fn fake_claude(args: &[String]) -> ExitCode {
             eprintln!("boom");
             return ExitCode::from(3);
         }
+        "shutdown" => std::process::exit(0x4001_0004),
         "hang" => std::thread::sleep(Duration::from_secs(30)),
         _ => lines
             .map_while(Result::ok)
@@ -416,6 +424,18 @@ async fn reports_its_version_and_exits_completed_or_crashed() {
             message: Some("first\nboom".into())
         }))
     );
+
+    // Elsewhere an exit code is a single byte.
+    if cfg!(windows) {
+        let dir = tempfile::tempdir().unwrap();
+        behave(dir.path(), "shutdown");
+        let mut session = claude.start(options(dir.path())).unwrap();
+        let outputs = until(&mut session.output, exited).await;
+        assert_eq!(
+            outputs.last(),
+            Some(&HarnessOutput::Exited(EndReason::Stopped))
+        );
+    }
 }
 
 async fn stopping_kills_a_session_that_ignores_stdin() {
@@ -514,7 +534,7 @@ async fn a_thread_saves_the_claude_session_and_resumes_it() {
     );
     let args = read(work.path(), "args");
     let runs: Vec<&str> = args.lines().collect();
-    let defaults = "--permission-mode manual --model claude-opus-5-5 --effort high";
+    let defaults = "--permission-mode manual --model claude-opus-5-6 --effort high";
     let add_dir = format!("--add-dir {}", dir.path().join("attachments").display());
     assert!(runs[0].ends_with(&format!("--session-id {id} {defaults} {add_dir}")));
     assert!(runs[1].ends_with(&format!("--resume {id} {defaults} {add_dir}")));
@@ -665,4 +685,129 @@ async fn the_real_cli_suggests_a_prompt() {
         }
     }
     panic!("no suggestion in seven turns");
+}
+
+async fn the_real_cli_reaches_and_clears_a_goal() {
+    let dir = tempfile::tempdir().unwrap();
+    let options = StartOptions {
+        config: RunConfig {
+            model: Some("claude-haiku-5-5".into()),
+            ..RunConfig::default()
+        },
+        ..options(dir.path())
+    };
+    let mut session = ClaudeCode::new(None).start(options).unwrap();
+    let goals = |outputs: &[HarnessOutput]| -> Vec<bool> {
+        (outputs.iter())
+            .filter_map(|output| match output {
+                HarnessOutput::Event(ThreadEvent::GoalUpdated { goal, .. }) => Some(goal.is_some()),
+                _ => None,
+            })
+            .collect()
+    };
+    let goal = message("/goal You have said the word banana.");
+    session.input.send(goal).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert_eq!(goals(&outputs), [true, false]);
+    assert!(outputs.iter().any(|output| matches!(
+        output,
+        HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+            if matches!(&item.kind, ItemKind::GoalChecked(check) if check.reason.is_some())
+    )));
+
+    let goal = message("/goal Count to 500, one number per reply, as text and without tools.");
+    session.input.send(goal).await.unwrap();
+    let set = |output: &HarnessOutput| {
+        matches!(
+            output,
+            HarnessOutput::Event(ThreadEvent::GoalUpdated { .. })
+        )
+    };
+    until(&mut session.output, set).await;
+    session.input.send(HarnessInput::ClearGoal).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert_eq!(goals(&outputs).last(), Some(&false));
+
+    let next = message("Reply with exactly the word: ok");
+    session.input.send(next).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    assert!(goals(&outputs).is_empty());
+    let said = outputs.iter().any(|output| {
+        matches!(
+            output,
+            HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+                if matches!(&item.kind, ItemKind::AssistantMessage { text } if text.contains("ok"))
+        )
+    });
+    assert!(said, "{outputs:?}");
+}
+
+async fn the_real_cli_hands_conversations_over() {
+    let dir = tempfile::tempdir().unwrap();
+    let start = |resume: Option<&str>, fork: bool| {
+        let options = StartOptions {
+            config: RunConfig {
+                model: Some("claude-haiku-5-5".into()),
+                effort: Some(protocol::Effort::Low),
+                ..RunConfig::default()
+            },
+            resume: resume.map(str::to_owned),
+            fork,
+            ..options(dir.path())
+        };
+        ClaudeCode::new(None).start(options).unwrap()
+    };
+    let told = |text: &str, history: &str| HarnessInput::UserMessage {
+        id: protocol::ItemId::generate(),
+        content: vec![protocol::ContentBlock::Text { text: text.into() }],
+        history: (!history.is_empty()).then(|| history.to_owned()),
+    };
+    let ask = "Which word were you asked to remember? Reply with just the word.";
+    let says = |outputs: &[HarnessOutput], word: &str| {
+        outputs.iter().any(|o| {
+            matches!(
+                o,
+                HarnessOutput::Event(ThreadEvent::ItemCompleted(item))
+                    if matches!(&item.kind, ItemKind::AssistantMessage { text } if text.to_lowercase().contains(word))
+            )
+        })
+    };
+    let session_id = |outputs: &[HarnessOutput]| {
+        outputs.iter().find_map(|o| match o {
+            HarnessOutput::SessionInfo {
+                harness_session_id, ..
+            } => harness_session_id.clone(),
+            _ => None,
+        })
+    };
+
+    let mut first = start(None, false);
+    let remember = "Remember the word pelican. Reply with just: ok";
+    first.input.send(told(remember, "")).await.unwrap();
+    let outputs = until(&mut first.output, turn_completed).await;
+    let original = session_id(&outputs).unwrap();
+    first.input.send(HarnessInput::Stop).await.unwrap();
+    until(&mut first.output, exited).await;
+
+    let mut copy = start(Some(&original), true);
+    copy.input.send(told(ask, "")).await.unwrap();
+    let outputs = until(&mut copy.output, turn_completed).await;
+    assert!(says(&outputs, "pelican"), "{outputs:?}");
+    assert_ne!(session_id(&outputs).unwrap(), original);
+    copy.input.send(HarnessInput::Stop).await.unwrap();
+    until(&mut copy.output, exited).await;
+
+    let history = "<earlier_conversation>\nUser: Remember the word walrus.\n\nAssistant: ok\n</earlier_conversation>";
+    let mut other = start(None, false);
+    other.input.send(told(ask, history)).await.unwrap();
+    let outputs = until(&mut other.output, turn_completed).await;
+    assert!(says(&outputs, "walrus"), "{outputs:?}");
+    other.input.send(HarnessInput::Stop).await.unwrap();
+    until(&mut other.output, exited).await;
+
+    for fork in [false, true] {
+        let mut gone = start(Some("0198d1a0-0000-7000-8000-000000000000"), fork);
+        gone.input.send(told(ask, "")).await.unwrap();
+        until(&mut gone.output, |o| matches!(o, HarnessOutput::Lost)).await;
+    }
 }

@@ -1,15 +1,15 @@
-use std::ops::Range;
+use std::{ops::Range, rc::Rc};
 
 use gpui::{
     AnyElement, App, Div, ElementId, HighlightStyle, Hsla, InteractiveElement, IntoElement,
-    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div, img,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder, px,
 };
 use markdown::token_style;
 use theme::{ActiveTheme, Theme};
 use ui::{
-    Icon, IconName, IconSize, MONOSPACE, Scrollbar, ScrollbarSize, TextSelection, TextSize,
-    keep_press,
+    FileIcon, Icon, IconName, IconSize, MONOSPACE, Scrollbar, ScrollbarSize, TextSelection,
+    TextSize, keep_press,
 };
 
 use crate::{Diff, Hunk, Line, LineKind};
@@ -23,6 +23,7 @@ const TINT: f32 = 0.1;
 const CHANGED: f32 = 0.24;
 
 type OnShowAll = Box<dyn Fn(&mut Window, &mut App)>;
+type OnAddLine = Rc<dyn Fn(u32, &mut Window, &mut App)>;
 
 /// Draws a `Diff` as one column, removed lines over added ones. `id` must be unique among its
 /// siblings.
@@ -30,8 +31,10 @@ pub struct DiffView<'a> {
     diff: &'a Diff,
     id: SharedString,
     header: Option<SharedString>,
+    frameless: bool,
     max_lines: Option<usize>,
     on_show_all: Option<OnShowAll>,
+    on_add_line: Option<OnAddLine>,
     selection: Option<&'a TextSelection>,
 }
 
@@ -41,8 +44,10 @@ impl<'a> DiffView<'a> {
             diff,
             id: id.into(),
             header: None,
+            frameless: false,
             max_lines: None,
             on_show_all: None,
+            on_add_line: None,
             selection: None,
         }
     }
@@ -50,6 +55,12 @@ impl<'a> DiffView<'a> {
     /// A bar with the file's path and counts, for a diff that nothing else names.
     pub fn header(mut self, path: impl Into<SharedString>) -> Self {
         self.header = Some(path.into());
+        self
+    }
+
+    /// Without its own border and background, for a diff that fills a card.
+    pub fn frameless(mut self) -> Self {
+        self.frameless = true;
         self
     }
 
@@ -62,6 +73,15 @@ impl<'a> DiffView<'a> {
     /// Makes that bar a button; the caller then renders without `max_lines`.
     pub fn on_show_all(mut self, on_show_all: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_show_all = Some(Box::new(on_show_all));
+        self
+    }
+
+    /// Puts a button by the numbers of the lines the new file has, shown while pointed at.
+    pub fn on_add_line(
+        mut self,
+        on_add_line: impl Fn(u32, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_add_line = Some(Rc::new(on_add_line));
         self
     }
 
@@ -84,6 +104,7 @@ impl<'a> DiffView<'a> {
                 })
                 .into_any_element(),
         };
+        let framed = !self.frameless;
         let more = (total > shown).then(|| {
             let id = self.element_id("show-all");
             show_all(id, total - shown, self.on_show_all, cx)
@@ -93,10 +114,12 @@ impl<'a> DiffView<'a> {
             .min_w_0()
             .flex()
             .flex_col()
-            .rounded(RADIUS)
-            .border_1()
-            .border_color(colors.border)
-            .bg(colors.surface)
+            .when(framed, |this| {
+                this.rounded(RADIUS)
+                    .border_1()
+                    .border_color(colors.border)
+                    .bg(colors.surface)
+            })
             .overflow_hidden()
             .children(header)
             .child(body)
@@ -132,7 +155,9 @@ impl<'a> DiffView<'a> {
             for line in hunk.lines.iter().take(left) {
                 let tint = self.tint(line.kind, theme);
                 gutter.push(
-                    gutter_row(line, numbers, theme).when_some(tint, |row, tint| row.bg(tint)),
+                    gutter_row(line, numbers, theme)
+                        .when_some(tint, |row, tint| row.bg(tint))
+                        .map(|row| self.with_add(row, line, theme)),
                 );
                 code.push(
                     code_row(line, selection, theme).when_some(tint, |row, tint| row.bg(tint)),
@@ -168,6 +193,36 @@ impl<'a> DiffView<'a> {
                     ),
             )
             .child(Scrollbar::horizontal(&self.diff.scroll).size(ScrollbarSize::Small))
+    }
+
+    fn with_add(&self, row: Div, line: &Line, theme: &Theme) -> Div {
+        let number = line.number.filter(|_| line.kind != LineKind::Removed);
+        let Some((on_add, number)) = self.on_add_line.clone().zip(number) else {
+            return row;
+        };
+        let id = SharedString::from(format!("{}-add-{number}", self.id));
+        let selector = id.clone();
+        let button = keep_press(div().id(ElementId::Name(id.clone())))
+            .debug_selector(move || selector.to_string())
+            .absolute()
+            .left(px(4.))
+            .top(px(1.))
+            .size(px(18.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(4.))
+            .bg(theme.colors.accent)
+            .cursor_pointer()
+            .invisible()
+            .group_hover(id.clone(), |style| style.visible())
+            .on_click(move |_, window, cx| on_add(number as u32, window, cx))
+            .child(
+                Icon::new(IconName::Plus)
+                    .icon_size(IconSize::XSmall)
+                    .text_color(theme.colors.accent_fg),
+            );
+        row.relative().group(id).child(button)
     }
 
     fn tint(&self, kind: LineKind, theme: &Theme) -> Option<Hsla> {
@@ -272,11 +327,7 @@ fn header(path: SharedString, diff: &Diff, cx: &App) -> Div {
         .border_color(theme.colors.border)
         .text_size(TextSize::Small.px())
         .whitespace_nowrap()
-        .child(
-            img(assets::file_icon(name, false))
-                .flex_none()
-                .size(px(14.)),
-        )
+        .child(FileIcon::new(name).icon_size(px(14.)))
         .child(
             div()
                 .flex_1()
@@ -377,39 +428,4 @@ fn highlights(
             })
         })
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tokens_and_changed_words_are_cut_at_each_others_edges() {
-        let theme = Theme::dark();
-        let line = Line {
-            kind: LineKind::Added,
-            number: None,
-            text: "let wait = 10;".into(),
-            tokens: vec![
-                (0..3, markdown::Token::Keyword),
-                (11..13, markdown::Token::Number),
-            ],
-            changed: vec![(2..8), (11..12)],
-        };
-        let tint = theme.syntax.inserted;
-        let found: Vec<_> = (highlights(&line, Some(tint), &theme).into_iter())
-            .map(|(range, style)| (range, style.color, style.background_color))
-            .collect();
-        let (keyword, number) = (Some(theme.syntax.keyword), Some(theme.syntax.number));
-        assert_eq!(
-            found,
-            [
-                (0..2, keyword, None),
-                (2..3, keyword, Some(tint)),
-                (3..8, None, Some(tint)),
-                (11..12, number, Some(tint)),
-                (12..13, number, None),
-            ]
-        );
-    }
 }

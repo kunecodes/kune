@@ -1,8 +1,8 @@
 use protocol::{
     ClientMessage, Command, ContentBlock, DeviceId, PublicKey, RequestId, ThreadId, decode, encode,
     relay::{
-        ChannelId, FrameKind, NOISE_MAX_MESSAGE, NOISE_PATTERN, PairingCode, RelayFrame, prologue,
-        split_message,
+        ChannelId, FrameKind, NOISE_MAX_MESSAGE, NOISE_PATTERN, PairingCode, PairingNonce,
+        PairingRole, RelayFrame, prologue, split_message,
     },
 };
 use snow::{Builder, HandshakeState, TransportState};
@@ -233,32 +233,41 @@ fn replayed_frames_fail_to_decrypt() {
 
 #[test]
 fn both_sides_derive_the_same_pairing_code() {
-    let client = Device::new(1);
-    let host = Device::new(2);
-    let session = handshake(&client, &host);
-    let on_client = PairingCode::from_handshake_hash(session.client.get_handshake_hash());
-    let on_host = PairingCode::from_handshake_hash(session.host.get_handshake_hash());
-    assert_eq!(on_client, on_host);
-
-    // Fresh ephemeral keys every time, so another session shows another code.
-    let again = handshake(&client, &host);
-    assert_ne!(
-        again.client.get_handshake_hash(),
-        session.client.get_handshake_hash()
-    );
+    let session = handshake(&Device::new(1), &Device::new(2));
+    let on_client = session.client.get_handshake_hash();
+    let on_host = session.host.get_handshake_hash();
+    let [a, b, c] = [1, 2, 3].map(|n| PairingNonce::from_bytes([n; 32]));
+    let code = PairingCode::new(on_client, &a, &b);
+    assert_eq!(code, PairingCode::new(on_host, &a, &b));
+    assert_ne!(code, PairingCode::new(on_host, &c, &b));
+    assert_ne!(code, PairingCode::new(on_host, &a, &c));
 }
 
+// With the directory's key swapped, someone in the middle has a handshake with each side.
 #[test]
-fn a_swapped_directory_key_shows_different_codes() {
+fn a_pairing_commitment_only_fits_its_nonce_side_and_handshake() {
     let client = Device::new(1);
     let host = Device::new(2);
     let attacker = Device::new(3);
-    // The server hands the client the attacker's key; the attacker relays to the real host.
     let to_attacker = handshake(&client, &attacker);
     let to_host = handshake(&attacker, &host);
-    let on_client = PairingCode::from_handshake_hash(to_attacker.client.get_handshake_hash());
-    let on_host = PairingCode::from_handshake_hash(to_host.host.get_handshake_hash());
-    assert_ne!(on_client, on_host);
+    let hash = to_host.host.get_handshake_hash();
+    let nonce = PairingNonce::from_bytes([1; 32]);
+    let commitment = nonce.commit(PairingRole::Host, hash);
+
+    assert_eq!(
+        commitment,
+        nonce.commit(PairingRole::Host, to_host.client.get_handshake_hash())
+    );
+    assert_ne!(
+        commitment,
+        PairingNonce::from_bytes([2; 32]).commit(PairingRole::Host, hash)
+    );
+    assert_ne!(commitment, nonce.commit(PairingRole::Controller, hash));
+    assert_ne!(
+        commitment,
+        nonce.commit(PairingRole::Host, to_attacker.client.get_handshake_hash())
+    );
 }
 
 #[test]

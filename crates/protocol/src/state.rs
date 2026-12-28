@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -6,8 +6,8 @@ use crate::{
     event::{HostEvent, ThreadDelta, ThreadEvent},
     ids::{ItemId, Seq, SessionId, ThreadId, Timestamp, TurnId},
     model::{
-        Approval, ContextUsage, HarnessInfo, Item, ItemKind, ItemStatus, Project, Session,
-        Subagent, Thread, TurnOutcome, Usage,
+        Approval, BackgroundTask, ContextUsage, EndReason, Goal, HarnessInfo, Item, ItemKind,
+        ItemStatus, Project, Session, Subagent, Thread, TurnChanges, TurnOutcome, Usage,
     },
 };
 
@@ -62,6 +62,9 @@ pub struct ThreadState {
     pub active_turn: Option<ActiveTurn>,
     #[serde(default, skip_serializing_if = "HashSet::is_empty")]
     pub interrupted_turns: HashSet<TurnId>,
+    // Of the turns that changed files. Added in 0.52.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub changes: HashMap<TurnId, TurnChanges>,
     /// Summed over every completed turn.
     pub usage: Usage,
     // The latest `ContextUpdated`. Added in 0.10.
@@ -73,6 +76,12 @@ pub struct ThreadState {
     // Kept apart from `items`, which hold only the calls that started them. Added in 0.27.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subagents: Vec<SubagentState>,
+    // What runs in the background now, the oldest first. Added in 0.42.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub background: Vec<BackgroundTask>,
+    // Outlives its session, as it's part of the conversation. Added in 0.43.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Goal>,
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -104,10 +113,13 @@ impl ThreadState {
             pending_approvals: Vec::new(),
             active_turn: None,
             interrupted_turns: HashSet::new(),
+            changes: HashMap::new(),
             usage: Usage::default(),
             context: None,
             suggestion: None,
             subagents: Vec::new(),
+            background: Vec::new(),
+            goal: None,
         }
     }
 
@@ -143,6 +155,15 @@ impl ThreadState {
         }
         match event {
             ThreadEvent::SessionStarted(session) => {
+                // Another model's conversation is another context.
+                let last = self.sessions.last();
+                if last.is_some_and(|last| !last.is_with(&session.harness, session.model_id())) {
+                    self.context = None;
+                }
+                // The new session says if its conversation still has one.
+                if last.is_none_or(|last| last.id != session.id) {
+                    self.goal = None;
+                }
                 upsert(&mut self.sessions, session.clone(), |s| s.id);
             }
             ThreadEvent::SessionEnded {
@@ -169,11 +190,10 @@ impl ThreadState {
                 }
                 self.pending_approvals
                     .retain(|a| a.session_id != *session_id);
-                if self
-                    .active_turn
-                    .is_some_and(|turn| turn.session_id == *session_id)
-                {
-                    self.active_turn = None;
+                self.background.retain(|t| t.session_id != *session_id);
+                let turn = (self.active_turn).take_if(|turn| turn.session_id == *session_id);
+                if matches!(reason, EndReason::Stopped | EndReason::Updated) {
+                    self.interrupted_turns.extend(turn.map(|turn| turn.turn_id));
                 }
             }
             ThreadEvent::TurnStarted {
@@ -204,6 +224,9 @@ impl ThreadState {
                 {
                     self.active_turn = None;
                 }
+            }
+            ThreadEvent::TurnChanged { turn_id, changes } => {
+                self.changes.insert(*turn_id, *changes);
             }
             ThreadEvent::TurnWithdrawn { turn_id } => {
                 self.items.retain(|item| item.turn_id != Some(*turn_id));
@@ -249,6 +272,13 @@ impl ThreadState {
                     upsert(&mut state.items, item.clone(), |i| i.id);
                 }
             }
+            ThreadEvent::BackgroundStarted(task) => {
+                upsert(&mut self.background, task.clone(), |t| t.call);
+            }
+            ThreadEvent::BackgroundFinished { call } => {
+                self.background.retain(|t| t.call != *call);
+            }
+            ThreadEvent::GoalUpdated { goal, .. } => self.goal.clone_from(goal),
             ThreadEvent::Unknown => {}
         }
         Ok(())

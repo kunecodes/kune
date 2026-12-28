@@ -26,6 +26,7 @@ interface SocketData {
     acceptsRemote: boolean;
     bytes: TokenBucket;
     frames: TokenBucket;
+    // By the device they're for, only while it's connected: the sender can make up any ID.
     handshakes: Map<string, TokenBucket>;
 }
 
@@ -39,6 +40,7 @@ export interface Relay {
     deviceRemoved(userId: string, key: RevokedKey): void;
     signedIn(userId: string, deviceId: string, replaced: RevokedKey | null): Promise<void>;
     sessionEnded(sessionId: string): void;
+    accountDeleted(userId: string): void;
     close(): void;
 }
 
@@ -46,6 +48,8 @@ export function createRelay(sql: Db, options: { limits?: Partial<Limits>; revali
     const limits = { ...DEFAULT_LIMITS, ...options.limits };
     const registry = new Registry<Socket>();
     const budgets = new Map<string, TokenBucket>();
+    // The devices of accounts with a socket, so a frame never needs the database.
+    const directories = new Map<string, Set<string>>();
     // Epochs only go up, also across restarts, so a peer always sees a new socket as new.
     let lastEpoch = Date.now();
 
@@ -83,14 +87,10 @@ export function createRelay(sql: Db, options: { limits?: Partial<Limits>; revali
     const closeDevice = (userId: string, deviceId: string, code: number, reason: string) =>
         registry.get(userId, deviceId)?.close(code, reason);
 
-    async function undeliverable(socket: Socket, header: FrameHeader) {
+    function undeliverable(socket: Socket, header: FrameHeader) {
         const { userId, deviceId } = socket.data;
-        let reason = "unknown_device";
-        if (header.peer !== deviceId) {
-            const [known] = await sql`
-                select 1 from devices where user_id = ${userId} and id = ${header.peer} and revoked_at is null`;
-            if (known) reason = "offline";
-        }
+        const known = header.peer !== deviceId && directories.get(userId)?.has(header.peer);
+        const reason = known ? "offline" : "unknown_device";
         send(socket, { type: "undeliverable", peer: header.peer, channel: header.channel, reason });
     }
 
@@ -107,6 +107,11 @@ export function createRelay(sql: Db, options: { limits?: Partial<Limits>; revali
             socket.close(CLOSE.frameRejected, "bad frame");
             return;
         }
+        const target = header.peer === deviceId ? undefined : registry.get(userId, header.peer);
+        if (!target) {
+            undeliverable(socket, header);
+            return;
+        }
         if (header.kind === HANDSHAKE) {
             let handshakes = socket.data.handshakes.get(header.peer);
             if (!handshakes) {
@@ -117,11 +122,6 @@ export function createRelay(sql: Db, options: { limits?: Partial<Limits>; revali
                 send(socket, { type: "undeliverable", peer: header.peer, channel: header.channel, reason: "busy" });
                 return;
             }
-        }
-        const target = header.peer === deviceId ? undefined : registry.get(userId, header.peer);
-        if (!target) {
-            undeliverable(socket, header).catch((error) => console.error("[relay] undeliverable:", error));
-            return;
         }
         if (target.getBufferedAmount() <= limits.backpressureBytes) {
             stampSender(frame, deviceId);
@@ -207,6 +207,7 @@ export function createRelay(sql: Db, options: { limits?: Partial<Limits>; revali
                     return;
                 }
                 socket.data.acceptsRemote = self.accepts_remote;
+                directories.set(userId, new Set(devices.map((device) => device.id)));
                 registry.set(userId, deviceId, socket)?.close(CLOSE.superseded, "superseded");
                 send(socket, {
                     type: "ready",
@@ -229,7 +230,11 @@ export function createRelay(sql: Db, options: { limits?: Partial<Limits>; revali
             close(socket) {
                 const { userId, deviceId } = socket.data;
                 if (!registry.delete(userId, deviceId, socket)) return;
-                if (registry.count(userId) === 0) budgets.delete(userId);
+                if (registry.count(userId) === 0) {
+                    budgets.delete(userId);
+                    directories.delete(userId);
+                }
+                for (const other of registry.account(userId)) other.data.handshakes.delete(deviceId);
                 presence(socket, false);
                 touch(userId, deviceId);
             },
@@ -244,11 +249,13 @@ export function createRelay(sql: Db, options: { limits?: Partial<Limits>; revali
         },
 
         deviceRemoved(userId, key) {
+            directories.get(userId)?.delete(key.device_id);
             closeDevice(userId, key.device_id, CLOSE.deviceRemoved, "device removed");
             broadcast(userId, { type: "device_revoked", ...key });
         },
 
         async signedIn(userId, deviceId, replaced) {
+            directories.get(userId)?.add(deviceId);
             closeDevice(userId, deviceId, CLOSE.signedOut, "signed in again");
             if (replaced) broadcast(userId, { type: "device_revoked", ...replaced });
             const device = (await activeDevices(sql, userId)).find((row) => row.id === deviceId);
@@ -259,6 +266,10 @@ export function createRelay(sql: Db, options: { limits?: Partial<Limits>; revali
             for (const socket of [...registry.all()]) {
                 if (socket.data.sessionId === sessionId) socket.close(CLOSE.signedOut, "signed out");
             }
+        },
+
+        accountDeleted(userId) {
+            for (const socket of [...registry.account(userId)]) socket.close(CLOSE.signedOut, "account deleted");
         },
 
         close() {

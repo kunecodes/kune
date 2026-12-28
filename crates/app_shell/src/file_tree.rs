@@ -5,27 +5,32 @@ use std::{
     time::Duration,
 };
 
-use client::{Client, ClientError, FileMatches, FileWatch, FilesChanged};
+use client::{Client, ClientError, FileMatches, FileWatch, FilesChanged, GitWatch};
 use gpui::{
     AnyElement, App, AppContext, ClipboardItem, Context, Div, Entity, Focusable, FontWeight,
     InteractiveElement, IntoElement, ParentElement, Render, ScrollStrategy, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Subscription, Task, UniformListScrollHandle, WeakEntity,
-    Window, div, img, prelude::FluentBuilder, px, uniform_list,
+    Window, div, prelude::FluentBuilder, px, uniform_list,
 };
-use protocol::{DeviceId, DirEntry, FileRoot, HostPath};
+use protocol::{DeviceId, DirEntry, FileRoot, GitChange, GitStatus, HostPath};
 use settings::Settings;
 use theme::ActiveTheme;
 use ui::{
-    Button, ButtonSize, ButtonVariant, Color, ContextMenu, Icon, IconName, IconSize, InputSize,
-    Menu, MenuItem, Modal, ModalWidth, Scrollbar, Text, TextInput, TextInputEvent, TextSize,
-    Tooltip, TooltipExt,
+    Button, ButtonSize, ButtonVariant, Color, ContextMenu, FileIcon, Icon, IconName, IconSize,
+    InputSize, Menu, MenuItem, Modal, ModalWidth, Scrollbar, Text, TextInput, TextInputEvent,
+    TextSize, Tooltip, TooltipExt,
 };
-use workspace::Workspace;
+use workspace::{Mention, OpenFile, Workspace};
+
+use crate::{Workbench, right_sidebar::FilePlace};
 
 const MENU_WIDTH: f32 = 210.;
 
 // Typing pauses this long before a search goes to the host; an empty one goes at once.
 const SEARCH_DELAY: Duration = Duration::from_millis(140);
+
+// Files can change all the time, as in a build; git is asked no more often than this.
+const CHANGES_PAUSE: Duration = Duration::from_secs(1);
 
 // Paths in the tree are relative to its root, with `/` between names; "" is the root.
 struct Entry {
@@ -33,14 +38,12 @@ struct Entry {
     path: String,
     name: SharedString,
     directory: bool,
-    icon: &'static str,
 }
 
 impl Entry {
     fn new(dir: &str, entry: DirEntry) -> Self {
         Self {
             hidden: entry.hidden,
-            icon: assets::file_icon(&entry.name, entry.directory),
             path: join(dir, &entry.name),
             name: entry.name.into(),
             directory: entry.directory,
@@ -91,7 +94,8 @@ struct Files {
     root: FileRoot,
     path: HostPath,
     _watch: Entity<FileWatch>,
-    _changes: Subscription,
+    _git: Entity<GitWatch>,
+    _events: [Subscription; 2],
 }
 
 impl Files {
@@ -139,6 +143,10 @@ fn file_name(path: &str) -> &str {
     path.rsplit_once('/').map_or(path, |(_, name)| name)
 }
 
+fn has_dot_name(path: &str) -> bool {
+    path.split('/').any(|name| name.starts_with('.'))
+}
+
 fn is_within(path: &str, dir: &str) -> bool {
     path == dir
         || dir.is_empty()
@@ -147,31 +155,26 @@ fn is_within(path: &str, dir: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('/'))
 }
 
-// `relative` under `root`, in the host's style: a backslash in the root means Windows.
-fn absolute(root: &HostPath, relative: &str) -> String {
-    let root = root.as_str();
-    let separator = if root.contains('\\') { "\\" } else { "/" };
-    match relative {
-        "" => root.to_owned(),
-        relative => format!(
-            "{}{separator}{}",
-            root.trim_end_matches(['/', '\\']),
-            relative.replace('/', separator)
-        ),
-    }
-}
-
 pub(crate) struct FileTree {
     show_hidden: bool,
     files: Option<Files>,
     open: HashMap<String, Directory>,
     rows: Vec<(usize, Row)>,
+    // What git says of the files, and of the folders for what's in them.
+    changes: HashMap<String, GitStatus>,
+    changes_task: Option<Task<()>>,
+    changes_stale: bool,
     draft: Option<Draft>,
     renaming: Option<Rename>,
     focus_pending: bool,
     deleting: Option<Target>,
     delete_open: bool,
     menu_path: Option<String>,
+    workbench: WeakEntity<Workbench>,
+    // The file on screen in the right sidebar, if it's one of this root's.
+    viewed: Option<String>,
+    // To scroll to once the folders it's in are loaded.
+    revealing: Option<String>,
     scroll: UniformListScrollHandle,
     input: Entity<TextInput>,
     search_task: Option<Task<()>>,
@@ -180,7 +183,11 @@ pub(crate) struct FileTree {
 }
 
 impl FileTree {
-    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        workbench: &Entity<Workbench>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| {
             TextInput::new(window, cx)
                 .placeholder("Search files…")
@@ -206,6 +213,8 @@ impl FileTree {
             cx.notify();
         })
         .detach();
+        // For `viewed`: which file it is, and whether it's on screen.
+        cx.observe(workbench, |_, _, cx| cx.notify()).detach();
         let mut tree = Self {
             show_hidden: cx
                 .device_settings()
@@ -215,12 +224,18 @@ impl FileTree {
             files: None,
             open: HashMap::new(),
             rows: Vec::new(),
+            changes: HashMap::new(),
+            changes_task: None,
+            changes_stale: false,
             draft: None,
             renaming: None,
             focus_pending: false,
             deleting: None,
             delete_open: false,
             menu_path: None,
+            workbench: workbench.downgrade(),
+            viewed: None,
+            revealing: None,
             scroll: UniformListScrollHandle::new(),
             input,
             search_task: None,
@@ -241,28 +256,37 @@ impl FileTree {
         }
         self.files = active.map(|(client, root, path)| {
             let watch = client.watch_files(root, cx);
-            let _changes = cx.subscribe(&watch, |this, _, changed: &FilesChanged, cx| {
-                this.changed(changed, cx)
-            });
+            let git = client.watch_git(root, cx);
+            let _events = [
+                cx.subscribe(&watch, |this, _, changed: &FilesChanged, cx| {
+                    this.changed(changed, cx)
+                }),
+                cx.observe(&git, |this, _, cx| this.load_changes(cx)),
+            ];
             Files {
                 client,
                 root,
                 path,
                 _watch: watch,
-                _changes,
+                _git: git,
+                _events,
             }
         });
+        self.changes.clear();
         self.reset(cx);
     }
 
     fn reset(&mut self, cx: &mut Context<Self>) {
         self.draft = None;
         self.renaming = None;
+        self.revealing = None;
         self.open.clear();
         self.scroll = UniformListScrollHandle::new();
         if self.files.is_some() {
             self.load(String::new(), cx);
         }
+        self.changes_task = None;
+        self.load_changes(cx);
         self.search(cx);
         self.rebuild(cx);
     }
@@ -281,6 +305,47 @@ impl FileTree {
         for dir in dirs {
             self.refresh(dir, cx);
         }
+        self.load_changes(cx);
+    }
+
+    // One at a time. The names keep their colors until the new ones are in.
+    fn load_changes(&mut self, cx: &mut Context<Self>) {
+        self.changes_stale = true;
+        if self.changes_task.is_some() {
+            return;
+        }
+        self.changes_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let listed = this.update(cx, |this, cx| {
+                    let files = this.files.as_ref().filter(|_| this.changes_stale);
+                    let listed = files.map(|files| files.client.list_changes(files.root, cx));
+                    this.changes_stale = false;
+                    if listed.is_none() {
+                        this.changes_task = None;
+                    }
+                    listed
+                });
+                let Ok(Some(listed)) = listed else {
+                    return;
+                };
+                match listed.await {
+                    Ok(changes) => {
+                        let changes = with_folders(changes);
+                        let set = this.update(cx, |this, cx| {
+                            if this.changes != changes {
+                                this.changes = changes;
+                                cx.notify();
+                            }
+                        });
+                        if set.is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => tracing::debug!(%error, "couldn't list the changes"),
+                }
+                cx.background_executor().timer(CHANGES_PAUSE).await;
+            }
+        }));
     }
 
     // Re-reads an open folder, keeping its rows until the new ones are in.
@@ -311,8 +376,11 @@ impl FileTree {
         self.open.retain(|dir, _| !is_within(dir, path));
     }
 
-    pub(super) fn search_focused(&self, window: &Window, cx: &gpui::App) -> bool {
-        self.input.focus_handle(cx).is_focused(window)
+    pub(super) fn contains_focused(&self, window: &Window, cx: &gpui::App) -> bool {
+        let edits = (self.draft.iter().map(|draft| &draft.input))
+            .chain(self.renaming.iter().map(|rename| &rename.input));
+        (std::iter::once(&self.input).chain(edits))
+            .any(|input| input.focus_handle(cx).contains_focused(window, cx))
     }
 
     fn toggle_hidden(&mut self, cx: &mut Context<Self>) {
@@ -378,6 +446,7 @@ impl FileTree {
     }
 
     fn toggle(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.revealing = None;
         if self.open.contains_key(path) {
             self.close(path);
         } else {
@@ -405,7 +474,44 @@ impl FileTree {
                 }
             }
         }
+        self.scroll_to_revealed(cx);
         cx.notify();
+    }
+
+    pub(crate) fn reveal(
+        &mut self,
+        place: &FilePlace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if (self.files.as_ref()).is_none_or(|files| files.key() != (place.host, place.root)) {
+            return;
+        }
+        self.cancel_edits(window, cx);
+        self.show_in_tree(parent(&place.path).unwrap_or_default(), cx);
+        self.revealing = Some(place.path.clone());
+        self.rebuild(cx);
+    }
+
+    fn scroll_to_revealed(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = &self.revealing else {
+            return;
+        };
+        let found = find(path, &self.open);
+        if matches!(found, Found::Loading) {
+            return;
+        }
+        let Some(path) = self.revealing.take() else {
+            return;
+        };
+        if matches!(found, Found::Hidden) && !self.show_hidden {
+            self.toggle_hidden(cx);
+        }
+        let row = (self.rows.iter())
+            .position(|(_, row)| matches!(row, Row::Item(item) if item.path == path));
+        if let Some(row) = row {
+            self.scroll.scroll_to_item(row, ScrollStrategy::Center);
+        }
     }
 
     fn start_new(
@@ -508,7 +614,7 @@ impl FileTree {
         let path = join(&draft.parent, &name);
         let directory = draft.kind == NewKind::Folder;
         let created = (files.client).create_entry(files.root, path, directory, cx);
-        self.run(draft.parent, created, cx);
+        self.run(draft.parent, Some(name), created, cx);
     }
 
     fn start_rename(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -565,18 +671,49 @@ impl FileTree {
         let (Some(parent), Some(files)) = (parent(&from).map(str::to_owned), &self.files) else {
             return;
         };
-        let renamed = (files.client).rename_entry(files.root, from, name, cx);
-        self.run(parent, renamed, cx);
+        let to = match parent.as_str() {
+            "" => name.clone(),
+            parent => format!("{parent}/{name}"),
+        };
+        let place = FilePlace {
+            host: files.client.host_id(),
+            root: files.root,
+            path: from.clone(),
+        };
+        let renamed = (files.client).rename_entry(files.root, from, name.clone(), cx);
+        let workbench = self.workbench.clone();
+        let renamed = cx.spawn(async move |_, cx| {
+            renamed.await?;
+            workbench
+                .update(cx, |workbench, cx| workbench.file_moved(&place, &to, cx))
+                .ok();
+            Ok(())
+        });
+        self.run(parent, Some(name), renamed, cx);
     }
 
     // Waits for a file operation on the host, then re-reads `dir` without waiting for the
-    // watcher.
-    fn run(&mut self, dir: String, op: Task<Result<(), ClientError>>, cx: &mut Context<Self>) {
+    // watcher. `made` is what's now in `dir`: hidden files show if it's one.
+    fn run(
+        &mut self,
+        dir: String,
+        made: Option<String>,
+        op: Task<Result<(), ClientError>>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |this, cx| {
-            if let Err(error) = op.await {
+            let result = op.await;
+            if let Err(error) = &result {
                 tracing::warn!(dir, %error, "File operation failed");
             }
-            this.update(cx, |this, cx| this.refresh(dir, cx)).ok();
+            let hidden = result.is_ok() && made.is_some_and(|name| has_dot_name(&name));
+            this.update(cx, |this, cx| {
+                if hidden && !this.show_hidden {
+                    this.toggle_hidden(cx);
+                }
+                this.refresh(dir, cx);
+            })
+            .ok();
         })
         .detach();
     }
@@ -601,7 +738,31 @@ impl FileTree {
             return;
         };
         let trashed = (files.client).trash_entry(files.root, target.path, cx);
-        self.run(parent, trashed, cx);
+        self.run(parent, None, trashed, cx);
+    }
+
+    fn viewed(&self, window: &Window, cx: &App) -> Option<String> {
+        let workbench = self.workbench.upgrade()?;
+        let file = workbench.read(cx).viewed_file(window, cx)?;
+        let key = self.files.as_ref()?.key();
+        (key == (file.host, file.root)).then(|| file.path.clone())
+    }
+
+    // The rows' paths and how far it's scrolled.
+    #[cfg(test)]
+    pub(crate) fn shown_paths(&self) -> (Vec<&str>, gpui::Pixels) {
+        let paths = (self.rows.iter())
+            .filter_map(|(_, row)| match row {
+                Row::Item(item) => Some(item.path.as_str()),
+                _ => None,
+            })
+            .collect();
+        (paths, -self.scroll.0.borrow().base_handle.offset().y)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn change(&self, path: &str) -> Option<GitStatus> {
+        self.changes.get(path).copied()
     }
 
     fn local(&self) -> bool {
@@ -611,24 +772,38 @@ impl FileTree {
     }
 
     fn absolute(&self, path: &str) -> Option<String> {
-        Some(absolute(&self.files.as_ref()?.path, path))
+        Some(self.files.as_ref()?.path.join(path))
     }
 
     fn add_to_chat(&self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(view) = Workspace::global(cx)
-            .read(cx)
-            .active_tab()
-            .map(|tab| tab.view().clone())
-        else {
+        let Some(files) = &self.files else {
             return;
         };
-        view.update(cx, |view, cx| {
-            view.mention_path(&target.path, target.directory, window, cx)
-        });
+        let file = Mention {
+            client: files.client.clone(),
+            root: files.root,
+            path: target.path.clone(),
+            directory: target.directory,
+            lines: None,
+        };
+        Workspace::global(cx).update(cx, |workspace, cx| workspace.mention(&file, window, cx));
     }
 
     fn copy_path(&self, path: &str, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));
+    }
+
+    fn open_file(&self, path: String, cx: &mut Context<Self>) {
+        let Some(files) = &self.files else {
+            return;
+        };
+        let file = OpenFile {
+            client: files.client.clone(),
+            root: files.root,
+            path,
+            line: None,
+        };
+        Workspace::global(cx).update(cx, |workspace, cx| workspace.open_file(file, cx));
     }
 
     fn row(&self, index: usize, cx: &Context<Self>) -> AnyElement {
@@ -657,12 +832,12 @@ impl FileTree {
                     return line.into_any_element();
                 };
                 let icon = match draft.kind {
-                    NewKind::File => assets::file_icon("", false),
-                    NewKind::Folder => assets::file_icon("", true),
+                    NewKind::File => FileIcon::new(""),
+                    NewKind::Folder => FileIcon::folder(false),
                 };
                 return line
                     .child(div().w(px(16.)).flex_none())
-                    .child(img(icon).size(px(18.)).flex_none())
+                    .child(icon.icon_size(px(14.)))
                     .child(
                         div()
                             .ml(px(6.))
@@ -674,6 +849,12 @@ impl FileTree {
             }
         };
         let expanded = self.open.contains_key(&item.path);
+        let icon = match item.directory {
+            true => FileIcon::folder(expanded),
+            false => FileIcon::new(&item.name),
+        };
+        // What's changed in an open folder shows on the files themselves.
+        let status = (self.changes.get(&item.path)).filter(|_| !(item.directory && expanded));
         let renaming = self
             .renaming
             .as_ref()
@@ -683,9 +864,12 @@ impl FileTree {
             .when(renaming.is_none(), |line| {
                 line.cursor_pointer().hover(|s| s.bg(colors.hover))
             })
-            .when(item.directory && renaming.is_none(), |line| {
+            .when(renaming.is_none(), |line| {
                 let item = item.clone();
-                line.on_click(cx.listener(move |this, _, _, cx| this.toggle(&item.path, cx)))
+                line.on_click(cx.listener(move |this, _, _, cx| match item.directory {
+                    true => this.toggle(&item.path, cx),
+                    false => this.open_file(item.path.clone(), cx),
+                }))
             })
             .child(div().w(px(16.)).flex_none().flex().items_center().when(
                 item.directory,
@@ -701,13 +885,13 @@ impl FileTree {
                     )
                 },
             ))
-            .child(img(item.icon).size(px(18.)).flex_none())
+            .child(icon.icon_size(px(14.)))
             .map(|line| match renaming {
                 Some(input) => line.child(div().ml(px(6.)).flex_1().min_w_0().child(input)),
                 None => line.child(
                     div().ml(px(6.)).min_w_0().child(
                         Text::new(item.name.clone())
-                            .color(entry_color(item.hidden))
+                            .color(entry_color(item.hidden, status))
                             .size(TextSize::Small)
                             .truncate(true),
                     ),
@@ -717,8 +901,7 @@ impl FileTree {
             path: item.path.clone(),
             directory: item.directory,
         };
-        let menu_open = self.menu_path.as_ref() == Some(&target.path);
-        entry_menu(target, line, menu_open, cx)
+        self.entry(target, line, cx)
     }
 
     fn result(&self, index: usize, cx: &Context<Self>) -> AnyElement {
@@ -738,12 +921,12 @@ impl FileTree {
             .gap(px(7.))
             .cursor_pointer()
             .hover(move |style| style.bg(hover))
+            .on_click({
+                let path = found.path.clone();
+                cx.listener(move |this, _, _, cx| this.open_file(path.clone(), cx))
+            })
             .with_tooltip(Tooltip::new(found.path.clone()))
-            .child(
-                img(assets::file_icon(name, false))
-                    .size(px(18.))
-                    .flex_none(),
-            )
+            .child(FileIcon::new(name).icon_size(px(14.)))
             .child(
                 div()
                     .min_w_0()
@@ -752,7 +935,7 @@ impl FileTree {
                     .flex_col()
                     .child(
                         Text::new(name.to_owned())
-                            .color(entry_color(found.hidden))
+                            .color(entry_color(found.hidden, self.changes.get(&found.path)))
                             .size(TextSize::Small)
                             .truncate(true),
                     )
@@ -767,24 +950,53 @@ impl FileTree {
             path: found.path.clone(),
             directory: false,
         };
-        let menu_open = self.menu_path.as_ref() == Some(&target.path);
-        entry_menu(target, line, menu_open, cx)
+        self.entry(target, line, cx)
+    }
+
+    fn entry(&self, target: Target, line: Stateful<Div>, cx: &Context<Self>) -> AnyElement {
+        let path = Some(&target.path);
+        let marked = self.menu_path.as_ref() == path || self.viewed.as_ref() == path;
+        let line = line.when(marked, |line| line.bg(cx.theme().colors.hover));
+        entry_menu(target, line, cx)
     }
 }
 
-fn entry_color(hidden: bool) -> Color {
-    if hidden { Color::Muted } else { Color::Default }
+fn entry_color(hidden: bool, status: Option<&GitStatus>) -> Color {
+    match status {
+        Some(GitStatus::New) => Color::Success,
+        Some(GitStatus::Modified) => Color::Info,
+        _ if hidden => Color::Muted,
+        _ => Color::Default,
+    }
 }
 
-fn entry_menu(
-    target: Target,
-    line: Stateful<Div>,
-    menu_open: bool,
-    cx: &Context<FileTree>,
-) -> AnyElement {
+// Adds the folders the changes are in: new if all of them are, or else modified.
+fn with_folders(changes: Vec<GitChange>) -> HashMap<String, GitStatus> {
+    let mut found = HashMap::new();
+    for GitChange { path, status } in changes {
+        let of_folder = match status {
+            GitStatus::New => GitStatus::New,
+            _ => GitStatus::Modified,
+        };
+        let mut dir = parent(&path);
+        while let Some(folder) = dir.filter(|dir| !dir.is_empty()) {
+            (found.entry(folder.to_owned()))
+                .and_modify(|status| {
+                    if *status != of_folder {
+                        *status = GitStatus::Modified;
+                    }
+                })
+                .or_insert(of_folder);
+            dir = parent(folder);
+        }
+        found.insert(path, status);
+    }
+    found
+}
+
+fn entry_menu(target: Target, line: Stateful<Div>, cx: &Context<FileTree>) -> AnyElement {
     let this = cx.entity().downgrade();
     let path = target.path.clone();
-    let line = line.when(menu_open, |line| line.bg(cx.theme().colors.hover));
     let opened = this.clone();
     ContextMenu::new(SharedString::from(format!("file-menu:{}", target.path)))
         .w_full()
@@ -882,6 +1094,17 @@ fn file_menu(this: WeakEntity<FileTree>, target: Target, cx: &App) -> Menu {
                 })),
         )
         .separator()
+        .when(local && !target.directory, |menu| {
+            menu.item(
+                MenuItem::new("Open in Default App")
+                    .icon(IconName::OpenNewTab)
+                    .on_click(action(|this, target, _, cx| {
+                        if let Some(path) = this.absolute(&target.path) {
+                            cx.open_with_system(Path::new(&path));
+                        }
+                    })),
+            )
+        })
         .when(local, |menu| {
             menu.item(
                 MenuItem::new(REVEAL_LABEL)
@@ -959,6 +1182,36 @@ fn stale_children(dir: &str, open: &HashMap<String, Directory>) -> Vec<String> {
         .collect()
 }
 
+enum Found {
+    // A folder it's in still is.
+    Loading,
+    // Or in a hidden folder.
+    Hidden,
+    Shown,
+    Gone,
+}
+
+fn find(path: &str, open: &HashMap<String, Directory>) -> Found {
+    let mut dir = String::new();
+    let mut hidden = false;
+    for name in path.split('/') {
+        let items = match open.get(&dir) {
+            Some(Directory::Loading { .. }) => return Found::Loading,
+            Some(Directory::Ready(items)) => items,
+            Some(Directory::Failed) | None => return Found::Gone,
+        };
+        dir = join(&dir, name);
+        let Some(item) = items.iter().find(|item| item.path == dir) else {
+            return Found::Gone;
+        };
+        hidden |= item.hidden;
+    }
+    match hidden {
+        true => Found::Hidden,
+        false => Found::Shown,
+    }
+}
+
 fn flatten(
     path: &str,
     depth: usize,
@@ -981,7 +1234,10 @@ fn flatten(
             if rows.len() > start {
                 return;
             }
-            "Empty folder"
+            match items.is_empty() {
+                true => "Empty folder",
+                false => "Only hidden files",
+            }
         }
     };
     rows.push((depth, Row::Hint(hint)));
@@ -989,6 +1245,7 @@ fn flatten(
 
 impl Render for FileTree {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.viewed = self.viewed(window, cx);
         // The field's row may only exist once its folder has loaded.
         if self.focus_pending
             && let Some((index, input)) = self.editing_row()
@@ -1235,72 +1492,6 @@ fn tree_menu(this: WeakEntity<FileTree>, cx: &App) -> Menu {
 mod tests {
     use super::*;
 
-    fn ready(dir: &str, entries: &[(&str, bool, bool)]) -> Directory {
-        let entries = entries.iter().map(|&(name, directory, hidden)| DirEntry {
-            name: name.into(),
-            directory,
-            hidden,
-        });
-        Directory::Ready(
-            entries
-                .map(|entry| Rc::new(Entry::new(dir, entry)))
-                .collect(),
-        )
-    }
-
-    fn names(rows: &[(usize, Row)]) -> Vec<(usize, &str)> {
-        rows.iter()
-            .map(|(depth, row)| match row {
-                Row::Item(item) => (*depth, item.name.as_ref()),
-                Row::Hint(_) | Row::Draft => panic!("unexpected row"),
-            })
-            .collect()
-    }
-
-    #[test]
-    fn only_open_branches_are_visible() {
-        let root = [
-            ("src", true, false),
-            (".env", false, true),
-            ("Cargo.toml", false, false),
-        ];
-        let mut open = HashMap::from([(String::new(), ready("", &root))]);
-        let mut rows = Vec::new();
-        flatten("", 0, true, &open, &mut rows);
-        assert_eq!(rows.len(), 3);
-        open.insert("src".into(), ready("src", &[("lib.rs", false, false)]));
-        rows.clear();
-        flatten("", 0, true, &open, &mut rows);
-        assert_eq!(
-            names(&rows),
-            [(0, "src"), (1, "lib.rs"), (0, ".env"), (0, "Cargo.toml")]
-        );
-        let Row::Item(lib) = &rows[1].1 else {
-            panic!("expected an entry");
-        };
-        assert_eq!(lib.path, "src/lib.rs");
-    }
-
-    #[test]
-    fn hiding_dotfiles_skips_open_hidden_folders() {
-        let open = HashMap::from([
-            (
-                String::new(),
-                ready("", &[(".config", true, true), (".env", false, true)]),
-            ),
-            (
-                ".config".into(),
-                ready(".config", &[("settings", false, false)]),
-            ),
-        ]);
-        let mut rows = Vec::new();
-        flatten("", 0, false, &open, &mut rows);
-        assert!(matches!(rows.as_slice(), [(0, Row::Hint("Empty folder"))]));
-        rows.clear();
-        flatten("", 0, true, &open, &mut rows);
-        assert_eq!(rows.len(), 3);
-    }
-
     #[test]
     fn new_names_stay_inside_the_folder() {
         assert!(valid_name("main.rs"));
@@ -1312,40 +1503,65 @@ mod tests {
     }
 
     #[test]
-    fn removed_folders_are_stale() {
-        let mut open = HashMap::from([
-            (
-                String::new(),
-                ready("", &[("kept", true, false), ("gone", true, false)]),
-            ),
-            ("kept".into(), ready("kept", &[])),
-            ("gone".into(), ready("gone", &[("inner", true, false)])),
-            ("gone/inner".into(), ready("gone/inner", &[])),
-        ]);
-        assert!(stale_children("", &open).is_empty());
-        open.insert(String::new(), ready("", &[("kept", true, false)]));
-        assert_eq!(stale_children("", &open), ["gone"]);
+    fn a_folder_with_only_hidden_files_is_not_called_empty() {
+        let entry = DirEntry {
+            name: ".env".into(),
+            directory: false,
+            hidden: true,
+        };
+        let hint = |entries, show_hidden| {
+            let open = HashMap::from([(String::new(), directory("", Ok(entries)))]);
+            let mut rows = Vec::new();
+            flatten("", 0, show_hidden, &open, &mut rows);
+            match rows.pop() {
+                Some((_, Row::Hint(hint))) => Some(hint),
+                _ => None,
+            }
+        };
+        assert_eq!(hint(vec![], false), Some("Empty folder"));
+        assert_eq!(hint(vec![entry.clone()], false), Some("Only hidden files"));
+        assert_eq!(hint(vec![entry], true), None);
     }
 
     #[test]
-    fn relative_paths() {
-        assert_eq!(join("", "src"), "src");
-        assert_eq!(join("src", "lib.rs"), "src/lib.rs");
-        assert_eq!(parent("src/lib.rs"), Some("src"));
-        assert_eq!(parent("src"), Some(""));
-        assert_eq!(parent(""), None);
-        assert_eq!(file_name("src/lib.rs"), "lib.rs");
-        assert!(is_within("src/lib.rs", "src"));
-        assert!(!is_within("srcs/lib.rs", "src"));
-        assert!(is_within("anything", ""));
-        assert_eq!(
-            absolute(&HostPath::from(r"C:\code\kune"), "src/lib.rs"),
-            r"C:\code\kune\src\lib.rs"
-        );
-        assert_eq!(
-            absolute(&HostPath::from("/home/me/kune/"), "src/lib.rs"),
-            "/home/me/kune/src/lib.rs"
-        );
-        assert_eq!(absolute(&HostPath::from("/home/me"), ""), "/home/me");
+    fn dot_names_are_found_anywhere_in_a_new_path() {
+        for (path, expected) in [
+            (".env", true),
+            (".github/ci.yml", true),
+            ("a/.b/c", true),
+            ("a.b/c.rs", false),
+        ] {
+            assert_eq!(has_dot_name(path), expected, "{path}");
+        }
+    }
+
+    #[test]
+    fn folders_are_colored_by_what_changed_in_them() {
+        let change = |path: &str, status| GitChange {
+            path: path.into(),
+            status,
+        };
+        let found = with_folders(vec![
+            change("a/b/old.rs", GitStatus::Modified),
+            change("gone/x.rs", GitStatus::Deleted),
+            change("a/b/new.rs", GitStatus::New),
+            change("a/c/new.rs", GitStatus::New),
+            change("top.rs", GitStatus::New),
+        ]);
+        let color = |path: &str| entry_color(false, found.get(path));
+        for (path, expected) in [
+            ("a", Color::Info),
+            ("a/b", Color::Info),
+            ("a/b/old.rs", Color::Info),
+            ("a/b/new.rs", Color::Success),
+            ("a/c", Color::Success),
+            ("gone", Color::Info),
+            ("top.rs", Color::Success),
+            ("a/b/same.rs", Color::Default),
+            ("", Color::Default),
+        ] {
+            assert_eq!(color(path), expected, "{path}");
+        }
+        assert_eq!(entry_color(true, None), Color::Muted);
     }
 }

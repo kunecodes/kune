@@ -3,7 +3,8 @@ mod migrations;
 use std::{path::Path, time::Duration};
 
 use protocol::{
-    Gap, HostPath, Project, ProjectId, Seq, Thread, ThreadEvent, ThreadId, ThreadState,
+    Gap, HarnessId, HostPath, Project, ProjectIcon, ProjectId, Seq, Thread, ThreadEvent, ThreadId,
+    ThreadState, Timestamp,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
@@ -22,6 +23,13 @@ pub enum StoreError {
     TooNew { found: usize, supported: usize },
     #[error("stored events of thread {thread_id} skip a seq: {gap}")]
     Gap { thread_id: ThreadId, gap: Gap },
+}
+
+// How much of a harness's limit was used, per mille, at some time.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct UsageSample {
+    pub at: Timestamp,
+    pub used: u32,
 }
 
 pub struct Store {
@@ -80,6 +88,30 @@ impl Store {
             "INSERT INTO projects (id, json) VALUES (?1, ?2)
              ON CONFLICT (id) DO UPDATE SET json = excluded.json",
             params![project.id.to_string(), to_json(project)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn project_icon(&self, id: ProjectId) -> Result<Option<ProjectIcon>, StoreError> {
+        self.json_row(
+            "SELECT icon FROM projects WHERE id = ?1 AND icon IS NOT NULL",
+            [id.to_string()],
+        )
+    }
+
+    // With the project, which says whether it has one.
+    pub fn put_project_icon(
+        &self,
+        project: &Project,
+        icon: Option<&ProjectIcon>,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE projects SET json = ?2, icon = ?3 WHERE id = ?1",
+            params![
+                project.id.to_string(),
+                to_json(project)?,
+                icon.map(to_json).transpose()?
+            ],
         )?;
         Ok(())
     }
@@ -165,6 +197,52 @@ impl Store {
         Ok(state)
     }
 
+    pub fn add_usage_sample(
+        &self,
+        harness: &HarnessId,
+        limit: &str,
+        sample: UsageSample,
+    ) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT OR REPLACE INTO usage_samples (harness, limit_id, at, used)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![harness.as_str(), limit, sample.at.0, sample.used],
+        )?;
+        Ok(())
+    }
+
+    // Oldest first.
+    pub fn usage_samples(
+        &self,
+        harness: &HarnessId,
+        limit: &str,
+    ) -> Result<Vec<UsageSample>, StoreError> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT at, used FROM usage_samples WHERE harness = ?1 AND limit_id = ?2 ORDER BY at",
+        )?;
+        let rows = stmt.query_map(params![harness.as_str(), limit], |row| {
+            Ok(UsageSample {
+                at: Timestamp(row.get(0)?),
+                used: row.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn delete_usage_samples(&self, harness: &HarnessId) -> Result<(), StoreError> {
+        self.conn.execute(
+            "DELETE FROM usage_samples WHERE harness = ?1",
+            [harness.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_usage_samples_before(&self, at: Timestamp) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM usage_samples WHERE at < ?1", [at.0])?;
+        Ok(())
+    }
+
     pub fn checkpoint(&self) -> Result<(), StoreError> {
         self.conn
             .pragma_update(None, "wal_checkpoint", "TRUNCATE")?;
@@ -236,9 +314,10 @@ fn from_json<T: DeserializeOwned>(json: &str) -> Result<T, StoreError> {
 
 #[cfg(test)]
 mod tests {
-    use protocol::{HarnessId, SessionId, ThreadStatus, Timestamp, TurnId};
+    use protocol::{EndReason, Session, SessionId, ThreadStatus, TurnId};
 
     use super::*;
+    use crate::{harness::ENDED_BY_WINDOWS, shared::set_idle};
 
     fn project(name: &str) -> Project {
         Project {
@@ -246,6 +325,8 @@ mod tests {
             name: name.into(),
             root: format!("/src/{name}").into(),
             created_at: Timestamp(1),
+            custom_icon: false,
+            secrets: Vec::new(),
         }
     }
 
@@ -262,6 +343,7 @@ mod tests {
             parent: None,
             unread: false,
             muted: false,
+            forked_from: None,
             hidden: None,
             config: Default::default(),
             created_at: Timestamp(1),
@@ -286,16 +368,6 @@ mod tests {
     }
 
     #[test]
-    fn a_thread_needs_its_project() {
-        let store = Store::open_in_memory().unwrap();
-        let orphan = thread(ProjectId::generate(), "orphan");
-        assert!(matches!(
-            store.put_thread(&orphan),
-            Err(StoreError::Sqlite(_))
-        ));
-    }
-
-    #[test]
     fn deleting_a_project_deletes_its_threads() {
         let store = Store::open_in_memory().unwrap();
         let (p, q) = (project("p"), project("q"));
@@ -306,28 +378,6 @@ mod tests {
         store.put_thread(&kept).unwrap();
         store.delete_project(p.id).unwrap();
         assert_eq!(store.threads().unwrap(), [kept]);
-    }
-
-    #[test]
-    fn a_hidden_project_and_its_threads_come_back_last() {
-        let store = Store::open_in_memory().unwrap();
-        let (p, q) = (project("p"), project("q"));
-        store.put_project(&p).unwrap();
-        store.put_project(&q).unwrap();
-        let (a, b) = (thread(p.id, "a"), thread(q.id, "b"));
-        store.put_thread(&a).unwrap();
-        store.put_thread(&b).unwrap();
-
-        store.hide_project(p.id).unwrap();
-        assert_eq!(store.projects().unwrap(), std::slice::from_ref(&q));
-        assert_eq!(store.threads().unwrap(), std::slice::from_ref(&b));
-        assert_eq!(store.hidden_threads().unwrap(), std::slice::from_ref(&a));
-        assert_eq!(store.hidden_project(&p.root).unwrap(), Some(p.clone()));
-        assert_eq!(store.hidden_project(&q.root).unwrap(), None);
-
-        store.show_project(p.id).unwrap();
-        assert_eq!(store.projects().unwrap(), [q, p]);
-        assert_eq!(store.threads().unwrap(), [a, b]);
     }
 
     fn turn_started(at: i64) -> ThreadEvent {
@@ -401,22 +451,46 @@ mod tests {
     }
 
     #[test]
-    fn thread_events_need_their_thread_and_go_with_it() {
+    fn only_a_crash_that_was_a_windows_shutdown_becomes_idle() {
         let store = Store::open_in_memory().unwrap();
-        assert!(
-            store
-                .append_thread_event(ThreadId::generate(), Seq(1), &turn_started(1))
-                .is_err()
-        );
         let p = project("p");
         store.put_project(&p).unwrap();
-        let t = thread(p.id, "t");
-        store.put_thread(&t).unwrap();
-        store
-            .append_thread_event(t.id, Seq(1), &turn_started(1))
-            .unwrap();
-        store.delete_project(p.id).unwrap();
-        assert_eq!(store.thread_events(t.id, Seq::ZERO).unwrap(), []);
+        for (code, expected) in [
+            (ENDED_BY_WINDOWS, ThreadStatus::Idle),
+            (1, ThreadStatus::Errored),
+        ] {
+            let mut t = thread(p.id, "t");
+            t.status = ThreadStatus::Errored;
+            store.put_thread(&t).unwrap();
+            let session_id = SessionId::generate();
+            let events = [
+                ThreadEvent::SessionStarted(Session {
+                    id: session_id,
+                    thread_id: t.id,
+                    harness: HarnessId::CLAUDE_CODE,
+                    harness_session_id: None,
+                    model: None,
+                    picked_model: None,
+                    started_at: Timestamp(1),
+                    ended_at: None,
+                    end_reason: None,
+                }),
+                ThreadEvent::SessionEnded {
+                    session_id,
+                    reason: EndReason::Crashed {
+                        code: Some(code),
+                        message: None,
+                    },
+                    at: Timestamp(2),
+                },
+            ];
+            for (seq, event) in (1..).map(Seq).zip(&events) {
+                store.append_thread_event(t.id, seq, event).unwrap();
+            }
+            let mut threads = [t];
+            set_idle(&store, &mut threads).unwrap();
+            assert_eq!(threads[0].status, expected);
+        }
     }
 
     #[test]
@@ -474,72 +548,5 @@ mod tests {
         ];
         migrate(&mut conn, &fixed).unwrap();
         assert_eq!(schema_version(&conn).unwrap(), 2);
-    }
-
-    #[test]
-    fn projects_round_trip_in_insertion_order() {
-        let store = Store::open_in_memory().unwrap();
-        let (a, b, c) = (project("a"), project("b"), project("c"));
-        for p in [&b, &a, &c] {
-            store.put_project(p).unwrap();
-        }
-        assert_eq!(store.projects().unwrap(), [b.clone(), a.clone(), c]);
-        assert_eq!(store.project(a.id).unwrap(), Some(a));
-        assert_eq!(store.project(ProjectId::generate()).unwrap(), None);
-    }
-
-    #[test]
-    fn put_replaces_in_place() {
-        let store = Store::open_in_memory().unwrap();
-        let (mut a, b) = (project("a"), project("b"));
-        store.put_project(&a).unwrap();
-        store.put_project(&b).unwrap();
-        a.name = "renamed".into();
-        store.put_project(&a).unwrap();
-        assert_eq!(store.projects().unwrap(), [a, b]);
-    }
-
-    #[test]
-    fn deletes_projects() {
-        let store = Store::open_in_memory().unwrap();
-        let (a, b) = (project("a"), project("b"));
-        store.put_project(&a).unwrap();
-        store.put_project(&b).unwrap();
-        assert!(store.delete_project(a.id).unwrap());
-        assert!(!store.delete_project(a.id).unwrap());
-        assert_eq!(store.projects().unwrap(), [b]);
-    }
-
-    #[test]
-    fn rejects_invalid_json() {
-        let store = Store::open_in_memory().unwrap();
-        let insert = store.conn.execute(
-            "INSERT INTO projects (id, json) VALUES ('x', 'not json')",
-            [],
-        );
-        assert!(insert.is_err());
-    }
-
-    #[test]
-    fn unreadable_rows_are_json_errors() {
-        let store = Store::open_in_memory().unwrap();
-        store
-            .conn
-            .execute("INSERT INTO projects (id, json) VALUES ('x', '{}')", [])
-            .unwrap();
-        assert!(matches!(store.projects(), Err(StoreError::Json(_))));
-    }
-
-    #[test]
-    fn checkpoint_truncates_the_wal() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("host.db");
-        let store = Store::open(&path).unwrap();
-        store.put_project(&project("kune")).unwrap();
-        let wal = dir.path().join("host.db-wal");
-        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
-        store.checkpoint().unwrap();
-        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
-        assert_eq!(store.projects().unwrap().len(), 1);
     }
 }

@@ -4,6 +4,8 @@ mod codex;
 mod fake;
 mod process;
 mod questions;
+mod recent;
+mod shell_path;
 mod suggestion;
 mod timing;
 
@@ -11,10 +13,12 @@ use std::{future::Future, io, path::PathBuf, pin::Pin, sync::Arc};
 
 use protocol::{
     Access, ApprovalDecision, ApprovalId, ContentBlock, EndReason, HarnessAccount, HarnessInfo,
-    Item, ItemId, RunConfig, SessionId, Skill, ThreadDelta, ThreadEvent, ThreadId,
+    Item, ItemId, RunConfig, SessionId, Skill, ThreadDelta, ThreadEvent, ThreadId, Timestamp,
+    UsageLimit,
 };
 use tokio::sync::mpsc;
 
+pub(crate) use self::process::ENDED_BY_WINDOWS;
 pub use self::{
     claude_code::ClaudeCode,
     codex::Codex,
@@ -47,6 +51,18 @@ pub trait Harness: Send + Sync + 'static {
 
     fn latest_version(&self) -> HarnessFuture<Result<Option<String>, HarnessError>> {
         Box::pin(std::future::ready(Ok(None)))
+    }
+
+    // How much of the account's limits is used, without their forecasts, which are the host's to
+    // add. Empty when it has none.
+    fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    // Where the CLI was used, by Kune or not, from what it keeps on disk: the last `limit`
+    // folders, in any order.
+    fn recent_folders(&self, _limit: usize) -> HarnessFuture<Vec<RecentUse>> {
+        Box::pin(std::future::ready(Vec::new()))
     }
 
     /// Resolves once the sign-in page is up.
@@ -91,6 +107,12 @@ pub struct HarnessCheck {
     pub error: Option<String>,
 }
 
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct RecentUse {
+    pub folder: PathBuf,
+    pub at: Timestamp,
+}
+
 /// Dropping it ends the sign-in.
 pub struct SignIn {
     pub url: Option<String>,
@@ -127,6 +149,8 @@ pub struct StartOptions {
     // Other folders the agent may read and write without asking, like the attachments.
     pub add_dirs: Vec<PathBuf>,
     pub resume: Option<String>,
+    // Go on in a copy of the conversation to `resume`, leaving that one as it is.
+    pub fork: bool,
     pub config: RunConfig,
     // Kune's own MCP server, for the agent; valid while the session runs.
     pub mcp: Option<mcp::Endpoint>,
@@ -167,6 +191,9 @@ pub enum HarnessInput {
     UserMessage {
         id: ItemId,
         content: Vec<ContentBlock>,
+        // What the agent missed of the conversation, to read before the message. Not part of the
+        // message's item.
+        history: Option<String>,
     },
     // A message for the running turn, which the agent reads after its next tool call; its item
     // goes in that turn. Only sent while a turn runs.
@@ -180,6 +207,16 @@ pub enum HarnessInput {
         answers: Vec<Vec<String>>,
     },
     Interrupt,
+    // A `Steer` the agent shouldn't read after all, if it hasn't yet.
+    Withdraw {
+        message: ItemId,
+    },
+    // Ends a `BackgroundTask` it reported, by its call.
+    StopBackground {
+        call: ItemId,
+    },
+    // Gives up the conversation's goal, and stops the turn if one runs.
+    ClearGoal,
     // The last turn's message, which the user took back before the agent answered: the agent
     // should forget it. Only sent between turns.
     Forget {
@@ -206,6 +243,9 @@ pub enum HarnessOutput {
         harness_session_id: Option<String>,
         model: Option<String>,
     },
+    // The conversation it was to resume or copy is gone. The host drops the session and starts
+    // another, so nothing after it matters.
+    Lost,
     /// The last output of a session.
     Exited(EndReason),
 }

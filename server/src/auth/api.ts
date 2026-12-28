@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import { defineMiddleware } from "hono/handler";
 import type { Db } from "../db.ts";
+import { clientKey, MINUTE, RateLimiter, type SignInLimits } from "../limits.ts";
 import type { Relay } from "../relay/relay.ts";
 import { AuthError, authenticate, type Authenticated, type DeviceInfo, exchangeCode, refresh, revokeSession } from "./accounts.ts";
 
@@ -19,10 +20,17 @@ export function requireAuth(sql: Db) {
     });
 }
 
-export function authApi(sql: Db, relay: Relay) {
+export function authApi(sql: Db, relay: Relay, limits: SignInLimits) {
     const app = new Hono<AuthEnv>();
+    const tokens = new RateLimiter(limits.tokensPerMinute, MINUTE);
+    const allTokens = new RateLimiter(limits.allTokensPerMinute, MINUTE);
 
     app.post("/token", async (c) => {
+        // Not 429: apps from before there were limits sign out on any 4xx here.
+        if (!tokens.take(clientKey(c)) || !allTokens.take()) {
+            c.header("Retry-After", "60");
+            return c.json({ error: "temporarily_unavailable", error_description: "Too many requests. Try again in a minute." }, 503);
+        }
         let body: Record<string, unknown>;
         try {
             body = await c.req.json();

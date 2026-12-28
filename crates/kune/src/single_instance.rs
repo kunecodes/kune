@@ -38,8 +38,7 @@ struct InstanceLock {
 
 impl Global for InstanceLock {}
 
-/// `None` means another instance is running and got `message`; the caller should exit.
-pub fn acquire(message: Message) -> Result<Option<Primary>> {
+fn open_lock() -> Result<(File, Name<'static>)> {
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -47,7 +46,25 @@ pub fn acquire(message: Message) -> Result<Option<Primary>> {
         .open(paths::lock_file())
         .with_context(|| format!("failed to open {}", paths::lock_file().display()))?;
     let name = socket_name().context("invalid single-instance socket name")?;
+    Ok((lock, name))
+}
 
+// From an instance that's quitting, so it gets no message.
+pub fn take_over() -> Result<Primary> {
+    let (lock, name) = open_lock()?;
+    let deadline = Instant::now() + CONNECT_DEADLINE;
+    while let Err(error) = lock.try_lock() {
+        if Instant::now() >= deadline {
+            return Err(error).context("the instance before didn't let go of the lock");
+        }
+        thread::sleep(RETRY_INTERVAL);
+    }
+    Ok(Primary::start(lock, name))
+}
+
+/// `None` means another instance is running and got `message`; the caller should exit.
+pub fn acquire(message: Message) -> Result<Option<Primary>> {
+    let (lock, name) = open_lock()?;
     let deadline = Instant::now() + CONNECT_DEADLINE;
     loop {
         match lock.try_lock() {

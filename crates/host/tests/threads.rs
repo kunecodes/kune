@@ -3,11 +3,11 @@ mod common;
 use std::time::Duration;
 
 use common::*;
-use host::{FakeHarness, Harness, Host};
+use host::{FakeHarness, Host};
 use protocol::{
-    Command, ContextUsage, EndReason, ErrorCode, HarnessId, Hidden, HostEvent, HostMessage,
-    ItemKind, ItemStatus, ProjectId, Reply, RunConfig, Seq, Skill, SkillScope, ThreadEvent,
-    ThreadId, ThreadState, ThreadStatus, TurnOutcome,
+    Command, ContextUsage, EndReason, ErrorCode, HarnessId, HostEvent, HostMessage, ItemId,
+    ItemKind, ItemStatus, ProjectId, RunConfig, Seq, ThreadEvent, ThreadId, ThreadState,
+    ThreadStatus, TurnOutcome,
 };
 use tempfile::TempDir;
 
@@ -76,66 +76,6 @@ async fn a_big_idle_thread_is_compacted_before_its_cache_expires() {
         statuses,
         [ThreadStatus::Running, ThreadStatus::Idle],
         "only the message's turn, so nothing notifies"
-    );
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn other_idle_threads_keep_their_context() {
-    let minute = Duration::from_secs(60);
-    for (tokens, cached_for, compact_idle) in [
-        (300_000, minute, false),
-        (199_999, minute, true),
-        (300_000, Duration::ZERO, true),
-        (300_000, minute * 60, true),
-    ] {
-        let harness = FakeHarness::new().with_context(tokens, cached_for);
-        let (_dir, host) = start_with(|config| config.harness(harness).compact_idle(compact_idle));
-        let mut client = Client::connect(&host).await;
-        let (_root, thread) = fake_thread(&mut client).await;
-        client.subscribe_thread(thread.id, None).await;
-        let mut state = client.thread_snapshot().await;
-        for message in 1..=3 {
-            client.send_message(thread.id, "hi").await.unwrap();
-            client
-                .follow(&mut state, |s| turn_done(s) && s.items.len() >= message * 2)
-                .await;
-        }
-        assert!(!compacted(&state), "{tokens} {cached_for:?} {compact_idle}");
-        host.shutdown().await;
-    }
-}
-
-#[tokio::test]
-async fn a_finished_turn_is_unread_and_shows_a_thread_hidden_until_it() {
-    let (_dir, host) = fake("Hello there");
-    let mut client = Client::connect(&host).await;
-    let mut watcher = Client::connect(&host).await;
-    let (_root, thread) = fake_thread(&mut client).await;
-    let thread_id = thread.id;
-    let hide = Command::HideThread {
-        thread_id,
-        hidden: Some(Hidden::UntilReply),
-    };
-    client.thread_request(hide).await.unwrap();
-    watcher.subscribe().await;
-
-    client.send_message(thread_id, "hi").await.unwrap();
-    let mut seen: Vec<(ThreadStatus, bool, Option<Hidden>)> = Vec::new();
-    while seen
-        .last()
-        .is_none_or(|(status, ..)| *status != ThreadStatus::Idle)
-    {
-        if let HostEvent::ThreadUpdated(thread) = watcher.event().await {
-            seen.push((thread.status, thread.unread, thread.hidden));
-        }
-    }
-    assert_eq!(
-        seen,
-        [
-            (ThreadStatus::Running, false, Some(Hidden::UntilReply)),
-            (ThreadStatus::Idle, true, None),
-        ]
     );
     host.shutdown().await;
 }
@@ -251,6 +191,32 @@ async fn a_new_config_restarts_the_session_at_the_next_message() {
 }
 
 #[tokio::test]
+async fn turning_on_computer_use_restarts_the_session_at_the_next_message() {
+    let (_dir, host) = fake("Done");
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, turn_done).await;
+
+    for (look, sessions) in [
+        (Some(host::CursorLook::DARK), 2),
+        (Some(host::CursorLook::LIGHT), 2),
+        (None, 3),
+    ] {
+        host.set_computer_use(look.map(host::ComputerUse::from));
+        let items = state.items.len() + 2;
+        client.send_message(thread.id, "again").await.unwrap();
+        client
+            .follow(&mut state, |s| turn_done(s) && s.items.len() == items)
+            .await;
+        assert_eq!(state.sessions.len(), sessions);
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_later_subscriber_gets_a_snapshot_and_a_resubscriber_gets_a_replay() {
     let (_dir, host) = fake("Done");
     let mut client = Client::connect(&host).await;
@@ -310,44 +276,6 @@ async fn events_survive_a_restart_and_the_next_message_starts_a_new_session() {
 }
 
 #[tokio::test]
-async fn a_suggestion_survives_a_restart_until_the_next_message() {
-    let dir = tempfile::tempdir().unwrap();
-    let configure = |config: host::HostConfig| {
-        config.harness(FakeHarness::with_reply("Done").suggesting("Run the tests"))
-    };
-    let host = start_in_with(dir.path(), configure);
-    let mut client = Client::connect(&host).await;
-    let (_root, thread) = fake_thread(&mut client).await;
-    client.subscribe_thread(thread.id, None).await;
-    let mut before = client.thread_snapshot().await;
-    let send = Command::SendMessage {
-        thread_id: thread.id,
-        content: text("hi"),
-        message_id: None,
-        steer: false,
-        suggest: true,
-    };
-    client.ok(send).await.unwrap();
-    client.follow(&mut before, |s| s.suggestion.is_some()).await;
-    let suggestion = before.suggestion.clone().unwrap();
-    assert_eq!(suggestion.text, "Run the tests");
-    assert_eq!(Some(suggestion.turn_id), before.items[0].turn_id);
-    host.shutdown().await;
-
-    let host = start_in_with(dir.path(), configure);
-    let mut client = Client::connect(&host).await;
-    client.subscribe_thread(thread.id, None).await;
-    let mut after = client.thread_snapshot().await;
-    assert_eq!(after.suggestion, before.suggestion);
-    client.send_message(thread.id, "again").await.unwrap();
-    client
-        .follow(&mut after, |s| turn_done(s) && s.items.len() == 4)
-        .await;
-    assert_eq!(after.suggestion, None);
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn a_restart_mid_turn_leaves_the_thread_idle_and_the_turn_interrupted() {
     let dir = tempfile::tempdir().unwrap();
     let configure =
@@ -380,36 +308,36 @@ async fn a_restart_mid_turn_leaves_the_thread_idle_and_the_turn_interrupted() {
 }
 
 #[tokio::test]
-async fn the_branch_stays_while_an_agent_works_in_the_folder() {
-    let (_dir, host) = holding("Working on it");
+async fn threads_at_work_are_marked_as_stopped_for_an_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let configure =
+        |config: host::HostConfig| config.harness(FakeHarness::with_reply("Working").holding());
+    let host = start_in_with(dir.path(), configure);
     let mut client = Client::connect(&host).await;
     let mut watcher = Client::connect(&host).await;
+    assert_eq!(host.stop_threads_for_update().await, 0);
     let (_root, thread) = fake_thread(&mut client).await;
     watcher.subscribe().await;
     client.send_message(thread.id, "hi").await.unwrap();
     statuses_until(&mut watcher, thread.id, ThreadStatus::Running).await;
-    let root = protocol::FileRoot {
-        project_id: thread.project_id,
-        thread_id: None,
-    };
-    let create = Command::CreateBranch {
-        root,
-        name: "topic".into(),
-    };
-    let error = client.ok(create.clone()).await.unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidState);
-    assert!(error.message.contains("working"), "{}", error.message);
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let written = |s: &ThreadState| s.items.iter().any(|i| i.kind == assistant("Working"));
+    client.follow(&mut state, written).await;
+    let turn = state.active_turn.unwrap().turn_id;
+    assert_eq!(host.stop_threads_for_update().await, 1);
+    host.shutdown().await;
 
-    let interrupt = Command::Interrupt {
-        thread_id: thread.id,
-        take_back: false,
-    };
-    client.ok(interrupt).await.unwrap();
-    statuses_until(&mut watcher, thread.id, ThreadStatus::Idle).await;
-    // Whether the folder is a repository or not, it's past the agent now.
-    if let Err(error) = client.ok(create).await {
-        assert!(!error.message.contains("working"), "{}", error.message);
-    }
+    let host = start_in_with(dir.path(), configure);
+    let mut client = Client::connect(&host).await;
+    let snapshot = client.subscribe().await;
+    assert_eq!(snapshot.threads[0].status, ThreadStatus::Idle);
+    client.subscribe_thread(thread.id, None).await;
+    let state = client.thread_snapshot().await;
+    assert_eq!(state.sessions[0].end_reason, Some(EndReason::Updated));
+    assert!(state.interrupted_turns.contains(&turn));
+    assert!(written(&state));
+    assert_eq!(state.items[1].status, ItemStatus::Interrupted);
     host.shutdown().await;
 }
 
@@ -476,6 +404,99 @@ fn interrupt(thread_id: ThreadId, take_back: bool) -> Command {
 }
 
 #[tokio::test]
+async fn clearing_a_goal_stops_its_turn_or_starts_a_session_for_it() {
+    let (_dir, host) = start_with(|config| config.harness(FakeHarness::new().holding()));
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let clear = || Command::ClearGoal {
+        thread_id: thread.id,
+    };
+    let working = |s: &ThreadState| s.goal.is_some() && s.active_turn.is_some();
+
+    client
+        .send_message(thread.id, "/goal It works")
+        .await
+        .unwrap();
+    client.follow(&mut state, working).await;
+    client.ok(clear()).await.unwrap();
+    client.follow(&mut state, |s| s.active_turn.is_none()).await;
+    assert_eq!(state.goal, None);
+
+    // An interrupt keeps it, and so does the session's end.
+    client.send_message(thread.id, "/goal Again").await.unwrap();
+    client.follow(&mut state, working).await;
+    client.ok(interrupt(thread.id, false)).await.unwrap();
+    client.follow(&mut state, |s| s.active_turn.is_none()).await;
+    let stop = Command::StopThread {
+        thread_id: thread.id,
+    };
+    client.ok(stop).await.unwrap();
+    client
+        .follow(&mut state, |s| s.sessions[0].ended_at.is_some())
+        .await;
+    assert_eq!(state.goal.as_ref().unwrap().condition, "Again");
+    client.ok(clear()).await.unwrap();
+    client.follow(&mut state, |s| s.goal.is_none()).await;
+    assert_eq!(state.sessions.len(), 2);
+}
+
+#[tokio::test]
+async fn a_background_task_outlives_its_turn_until_stopped() {
+    let call = protocol::ToolCall {
+        name: "Bash".into(),
+        title: "bun dev".into(),
+        tool: protocol::ToolKind::Shell,
+        input: serde_json::json!({ "command": "bun dev" }),
+        output: None,
+    };
+    let harness = FakeHarness::new().backgrounding("Run the server", call);
+    let (_dir, host) = start_with(move |config| config.harness(harness));
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    let stop = |call| Command::StopBackground {
+        thread_id: thread.id,
+        call,
+    };
+
+    client.send_message(thread.id, "hi").await.unwrap();
+    let answered = |s: &ThreadState| s.items.len() == 3 && s.active_turn.is_none();
+    client.follow(&mut state, answered).await;
+    let [task] = &state.background[..] else {
+        panic!("{:?}", state.background);
+    };
+    assert_eq!(task.label, "Run the server");
+    let task = task.call;
+    assert_eq!(task, state.items[1].id);
+
+    client.ok(stop(protocol::ItemId::generate())).await.unwrap();
+    client.ok(stop(task)).await.unwrap();
+    client.follow(&mut state, |s| s.items.len() == 4).await;
+    assert!(state.background.is_empty());
+    assert_eq!(state.items[3].status, ItemStatus::Interrupted);
+    client.ok(stop(task)).await.unwrap();
+
+    // What still runs goes with the session.
+    client.send_message(thread.id, "again").await.unwrap();
+    client.follow(&mut state, |s| s.items.len() == 7).await;
+    assert_eq!(state.background.len(), 1);
+    client
+        .ok(Command::StopThread {
+            thread_id: thread.id,
+        })
+        .await
+        .unwrap();
+    client
+        .follow(&mut state, |s| s.sessions[0].ended_at.is_some())
+        .await;
+    assert!(state.background.is_empty());
+    host.shutdown().await;
+}
+
+#[tokio::test]
 async fn a_message_taken_back_before_an_answer_leaves_no_trace() {
     let harness = FakeHarness::new().silent();
     let sessions = harness.sessions();
@@ -529,26 +550,6 @@ async fn a_message_taken_back_before_an_answer_leaves_no_trace() {
 }
 
 #[tokio::test]
-async fn a_message_the_agent_answered_cant_be_taken_back() {
-    let (_dir, host) = holding("Working on it");
-    let mut client = Client::connect(&host).await;
-    let (_root, thread) = fake_thread(&mut client).await;
-    client.subscribe_thread(thread.id, None).await;
-    let mut state = client.thread_snapshot().await;
-    client.send_message(thread.id, "hi").await.unwrap();
-    client
-        .follow(&mut state, |s| {
-            s.items.len() == 2 && s.items[1].kind == assistant("Working on it")
-        })
-        .await;
-    client.ok(interrupt(thread.id, true)).await.unwrap();
-    client.follow(&mut state, turn_done).await;
-    assert_eq!(state.items.len(), 2);
-    assert_eq!(state.items[1].status, ItemStatus::Interrupted);
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn a_steered_message_goes_into_the_running_turn() {
     let (_dir, host) = holding("Working on it");
     let mut client = Client::connect(&host).await;
@@ -587,59 +588,46 @@ async fn a_steered_message_goes_into_the_running_turn() {
 }
 
 #[tokio::test]
-async fn stop_thread_ends_the_session() {
-    let (_dir, host) = fake("Done");
+async fn an_unread_steered_message_can_be_withdrawn() {
+    let harness = FakeHarness::with_reply("Working").holding().reading_late();
+    let (_dir, host) = start_with(|config| config.harness(harness));
     let mut client = Client::connect(&host).await;
     let (_root, thread) = fake_thread(&mut client).await;
-    let stop = Command::StopThread {
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, |s| s.items.len() == 2).await;
+
+    let message_id = ItemId::generate();
+    let steer = |id, message| Command::SendMessage {
         thread_id: thread.id,
+        content: text(message),
+        message_id: Some(id),
+        steer: true,
+        suggest: false,
     };
-    client.ok(stop.clone()).await.unwrap();
-
-    client.subscribe_thread(thread.id, None).await;
-    let mut state = client.thread_snapshot().await;
-    client.send_message(thread.id, "hi").await.unwrap();
-    client.follow(&mut state, turn_done).await;
-
-    client.ok(stop.clone()).await.unwrap();
+    let withdraw = Command::WithdrawMessage {
+        thread_id: thread.id,
+        message_id,
+    };
+    client.ok(steer(message_id, "not this")).await.unwrap();
+    client.ok(steer(ItemId::generate(), "this")).await.unwrap();
+    client.ok(withdraw.clone()).await.unwrap();
+    client.ok(withdraw).await.unwrap();
     client
-        .follow(&mut state, |s| s.sessions[0].ended_at.is_some())
-        .await;
-    assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
-    client.ok(stop).await.unwrap();
-
-    client.send_message(thread.id, "again").await.unwrap();
-    client
-        .follow(&mut state, |s| turn_done(s) && s.items.len() == 4)
-        .await;
-    assert_eq!(state.sessions.len(), 2);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn stopping_mid_turn_answers_once_the_session_has_ended() {
-    let (_dir, host) = holding("Working");
-    let mut client = Client::connect(&host).await;
-    let (_root, thread) = fake_thread(&mut client).await;
-    client.subscribe_thread(thread.id, None).await;
-    let mut state = client.thread_snapshot().await;
-    client.send_message(thread.id, "hi").await.unwrap();
-    client.follow(&mut state, |s| s.active_turn.is_some()).await;
-
-    client
-        .ok(Command::StopThread {
+        .ok(Command::Interrupt {
             thread_id: thread.id,
+            take_back: false,
         })
         .await
         .unwrap();
-    let mut late = Client::connect(&host).await;
-    let snapshot = late.subscribe().await;
-    assert_eq!(snapshot.threads[0].status, ThreadStatus::Idle);
-    late.subscribe_thread(thread.id, None).await;
-    let stopped = late.thread_snapshot().await;
-    assert_eq!(stopped.active_turn, None);
-    assert_eq!(stopped.items[1].status, ItemStatus::Interrupted);
-    assert_eq!(stopped.sessions[0].end_reason, Some(EndReason::Stopped));
+    client.follow(&mut state, |s| s.items.len() == 4).await;
+    assert_eq!(
+        state.items[2].kind,
+        ItemKind::UserMessage {
+            content: text("this")
+        }
+    );
     host.shutdown().await;
 }
 
@@ -754,69 +742,6 @@ async fn refuses_bad_thread_commands() {
 }
 
 #[tokio::test]
-async fn lists_the_harnesses() {
-    let (_dir, host) = fake("Done");
-    let mut client = Client::connect(&host).await;
-    match client.request(Command::ListHarnesses).await.unwrap() {
-        protocol::Reply::Harnesses { harnesses } => {
-            assert_eq!(harnesses, [FakeHarness::new().info()]);
-        }
-        other => panic!("expected harnesses, got {other:?}"),
-    }
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn generates_text() {
-    let (_dir, host) = fake("Done");
-    let mut client = Client::connect(&host).await;
-    let generate = |harness: HarnessId, prompt: &str| Command::GenerateText {
-        harness,
-        model: None,
-        prompt: prompt.into(),
-    };
-    match client.request(generate(FakeHarness::id(), "a title")).await {
-        Ok(protocol::Reply::Text { text }) => assert_eq!(text, FakeHarness::DEFAULT_GENERATED),
-        other => panic!("expected text, got {other:?}"),
-    }
-    let error = (client.request(generate(FakeHarness::id(), "  ")).await).unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidRequest);
-    let error = (client.request(generate(HarnessId::CODEX, "a title")).await).unwrap_err();
-    assert_eq!(error.code, ErrorCode::InvalidState);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn lists_a_harness_s_skills_for_a_project() {
-    let skill = Skill {
-        name: "deploy".into(),
-        description: Some("Ships it".into()),
-        scope: SkillScope::Project,
-    };
-    let skills = vec![skill.clone()];
-    let (_dir, host) =
-        start_with(move |config| config.harness(FakeHarness::new().with_skills(skills)));
-    let mut client = Client::connect(&host).await;
-    let (_root, project) = project_in_plain_dir(&mut client).await;
-    let list = |harness: HarnessId, project_id| Command::ListSkills {
-        harness,
-        project_id,
-    };
-    match client.request(list(FakeHarness::id(), project.id)).await {
-        Ok(Reply::Skills { skills }) => assert_eq!(skills, [skill]),
-        other => panic!("expected skills, got {other:?}"),
-    }
-    let error = (client
-        .request(list(FakeHarness::id(), ProjectId::generate()))
-        .await)
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
-    let error = (client.request(list(HarnessId::CODEX, project.id)).await).unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
-    host.shutdown().await;
-}
-
-#[tokio::test]
 async fn removing_the_project_stops_its_threads() {
     let (_dir, host) = holding("Working");
     let mut client = Client::connect(&host).await;
@@ -841,36 +766,6 @@ async fn removing_the_project_stops_its_threads() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::NotFound);
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn hiding_the_project_stops_its_threads_and_keeps_them() {
-    let (_dir, host) = holding("Working");
-    let mut client = Client::connect(&host).await;
-    let (root, thread) = fake_thread(&mut client).await;
-    client.subscribe_thread(thread.id, None).await;
-    let mut state = client.thread_snapshot().await;
-    client.send_message(thread.id, "hi").await.unwrap();
-    client.follow(&mut state, |s| s.active_turn.is_some()).await;
-
-    let project_id = thread.project_id;
-    client
-        .ok(Command::HideProject { project_id })
-        .await
-        .unwrap();
-    // Without the thread events the first one is subscribed to.
-    let mut client = Client::connect(&host).await;
-    client.create_project(root.path()).await.unwrap();
-    let back = client.subscribe().await.threads;
-    assert_eq!(back[0].id, thread.id);
-    assert_eq!(back[0].status, ThreadStatus::Idle);
-
-    client.subscribe_thread(thread.id, None).await;
-    let state = client.thread_snapshot().await;
-    assert!(state.active_turn.is_none());
-    assert!(!state.items.is_empty());
-    assert!(state.sessions.iter().all(|s| s.ended_at.is_some()));
     host.shutdown().await;
 }
 

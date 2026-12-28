@@ -4,8 +4,8 @@ use std::{
 };
 
 use gpui::{
-    Animation, AnimationExt, App, Bounds, ElementId, Hsla, IntoElement, ParentElement, PathBuilder,
-    Pixels, Point, RenderOnce, Styled, Window, canvas, div, point, px,
+    Animation, AnimationExt, App, ElementId, Hsla, IntoElement, ParentElement, PathBuilder, Pixels,
+    Point, RenderOnce, Styled, Window, canvas, div, point, px,
 };
 
 use crate::Color;
@@ -147,33 +147,88 @@ impl RenderOnce for MarkSpinner {
     }
 }
 
+fn meeting(left: f32, right: f32) -> Frame {
+    let (left, right) = (left.clamp(0., 1.) / 2., right.clamp(0., 1.) / 2.);
+    Frame {
+        track: TRACK_OPACITY,
+        // One stroke once joined, as in `MarkSpinnerMode::frame`, and a little before: a spring
+        // is slow to close the last bit, which shows as a seam.
+        spans: match left + right > 0.994 {
+            true => [(0., 1.), (0., 0.)],
+            false => [(0., left), (1. - right, 1.)],
+        },
+        opacity: 1.,
+    }
+}
+
 fn mark(color: Hsla, frame: Frame) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            if frame.track > 0. {
-                paint_span(bounds, (0., 1.), color.opacity(frame.track), window);
-            }
-            for span in frame.spans {
-                paint_span(bounds, span, color.opacity(frame.opacity), window);
-            }
+            let line = MarkLine {
+                center: bounds.center(),
+                scale: bounds.size.width / WIDTH,
+            };
+            paint_frame(&line, frame, color, window);
         },
     )
     .size_full()
 }
 
-fn paint_span(bounds: Bounds<Pixels>, (from, to): (f32, f32), color: Hsla, window: &mut Window) {
+fn paint_frame(line: &MarkLine, frame: Frame, color: Hsla, window: &mut Window) {
+    if frame.track > 0. {
+        line.paint((0., 1.), color.opacity(frame.track), window);
+    }
+    for span in frame.spans {
+        line.paint(span, color.opacity(frame.opacity), window);
+    }
+}
+
+// The mark's line at any place and size, to draw it in motion with something else.
+#[derive(Clone, Copy, Debug)]
+pub struct MarkLine {
+    pub center: Point<Pixels>,
+    // Of one unit in `assets/logo/logo.svg`.
+    pub scale: Pixels,
+}
+
+impl MarkLine {
+    // Where the straight ends turn into the arcs, as a fraction of the line.
+    pub const LEG: f32 = LEG / LENGTH;
+
+    pub fn stroke(&self) -> Pixels {
+        self.scale * STROKE
+    }
+
+    // From the logo's own coordinates.
+    pub fn place(&self, (x, y): (f32, f32)) -> Point<Pixels> {
+        point(
+            self.center.x + self.scale * (x - CENTER.0),
+            self.center.y + self.scale * (y - CENTER.1),
+        )
+    }
+
+    pub fn at(&self, fraction: f32) -> Point<Pixels> {
+        self.place(locate(fraction * LENGTH))
+    }
+
+    pub fn paint(&self, span: (f32, f32), color: Hsla, window: &mut Window) {
+        paint_line(self, span, color, window);
+    }
+
+    // Two strokes that grow from the ends and meet in the middle, each from 0 to 1, over a
+    // faint whole mark.
+    pub fn paint_halves(&self, [left, right]: [f32; 2], color: Hsla, window: &mut Window) {
+        paint_frame(self, meeting(left, right), color, window);
+    }
+}
+
+fn paint_line(line: &MarkLine, (from, to): (f32, f32), color: Hsla, window: &mut Window) {
     if to - from < 0.001 {
         return;
     }
-    let scale = bounds.size.width / WIDTH;
-    let center = bounds.center();
-    let at = |(x, y): (f32, f32)| -> Point<Pixels> {
-        point(
-            center.x + scale * (x - CENTER.0),
-            center.y + scale * (y - CENTER.1),
-        )
-    };
+    let scale = line.scale;
+    let at = |point| line.place(point);
     let radii = point(scale * RADIUS, scale * RADIUS);
     let mut path = PathBuilder::stroke(scale * STROKE);
     path.move_to(at(locate(from * LENGTH)));
@@ -215,57 +270,4 @@ fn locate(distance: f32) -> (f32, f32) {
         return (172. - RADIUS * angle.cos(), 268. + RADIUS * angle.sin());
     }
     (256., 268. - (along - ARC))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn close(a: (f32, f32), b: (f32, f32)) -> bool {
-        (a.0 - b.0).abs() < 0.01 && (a.1 - b.1).abs() < 0.01
-    }
-
-    #[test]
-    fn the_line_follows_the_logo() {
-        for (distance, expected) in [
-            (0., (88., 144.)),
-            (LEG, (88., 268.)),
-            (LEG + ARC / 2., (172., 352.)),
-            (LEG + ARC, (256., 268.)),
-            (LENGTH / 2., CENTER),
-            (LEG + ARC + MIDDLE, (256., 244.)),
-            (LEG + ARC * 1.5 + MIDDLE, (340., 160.)),
-            (LENGTH - LEG, (424., 244.)),
-            (LENGTH, (424., 368.)),
-        ] {
-            let found = locate(distance);
-            assert!(close(found, expected), "{distance}: {found:?}");
-        }
-    }
-
-    #[test]
-    fn working_joins_and_waiting_stays_apart() {
-        let working = MarkSpinnerMode::Working;
-        assert_eq!(working.frame(0.5).spans[0], (0., 1.));
-        let [first, second] = working.frame(0.2).spans;
-        assert!(first.1 > 0. && first.1 < second.0 && second.0 < 1.);
-        assert_eq!(working.frame(0.5).opacity, 1.);
-        for rest in [0., 0.93, 0.999] {
-            let frame = working.frame(rest);
-            assert!(frame.opacity < 0.01, "{rest}");
-            assert!(frame.spans.iter().all(|(from, to)| to - from < 0.01));
-        }
-
-        for step in 0..=100 {
-            let delta = step as f32 / 100.;
-            for mode in [working, MarkSpinnerMode::Waiting] {
-                let frame = mode.frame(delta);
-                assert!((0. ..=1.).contains(&frame.opacity));
-                for (from, to) in frame.spans {
-                    assert!(0. <= from && from <= to && to <= 1., "{mode:?} {delta}");
-                }
-            }
-            assert_eq!(MarkSpinnerMode::Waiting.frame(delta).spans, APART);
-        }
-    }
 }

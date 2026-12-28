@@ -10,7 +10,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use futures::{FutureExt as _, channel::oneshot, future::Shared};
@@ -57,6 +57,7 @@ pub struct Account {
     generation: u64,
     sign_in: Option<PendingSignIn>,
     refreshing: Option<Shared<Task<Result<String, AccountError>>>>,
+    deleting: bool,
     avatar: Option<Arc<Image>>,
     avatar_url: Option<String>,
     avatar_task: Option<Task<()>>,
@@ -64,8 +65,32 @@ pub struct Account {
 
 struct Session {
     access: String,
-    expires_at: Instant,
+    expiry: Expiry,
     refresh: String,
+}
+
+// Monotonic time stops during sleep on macOS and Linux, and the wall clock can be set back, so
+// the first to run out counts.
+struct Expiry {
+    monotonic: Instant,
+    wall: SystemTime,
+}
+
+impl Expiry {
+    fn after(lifetime: Duration) -> Self {
+        Self {
+            monotonic: Instant::now() + lifetime,
+            wall: SystemTime::now() + lifetime,
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        self.is_current_at(Instant::now(), SystemTime::now())
+    }
+
+    fn is_current_at(&self, monotonic: Instant, wall: SystemTime) -> bool {
+        self.monotonic > monotonic + EXPIRY_MARGIN && self.wall > wall + EXPIRY_MARGIN
+    }
 }
 
 struct PendingSignIn {
@@ -126,6 +151,7 @@ impl Account {
             generation: 0,
             sign_in: None,
             refreshing: None,
+            deleting: false,
             avatar: None,
             avatar_url: None,
             avatar_task: None,
@@ -160,6 +186,10 @@ impl Account {
 
     pub fn error(&self) -> Option<&AccountError> {
         self.error.as_ref()
+    }
+
+    pub fn deleting(&self) -> bool {
+        self.deleting
     }
 
     pub fn server(&self) -> &str {
@@ -256,12 +286,56 @@ impl Account {
         .detach();
     }
 
+    // Deletes the account on the server, which signs out all its devices, then signs out here.
+    pub fn delete(&mut self, cx: &mut Context<Self>) {
+        if self.deleting || !matches!(self.state, AccountState::SignedIn(_)) {
+            return;
+        }
+        self.deleting = true;
+        let generation = self.generation;
+        let api = self.api.clone();
+        let token = self.access_token(cx);
+        cx.spawn(async move |this, cx| {
+            let result = match token.await {
+                Ok(token) => {
+                    cx.background_spawn(async move { api.delete_user(&token) })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            this.update(cx, |this, cx| {
+                match &result {
+                    Ok(()) => Toast::new(ToastKind::Success, "Account deleted").show(cx),
+                    Err(error) => {
+                        tracing::warn!(%error, "couldn't delete the account");
+                        Toast::new(ToastKind::Error, "Couldn't delete your account")
+                            .description(error.to_string())
+                            .show(cx)
+                    }
+                };
+                if this.generation != generation {
+                    return;
+                }
+                this.deleting = false;
+                if result.is_ok() {
+                    let path = this.profile_path.clone();
+                    this.reset(cx);
+                    cx.background_spawn(async move { forget(&path) }).detach();
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     pub fn access_token(&mut self, cx: &mut Context<Self>) -> Task<Result<String, AccountError>> {
         if matches!(self.state, AccountState::SignedOut) {
             return Task::ready(Err(AccountError::SignedOut));
         }
         if let Some(session) = &self.session
-            && session.expires_at > Instant::now() + EXPIRY_MARGIN
+            && session.expiry.is_current()
         {
             return Task::ready(Ok(session.access.clone()));
         }
@@ -274,6 +348,20 @@ impl Account {
             }
         };
         cx.spawn(async move |_, _| refreshing.await)
+    }
+
+    // A token other than `rejected`, which the server refused before it was due to expire.
+    pub fn replace_token(
+        &mut self,
+        rejected: &str,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<String, AccountError>> {
+        if let Some(session) = &mut self.session
+            && session.access == rejected
+        {
+            session.expiry = Expiry::after(Duration::ZERO);
+        }
+        self.access_token(cx)
     }
 
     // In the account's device directory. `accepts_remote` only for this device.
@@ -342,7 +430,7 @@ impl Account {
                         Ok(access)
                     }
                     Err(error) => {
-                        if error.is_rejected() || matches!(error, AccountError::SignedOut) {
+                        if error.ends_session() {
                             let path = this.profile_path.clone();
                             this.reset(cx);
                             cx.background_spawn(async move { forget(&path) }).detach();
@@ -380,7 +468,7 @@ impl Account {
         .detach();
         self.session = Some(Session {
             access: tokens.access_token,
-            expires_at: Instant::now() + Duration::from_secs(tokens.expires_in),
+            expiry: Expiry::after(Duration::from_secs(tokens.expires_in)),
             refresh: tokens.refresh_token,
         });
         self.state = AccountState::SignedIn(profile);
@@ -442,6 +530,7 @@ impl Account {
         self.generation += 1;
         self.session = None;
         self.refreshing = None;
+        self.deleting = false;
         self.state = AccountState::SignedOut;
         self.error = None;
         self.load_avatar(cx);
@@ -457,9 +546,7 @@ impl Account {
 
 fn end_session(api: &Api, session: Option<Session>) {
     let access = match session {
-        Some(session) if session.expires_at > Instant::now() + EXPIRY_MARGIN => {
-            Some(session.access)
-        }
+        Some(session) if session.expiry.is_current() => Some(session.access),
         session => session
             .map(|session| session.refresh)
             .or_else(|| store::load_refresh_token().ok().flatten())
@@ -482,12 +569,28 @@ fn forget(path: &std::path::Path) {
     }
 }
 
-// GitHub serves any size; the rail shows it at most 32px on a 2x screen.
+// GitHub serves any size; the app shows it at most 32px on a 2x screen.
 fn avatar_size(url: &str) -> String {
     if url.starts_with("https://avatars.githubusercontent.com/") {
         let separator = if url.contains('?') { '&' } else { '?' };
         format!("{url}{separator}s=64")
     } else {
         url.to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_token_expires_during_sleep() {
+        let hour = Duration::from_secs(60 * 60);
+        let expiry = Expiry::after(hour);
+        let (monotonic, wall) = (Instant::now(), SystemTime::now());
+
+        assert!(expiry.is_current_at(monotonic, wall));
+        assert!(!expiry.is_current_at(monotonic, wall + 2 * hour));
+        assert!(!expiry.is_current_at(monotonic + 2 * hour, wall));
     }
 }

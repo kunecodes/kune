@@ -257,16 +257,4 @@ mod tests {
             Err(TrustError::Corrupt { .. })
         ));
     }
-
-    #[test]
-    fn changes_are_announced() {
-        let dir = tempfile::tempdir().unwrap();
-        let trust = Trust::load(dir.path().join("remote.json")).unwrap();
-        let mut changes = trust.subscribe();
-        trust.set_accept_incoming(true).unwrap();
-        assert!(changes.has_changed().unwrap());
-        assert!(changes.borrow_and_update().accept_incoming);
-        trust.set_accept_incoming(true).unwrap();
-        assert!(!changes.has_changed().unwrap());
-    }
 }

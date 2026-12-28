@@ -3,7 +3,9 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 use identity::Identity;
 use protocol::{HarnessId, WorktreeOptions};
 
-use crate::{AutoCompact, Harness, WorktreeConfig, WorktreeLocation};
+use computer_use::KnownApp;
+
+use crate::{AutoCompact, CursorLook, Harness, Shell, WorktreeConfig, WorktreeLocation};
 
 pub struct HostConfig {
     pub identity: Identity,
@@ -13,6 +15,8 @@ pub struct HostConfig {
     // Where the secrets users give their agents are kept while a session runs; next to the
     // database unless set. The host empties it when it starts.
     pub secrets_dir: PathBuf,
+    // Where the projects' saved secrets are; next to the database unless set.
+    pub project_secrets_dir: PathBuf,
     // In `worktrees`, next to the database, unless set.
     pub worktrees: WorktreeConfig,
     pub harnesses: Vec<Arc<dyn Harness>>,
@@ -20,8 +24,37 @@ pub struct HostConfig {
     pub auto_compact: HashMap<HarnessId, AutoCompact>,
     // Compact big idle threads by itself, just before their prompt cache expires.
     pub compact_idle: bool,
+    // Lets agents use this device's apps.
+    pub computer_use: Option<ComputerUse>,
+    // What terminals run; `None` is this device's usual one.
+    pub shell: Option<Shell>,
+    // Ask the agents in use how much of their limits is gone, every few minutes. Off, that's only
+    // when their status is refreshed.
+    pub watch_usage: bool,
     // How long a stopped session gets to exit before the host drops it.
     pub stop_grace: Duration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputerUse {
+    pub look: CursorLook,
+    // Each thread, before it first uses them.
+    pub ask: bool,
+    // Typing and shortcuts, which need the user's focus.
+    pub typing: bool,
+    // As if they weren't there.
+    pub blocked: Vec<KnownApp>,
+}
+
+impl From<CursorLook> for ComputerUse {
+    fn from(look: CursorLook) -> Self {
+        Self {
+            look,
+            ask: true,
+            typing: true,
+            blocked: Vec::new(),
+        }
+    }
 }
 
 impl HostConfig {
@@ -35,6 +68,7 @@ impl HostConfig {
         };
         let attachments_dir = beside("attachments");
         let secrets_dir = beside("secrets");
+        let project_secrets_dir = beside("project-secrets");
         let worktrees = WorktreeConfig {
             location: WorktreeLocation::Folder(beside("worktrees")),
             options: WorktreeOptions {
@@ -47,10 +81,14 @@ impl HostConfig {
             db_path,
             attachments_dir,
             secrets_dir,
+            project_secrets_dir,
             worktrees,
             harnesses: Vec::new(),
             auto_compact: HashMap::new(),
             compact_idle: false,
+            computer_use: None,
+            shell: None,
+            watch_usage: false,
             stop_grace: Self::STOP_GRACE,
         }
     }
@@ -82,6 +120,21 @@ impl HostConfig {
 
     pub fn compact_idle(mut self, compact_idle: bool) -> Self {
         self.compact_idle = compact_idle;
+        self
+    }
+
+    pub fn computer_use(mut self, computer_use: Option<ComputerUse>) -> Self {
+        self.computer_use = computer_use;
+        self
+    }
+
+    pub fn shell(mut self, shell: Option<Shell>) -> Self {
+        self.shell = shell;
+        self
+    }
+
+    pub fn watch_usage(mut self, watch_usage: bool) -> Self {
+        self.watch_usage = watch_usage;
         self
     }
 

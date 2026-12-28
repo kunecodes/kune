@@ -47,7 +47,7 @@ pub struct LabeledDivider {
     icon: Option<IconName>,
     icon_size: IconSize,
     icon_color: Color,
-    details: Vec<SharedString>,
+    details: Vec<AnyElement>,
     live: bool,
 }
 
@@ -79,8 +79,12 @@ impl LabeledDivider {
         self
     }
 
-    pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
-        self.details.push(detail.into());
+    pub fn detail(self, detail: impl Into<SharedString>) -> Self {
+        self.detail_element(div().child(detail.into()))
+    }
+
+    pub fn detail_element(mut self, detail: impl IntoElement) -> Self {
+        self.details.push(detail.into_any_element());
         self
     }
 

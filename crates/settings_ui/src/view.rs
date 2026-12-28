@@ -1,10 +1,12 @@
-use client::ProjectRef;
+use std::collections::HashSet;
+
+use client::{Hosts, ProjectRef};
 use gpui::{
     AnyElement, AppContext, Context, Entity, Focusable, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Window, div, prelude::FluentBuilder, px,
 };
-use project_icon::{ProjectIcon, ProjectIcons};
+use project_icon::ProjectIcons;
 use protocol::HarnessId;
 use theme::ActiveTheme;
 use ui::{
@@ -13,9 +15,10 @@ use ui::{
 };
 
 use crate::{
-    DismissHandler, OpenThreadHandler,
+    DismissHandler,
     categories::{Category, Item, groups},
-    providers,
+    devices, projects,
+    providers::{self, CARD_RADIUS},
 };
 
 const SIDEBAR_WIDTH: Pixels = px(232.);
@@ -23,21 +26,26 @@ const SIDEBAR_WIDTH: Pixels = px(232.);
 const RADIUS: Pixels = px(11.);
 const CONTENT_PADDING: Pixels = px(32.);
 const NAV_ROW_HEIGHT: Pixels = px(32.);
-const CARD_PADDING: Pixels = px(16.);
-const BLOCK_GAP: Pixels = px(28.);
+pub(crate) const CARD_PADDING: Pixels = px(16.);
+pub(crate) const BLOCK_GAP: Pixels = px(28.);
 
 pub(crate) struct SettingsView {
     search: Entity<TextInput>,
     category: Category,
-    provider: Option<HarnessId>,
+    // Whose page is open in Projects, instead of the list.
+    pub(crate) project: Option<ProjectRef>,
+    expanded: HashSet<HarnessId>,
     scroll: ScrollHandle,
     open: bool,
     pub(crate) on_dismiss: Option<DismissHandler>,
-    pub(crate) on_open_thread: Option<OpenThreadHandler>,
     _search_changed: Subscription,
-    _host_changed: Subscription,
+    _hosts_changed: Subscription,
+    _host_changes: Vec<Subscription>,
     _icons_changed: Subscription,
+    _account_changed: Subscription,
     _devices_changed: Option<Subscription>,
+    _updater_changed: Option<Subscription>,
+    _voice_changed: Option<Subscription>,
 }
 
 impl SettingsView {
@@ -55,24 +63,36 @@ impl SettingsView {
                 cx.notify();
             }
         });
-        let host_store = client::Client::local(cx).host_store();
-        let _host_changed = cx.observe(&host_store, |_, _, cx| cx.notify());
+        let _hosts_changed = cx.observe(&Hosts::global(cx), |this, _, cx| {
+            this._host_changes = observe_hosts(cx);
+            cx.notify();
+        });
         let icons = ProjectIcons::global(cx);
         let _icons_changed = cx.observe(&icons, |_, _, cx| cx.notify());
+        let account = ::account::Account::global(cx);
+        let _account_changed = cx.observe(&account, |_, _, cx| cx.notify());
         let _devices_changed = ::devices::Devices::try_global(cx)
             .map(|devices| cx.observe(&devices, |_, _, cx| cx.notify()));
+        let _updater_changed = updater::Updater::try_global(cx)
+            .map(|updater| cx.observe(&updater, |_, _, cx| cx.notify()));
+        let _voice_changed =
+            ::voice::Voice::try_global(cx).map(|voice| cx.observe(&voice, |_, _, cx| cx.notify()));
         Self {
             search,
             category: Category::Appearance,
-            provider: None,
+            project: None,
+            expanded: HashSet::new(),
             scroll: ScrollHandle::new(),
             open: false,
             on_dismiss: None,
-            on_open_thread: None,
             _search_changed,
-            _host_changed,
+            _hosts_changed,
+            _host_changes: observe_hosts(cx),
             _icons_changed,
+            _account_changed,
             _devices_changed,
+            _updater_changed,
+            _voice_changed,
         }
     }
 
@@ -95,6 +115,7 @@ impl SettingsView {
             providers::refresh(None, cx);
         }
         self.category = category;
+        self.project = None;
         self.search.update(cx, |search, cx| search.set_text("", cx));
         self.scroll.set_offset(Default::default());
         cx.notify();
@@ -146,6 +167,21 @@ impl SettingsView {
                                 }),
                         )
                         .child(Text::new(category.label()))
+                        .when(category.is_beta(), |row| {
+                            row.child(
+                                div()
+                                    .ml_auto()
+                                    .px(px(6.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(colors.border)
+                                    .child(
+                                        Text::new("Beta")
+                                            .size(TextSize::XSmall)
+                                            .color(Color::Muted),
+                                    ),
+                            )
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| this.select(category, cx)))
                 }))
         });
@@ -170,22 +206,60 @@ impl SettingsView {
             .child(div().pt(px(4.)).flex().flex_col().children(groups))
     }
 
-    fn header(&self, title: SharedString, results: Option<SharedString>) -> impl IntoElement {
+    fn header(
+        &self,
+        title: SharedString,
+        results: Option<SharedString>,
+        parent: Option<Category>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let hover = cx.theme().colors.hover;
+        let parent = parent.map(|category| {
+            div()
+                .id("settings-parent")
+                .mx(px(-4.))
+                .px(px(4.))
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover))
+                .child(
+                    Text::new(category.label())
+                        .size(TextSize::Large)
+                        .color(Color::Muted),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.select(category, cx)))
+        });
+        let slash = || Text::new("/").size(TextSize::Large).color(Color::Muted);
         div()
             .flex_none()
+            .h(px(28.))
+            .mt(px(14.))
+            .mb(px(16.))
             .flex()
-            .flex_col()
-            .gap(px(4.))
+            .items_center()
+            .gap(px(6.))
             .px(CONTENT_PADDING)
             .pr(px(64.))
-            .pt(px(28.))
-            .pb(px(20.))
             .child(
-                Text::new(title)
-                    .size(TextSize::XLarge)
-                    .weight(FontWeight::SEMIBOLD),
+                Text::new("Settings")
+                    .size(TextSize::Large)
+                    .color(Color::Muted),
             )
-            .children(results.map(|results| Text::new(results).color(Color::Muted)))
+            .child(slash())
+            .when_some(parent, |this, parent| this.child(parent).child(slash()))
+            .child(
+                div().min_w_0().child(
+                    Text::new(title)
+                        .size(TextSize::Large)
+                        .weight(FontWeight::MEDIUM)
+                        .truncate(true),
+                ),
+            )
+            .children(results.map(|results| {
+                div()
+                    .pl(px(6.))
+                    .child(Text::new(results).color(Color::Muted))
+            }))
     }
 
     fn close_button(&self) -> impl IntoElement {
@@ -209,12 +283,18 @@ impl Render for SettingsView {
         let raw_query = self.search.read(cx).value().trim().to_owned();
         let query = raw_query.to_lowercase();
         let searching = !query.is_empty();
+        // It may have been removed, or its host.
+        let project = (self.project).and_then(|id| Some((id, projects::name(id, cx)?)));
+        if project.is_none() {
+            self.project = None;
+        }
+        let parent = (project.is_some() && !searching).then_some(Category::Projects);
 
         let (title, results, body): (SharedString, Option<SharedString>, AnyElement) = if searching
         {
             let hits: Vec<_> = Category::all()
                 .map(|category| {
-                    let items = category.search(&query, self.on_open_thread.as_ref(), cx);
+                    let items = category.search(&query, cx);
                     (category, items)
                 })
                 .filter(|(_, items)| !items.is_empty())
@@ -258,31 +338,26 @@ impl Render for SettingsView {
                     .into_any_element()
             };
             ("Search".into(), results, body)
+        } else if let Some((id, name)) = project {
+            let body = blocks(&projects::project_items(id, cx), cx);
+            (name, None, body)
         } else {
-            let tab = (self.category == Category::Providers)
-                .then(|| providers::selected(self.provider.as_ref(), cx))
-                .flatten();
-            let items = match &tab {
-                Some(tab) => providers::tab_items(tab, cx),
-                None => self.category.items(self.on_open_thread.as_ref(), cx),
+            let body = match self.category {
+                Category::Providers => {
+                    let toggle = cx.listener(|this, id: &HarnessId, _, cx| {
+                        if !this.expanded.remove(id) {
+                            this.expanded.insert(id.clone());
+                        }
+                        cx.notify();
+                    });
+                    providers::page(&self.expanded, toggle, cx)
+                }
+                Category::Devices => devices::signed_out_page(cx)
+                    .unwrap_or_else(|| blocks(&self.category.items(cx), cx)),
+                category => blocks(&category.items(cx), cx),
             };
-            (self.category.label().into(), None, blocks(&items, cx))
+            (self.category.label().into(), None, body)
         };
-        let tabs = (!searching && self.category == Category::Providers)
-            .then(|| providers::selected(self.provider.as_ref(), cx))
-            .flatten()
-            .map(|selected| {
-                let select = cx.listener(|this, id: &HarnessId, _, cx| {
-                    this.provider = Some(id.clone());
-                    this.scroll.set_offset(Default::default());
-                    cx.notify();
-                });
-                div()
-                    .flex_none()
-                    .px(CONTENT_PADDING)
-                    .pb(px(20.))
-                    .child(providers::tab_bar(&selected, select, cx))
-            });
 
         let colors = cx.theme().colors.clone();
         let content = div()
@@ -294,8 +369,7 @@ impl Render for SettingsView {
             .flex_col()
             .bg(colors.bg)
             .rounded_r(RADIUS)
-            .child(self.header(title, results))
-            .children(tabs)
+            .child(self.header(title, results, parent, cx))
             .child(
                 div()
                     .relative()
@@ -323,6 +397,18 @@ impl Render for SettingsView {
     }
 }
 
+fn observe_hosts(cx: &mut Context<SettingsView>) -> Vec<Subscription> {
+    let clients: Vec<_> = Hosts::global(cx).read(cx).clients().cloned().collect();
+    (clients.iter())
+        .flat_map(|client| {
+            [
+                cx.observe(&client.host_store(), |_, _, cx| cx.notify()),
+                cx.observe(&client.status(), |_, _, cx| cx.notify()),
+            ]
+        })
+        .collect()
+}
+
 // Runs of items sharing a section become one card under that section's heading; a standalone
 // item heads the card after it instead.
 fn blocks(items: &[Item], cx: &mut Context<SettingsView>) -> AnyElement {
@@ -338,16 +424,12 @@ fn blocks(items: &[Item], cx: &mut Context<SettingsView>) -> AnyElement {
             continue;
         }
         let start = i;
-        while i < items.len()
-            && !items[i].standalone
-            && items[i].section == item.section
-            && items[i].project == item.project
-        {
+        while i < items.len() && !items[i].standalone && items[i].section == item.section {
             i += 1;
         }
         let heading = heading
             .take()
-            .or_else(|| Some(section_heading(item.section.clone()?, item.project)));
+            .or_else(|| Some(section_heading(item.section.clone()?)));
         blocks.push(
             div()
                 .flex()
@@ -374,10 +456,21 @@ fn card(items: &[Item], cx: &mut Context<SettingsView>) -> impl IntoElement {
         if i > 0 {
             children.push(Divider::horizontal().into_any_element());
         }
+        let row = div()
+            .when(!item.bleeds, |row| row.px(CARD_PADDING))
+            .child((item.row)(cx));
+        let Some((id, on_open)) = item.on_open.clone() else {
+            children.push(row.into_any_element());
+            continue;
+        };
+        let hover = colors.hover;
         children.push(
-            div()
-                .px(CARD_PADDING)
-                .child((item.row)(cx))
+            row.id(id)
+                .cursor_pointer()
+                .hover(move |style| style.bg(hover.opacity(0.5)))
+                .on_click(move |_, window, cx| on_open(window, cx))
+                .when(i == 0, |row| row.rounded_t(CARD_RADIUS))
+                .when(i + 1 == items.len(), |row| row.rounded_b(CARD_RADIUS))
                 .into_any_element(),
         );
     }
@@ -391,13 +484,13 @@ fn card(items: &[Item], cx: &mut Context<SettingsView>) -> impl IntoElement {
         .children(children)
 }
 
-fn section_heading(label: SharedString, project: Option<ProjectRef>) -> AnyElement {
+pub(crate) fn section_heading(label: SharedString) -> AnyElement {
+    // As high as the headings with a button, so every page's first card starts at the same place.
     div()
+        .h(px(24.))
         .px(px(2.))
         .flex()
         .items_center()
-        .gap(px(6.))
-        .children(project.map(ProjectIcon::new))
         .child(
             Text::new(label)
                 .size(TextSize::Small)

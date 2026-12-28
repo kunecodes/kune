@@ -15,15 +15,17 @@ pub(crate) fn top_bar(
     right_open: bool,
     right_maximized: bool,
     tree_open: bool,
+    opacity: f32,
     window: &Window,
     cx: &App,
 ) -> TitleBar {
     let traffic_lights = cfg!(target_os = "macos") && !window.is_fullscreen();
     let workspace = Workspace::global(cx).read(cx);
-    let can_go_back = workspace.can_go_back();
-    let can_go_forward = workspace.can_go_forward();
+    let can_go_back = workspace.can_go_back(cx);
+    let can_go_forward = workspace.can_go_forward(cx);
 
     TitleBar::new()
+        .content_opacity(opacity)
         .child(
             div()
                 .flex_none()

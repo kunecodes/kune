@@ -6,6 +6,8 @@ import type { HtmlEscapedString } from "hono/utils/html";
 
 type Body = HtmlEscapedString | Promise<HtmlEscapedString>;
 
+const SITE = "https://kune.codes";
+
 function asset(path: string) {
     return readFileSync(new URL(path, import.meta.url), "utf8");
 }
@@ -32,7 +34,7 @@ const style = raw(`
     ${asset("./pages.css")}
 `);
 
-function page(title: string, body: Body, footer?: Body) {
+function page(title: string, body: Body, footer?: Body, legal?: Body) {
     return html`<!doctype html>
         <html lang="en">
             <head>
@@ -50,6 +52,7 @@ function page(title: string, body: Body, footer?: Body) {
                         ${body}
                     </div>
                     ${footer ? html`<footer>${footer}</footer>` : ""}
+                    ${legal ? html`<p class="legal">${legal}</p>` : ""}
                 </main>
                 <script>
                     const time = document.querySelector("time");
@@ -109,6 +112,8 @@ export function signInPage(requestId: string, githubEnabled: boolean, email = ""
                 <button class="button ${githubEnabled ? "" : "primary"}" type="submit">Send sign-in link</button>
             </form>`,
         html`${monitor} You’ll return to the desktop app after signing in`,
+        html`By signing in you agree to our <a href="${SITE}/terms/" target="_blank">terms</a>.
+            Our <a href="${SITE}/privacy/" target="_blank">privacy policy</a> says what we keep.`,
     );
 }
 

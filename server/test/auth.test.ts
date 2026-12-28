@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createApp } from "../src/app.ts";
+import { deleteOldSignIns } from "../src/auth/accounts.ts";
 import { isLoopbackRedirect } from "../src/auth/web.ts";
 import { loadConfig } from "../src/config.ts";
 import { connect, migrate } from "../src/db.ts";
@@ -11,9 +12,10 @@ const databaseUrl = Bun.env.TEST_DATABASE_URL;
 const sql = connect(databaseUrl ?? "postgres://invalid");
 const sent: { to: string; link: string; expiresAt: Date }[] = [];
 const mailer: Mailer = { sendSignInLink: async (to, link, expiresAt) => void sent.push({ to, link, expiresAt }) };
-const config = loadConfig({ DATABASE_URL: databaseUrl ?? "x", PUBLIC_URL: "http://kune.test" });
+const config = loadConfig({ DATABASE_URL: databaseUrl ?? "x", PUBLIC_URL: "http://kune.test", EMAILS_PER_DAY: "1000" });
 const relay = createRelay(sql);
-const app = createApp(sql, config, mailer, relay);
+// The limits have their own tests, in limits.test.ts.
+const app = createApp(sql, config, mailer, relay, { limits: { emailsPerHour: 1000, startsPerQuarterHour: 1000 } });
 const REDIRECT = "http://127.0.0.1:53111/callback";
 
 const device = (overrides: Record<string, string> = {}) => ({
@@ -181,14 +183,70 @@ describe("desktop sign-in", () => {
         expect(response.status).toBe(401);
     });
 
-    test("reusing a rotated refresh token ends the session", async () => {
-        const { code, verifier } = await signInByEmail("linus@example.com");
-        const first = await (
-            await exchange({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: REDIRECT, device: device() })
-        ).json() as any;
-        const second = await (await exchange({ grant_type: "refresh_token", refresh_token: first.refresh_token })).json() as any;
-        expect((await exchange({ grant_type: "refresh_token", refresh_token: first.refresh_token })).status).toBe(401);
-        expect((await exchange({ grant_type: "refresh_token", refresh_token: second.refresh_token })).status).toBe(401);
+    describe("refresh tokens", () => {
+        async function session(email: string) {
+            const { code, verifier } = await signInByEmail(email);
+            const response = await exchange({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: REDIRECT, device: device() });
+            return ((await response.json()) as any).refresh_token as string;
+        }
+        // The next refresh token, or the status it was refused with.
+        async function refresh(token: string): Promise<string | number> {
+            const response = await exchange({ grant_type: "refresh_token", refresh_token: token });
+            return response.status === 200 ? ((await response.json()) as any).refresh_token : response.status;
+        }
+        const minutesPass = (minutes: number) =>
+            sql`update retired_refresh_tokens set retired_at = retired_at - make_interval(secs => ${minutes * 60})`;
+
+        test("one whose reply got lost can be used again, for a while", async () => {
+            const first = await session("lost@example.com");
+            await refresh(first);
+            await minutesPass(1);
+            const again = await refresh(first);
+            expect(again).toBeString();
+            const next = await refresh(again as string);
+            expect(next).toBeString();
+            expect(await refresh(next as string)).toBeString();
+        });
+
+        test("retrying doesn't make it last longer", async () => {
+            const first = await session("retry@example.com");
+            await refresh(first);
+            await minutesPass(1);
+            const again = await refresh(first);
+            await minutesPass(1.5);
+            expect(await refresh(first)).toBe(401);
+            expect(await refresh(again as string)).toBe(401);
+        });
+
+        test("retries at the same time all get an answer", async () => {
+            const first = await session("together@example.com");
+            const answers = await Promise.all([refresh(first), refresh(first), refresh(first)]);
+            for (const answer of answers) expect(answer).toBeString();
+        });
+
+        test("an old one coming back later ends the session", async () => {
+            const first = await session("linus@example.com");
+            const second = await refresh(first);
+            await minutesPass(3);
+            expect(await refresh(first)).toBe(401);
+            expect(await refresh(second as string)).toBe(401);
+        });
+
+        test("one from before the last ends the session, however soon", async () => {
+            const first = await session("older@example.com");
+            const third = await refresh((await refresh(first)) as string);
+            expect(await refresh(first)).toBe(401);
+            expect(await refresh(third as string)).toBe(401);
+        });
+
+        test("someone using a stolen one within the grace is noticed", async () => {
+            const first = await session("stolen@example.com");
+            const owners = await refresh(first);
+            const thiefs = await refresh((await refresh(first)) as string);
+            expect(thiefs).toBeString();
+            expect(await refresh(owners as string)).toBe(401);
+            expect(await refresh(thiefs as string)).toBe(401);
+        });
     });
 
     test("the same device ID in another account stays separate", async () => {
@@ -215,6 +273,26 @@ describe("desktop sign-in", () => {
         );
         const requestId = new URL(start.headers.get("location")!, "http://x").searchParams.get("request")!;
         expect((await app.request("/auth/email", form({ request: requestId, email: "spam@example.com" }))).status).toBe(429);
+    });
+
+    test("the sign-in page links to the terms and the privacy policy", async () => {
+        const { requestId } = await startSignIn();
+        const page = await (await app.request(`/auth/sign-in?request=${requestId}`)).text();
+        expect(page).toContain('href="https://kune.codes/terms/"');
+        expect(page).toContain('href="https://kune.codes/privacy/"');
+    });
+
+    test("a day-old sign-in is deleted with the address its email went to, a newer one isn't", async () => {
+        const [old, recent] = [await startSignIn(), await startSignIn()];
+        await app.request("/auth/email", form({ request: old.requestId, email: "old@example.com" }));
+        await app.request("/auth/email", form({ request: recent.requestId, email: "recent@example.com" }));
+        await sql`update auth_requests set created_at = now() - interval '25 hours' where id = ${old.requestId}`;
+        await sql`update auth_requests set created_at = now() - interval '23 hours' where id = ${recent.requestId}`;
+        await deleteOldSignIns(sql);
+        const left = await sql`select email from email_tokens where email in ('old@example.com', 'recent@example.com')`;
+        expect(left.map((row: { email: string }) => row.email)).toEqual(["recent@example.com"]);
+        const requests = await sql`select id from auth_requests where id in (${old.requestId}, ${recent.requestId})`;
+        expect(requests.map((row: { id: string }) => row.id)).toEqual([recent.requestId]);
     });
 
     test("only loopback callbacks are accepted", () => {
