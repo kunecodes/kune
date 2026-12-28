@@ -275,6 +275,13 @@ describe("desktop sign-in", () => {
         expect((await app.request("/auth/email", form({ request: requestId, email: "spam@example.com" }))).status).toBe(429);
     });
 
+    test("the sign-in page links to the terms and the privacy policy", async () => {
+        const { requestId } = await startSignIn();
+        const page = await (await app.request(`/auth/sign-in?request=${requestId}`)).text();
+        expect(page).toContain('href="https://kune.codes/terms/"');
+        expect(page).toContain('href="https://kune.codes/privacy/"');
+    });
+
     test("a day-old sign-in is deleted with the address its email went to, a newer one isn't", async () => {
         const [old, recent] = [await startSignIn(), await startSignIn()];
         await app.request("/auth/email", form({ request: old.requestId, email: "old@example.com" }));

@@ -82,7 +82,7 @@ Tables: `users`, `identities` (a user's GitHub or email), `devices`, `sessions`,
 - A name the user gave a device survives signing in again (`renamed_at`).
 - Deleting a user relies on `on delete cascade`, so a new table about users needs it too. `email_tokens` has only the address; `deleteUser` clears it.
 - `deleteOldSignIns` runs on start and every hour. It deletes `auth_requests` after a day, and `email_tokens` with them, so the address of someone who never finished signing in doesn't stay.
-- The privacy page in the website's repo (`src/legal/Privacy.tsx`) says what's kept and for how long: change it with this.
+- The privacy page in the website's repo (`src/legal/Privacy.tsx`) says what's kept and for how long: change it with this. The sign-in page links to it and to the terms.
 
 ## Sign-in
 
