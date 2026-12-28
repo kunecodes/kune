@@ -7922,6 +7922,7 @@ dependencies = [
  "model_picker",
  "project_icon",
  "protocol",
+ "serde_json",
  "settings",
  "settings_ui",
  "tempfile",

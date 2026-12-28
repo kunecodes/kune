@@ -17,10 +17,25 @@ pub(crate) type Key = (Place, Row);
 #[derive(Clone)]
 pub(crate) struct Entry<V> {
     pub key: Key,
+    // The thread it shows under.
+    pub lead: Option<ThreadRef>,
     pub view: V,
     pub height: f32,
     // Its place is kept empty while it follows the mouse.
     pub held: bool,
+}
+
+impl<V> Entry<V> {
+    // Whether it moves when `dragged` does: a project takes its threads along, and a thread the
+    // ones under it.
+    pub fn moves_with(&self, dragged: Row) -> bool {
+        self.key.1 == dragged
+            || match dragged {
+                Row::Project(id) => self.key.0 == Place::Project(id),
+                Row::Thread(id) => self.lead == Some(id),
+                _ => false,
+            }
+    }
 }
 
 struct Ghost<V> {
@@ -208,12 +223,12 @@ impl<V: Clone> ListState<V> {
                 Some(_) => bottom,
                 None => (top + bottom) / 2.,
             };
-            if entry.key.1 != row && y + entry.height / 2. >= edge {
+            if !entry.moves_with(row) && y + entry.height / 2. >= edge {
                 break;
             }
             y += entry.height;
             target = match (entry.key.1, target) {
-                (Row::Thread(id), _) if id == dragged => target,
+                (Row::Thread(id), _) if id == dragged || entry.lead.is_some() => target,
                 (Row::Thread(_), Target::Pinned(ix)) => Target::Pinned(ix + 1),
                 (Row::Thread(_), Target::Section(id, ix)) => Target::Section(id, ix + 1),
                 (Row::Group(Group::Pinned), _) => Target::Pinned(0),
@@ -272,6 +287,7 @@ mod tests {
     fn entry(place: Place, row: Row) -> Entry<()> {
         Entry {
             key: (place, row),
+            lead: None,
             view: (),
             height: ROW,
             held: false,
@@ -320,5 +336,25 @@ mod tests {
         assert_eq!(down(ROW / 2. - 1.), Target::Pinned(0));
         assert_eq!(down(ROW / 2. + 1.), Target::Pinned(1));
         assert_eq!(down(ROW * 1.5 + 1.), Target::Section(7, 0));
+    }
+
+    #[test]
+    fn a_thread_drops_past_the_ones_under_another() {
+        let host = DeviceId::generate();
+        let ids: Vec<ThreadRef> = (0..5).map(|_| thread(host)).collect();
+        let mut list = ListState::default();
+        let mut rows = group(Group::Pinned, &ids);
+        rows[2].lead = Some(ids[0]);
+        rows[3].lead = Some(ids[0]);
+        list.sync(rows, at(0), true);
+        let up = |row: f32| list.thread_target(ids[4], row * ROW + 1., (row + 1.) * ROW + 1.);
+        assert_eq!(up(5.), Target::Pinned(2));
+        assert_eq!(up(3.), Target::Pinned(1));
+        assert_eq!(up(2.), Target::Pinned(1));
+        assert_eq!(up(1.), Target::Pinned(0));
+        // With the two under it.
+        let down = |by: f32| list.thread_target(ids[0], ROW + by, 4. * ROW + by);
+        assert_eq!(down(0.), Target::Pinned(0));
+        assert_eq!(down(ROW / 2. + 1.), Target::Pinned(1));
     }
 }

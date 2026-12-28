@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::{BTreeMap, HashSet},
+    time::Duration,
+};
 
 use client::{Client, ConnectionStatus, ThreadRef};
 use gpui::{App, Context};
@@ -14,13 +17,25 @@ use crate::model::Row;
 const NOTE_EVERY: i64 = 60 * 60 * 1000;
 
 impl Sidebar {
+    // Takes along the threads under it, but for those still working: archiving would stop them.
     pub(super) fn mark_done(&self, id: ThreadRef, cx: &App) {
         let toast = |_| Toast::new(ToastKind::Success, "Marked as done");
-        archive(vec![id], toast, cx);
+        archive(self.with_kids(id, cx), toast, cx);
     }
 
     pub(super) fn reopen(&self, id: ThreadRef, cx: &App) {
-        unarchive(vec![id], cx);
+        unarchive(self.with_kids(id, cx), cx);
+    }
+
+    fn with_kids(&self, id: ThreadRef, cx: &App) -> Vec<ThreadRef> {
+        let model = self.saved_model(cx);
+        let families = model.families();
+        let kids = families
+            .get(&id)
+            .into_iter()
+            .flat_map(|family| &family.kids);
+        let kids = kids.filter(|kid| !kid.is_working()).map(|kid| kid.id);
+        std::iter::once(id).chain(kids).collect()
     }
 
     // Archives this device's inactive threads. Other devices see to their own: only they know
@@ -61,6 +76,14 @@ impl Sidebar {
             }
         }
         cx.update_device_settings(|settings| settings.kept_threads = notes);
+        // A thread and the ones under it go together, or not yet.
+        let gone: HashSet<ThreadRef> = inactive.iter().copied().collect();
+        let families = model.families();
+        let staying: HashSet<ThreadRef> = (families.values())
+            .filter(|family| family.members().any(|thread| !gone.contains(&thread.id)))
+            .flat_map(|family| family.members().map(|thread| thread.id))
+            .collect();
+        inactive.retain(|id| !staying.contains(id));
         let toast = |count| {
             let threads = if count == 1 { "thread" } else { "threads" };
             let message = format!("Marked {count} inactive {threads} as done");
