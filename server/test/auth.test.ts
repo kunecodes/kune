@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createApp } from "../src/app.ts";
+import { deleteOldSignIns } from "../src/auth/accounts.ts";
 import { isLoopbackRedirect } from "../src/auth/web.ts";
 import { loadConfig } from "../src/config.ts";
 import { connect, migrate } from "../src/db.ts";
@@ -272,6 +273,19 @@ describe("desktop sign-in", () => {
         );
         const requestId = new URL(start.headers.get("location")!, "http://x").searchParams.get("request")!;
         expect((await app.request("/auth/email", form({ request: requestId, email: "spam@example.com" }))).status).toBe(429);
+    });
+
+    test("a day-old sign-in is deleted with the address its email went to, a newer one isn't", async () => {
+        const [old, recent] = [await startSignIn(), await startSignIn()];
+        await app.request("/auth/email", form({ request: old.requestId, email: "old@example.com" }));
+        await app.request("/auth/email", form({ request: recent.requestId, email: "recent@example.com" }));
+        await sql`update auth_requests set created_at = now() - interval '25 hours' where id = ${old.requestId}`;
+        await sql`update auth_requests set created_at = now() - interval '23 hours' where id = ${recent.requestId}`;
+        await deleteOldSignIns(sql);
+        const left = await sql`select email from email_tokens where email in ('old@example.com', 'recent@example.com')`;
+        expect(left.map((row: { email: string }) => row.email)).toEqual(["recent@example.com"]);
+        const requests = await sql`select id from auth_requests where id in (${old.requestId}, ${recent.requestId})`;
+        expect(requests.map((row: { id: string }) => row.id)).toEqual([recent.requestId]);
     });
 
     test("only loopback callbacks are accepted", () => {

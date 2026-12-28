@@ -1,7 +1,9 @@
 import { createApp } from "./app.ts";
+import { deleteOldSignIns } from "./auth/accounts.ts";
 import { loadConfig } from "./config.ts";
 import { connect, migrate } from "./db.ts";
 import { createMailer } from "./email.ts";
+import { MINUTE } from "./limits.ts";
 import { createRelay } from "./relay/relay.ts";
 
 const config = loadConfig();
@@ -12,6 +14,10 @@ if (!config.github) console.log("[auth] GITHUB_CLIENT_ID / GITHUB_CLIENT_SECRET 
 
 const relay = createRelay(sql);
 const app = createApp(sql, config, createMailer(config), relay);
+
+const cleanUp = () => deleteOldSignIns(sql).catch((error) => console.error("[auth] deleting old sign-ins:", error));
+cleanUp();
+setInterval(cleanUp, 60 * MINUTE);
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
     process.on(signal, () => {

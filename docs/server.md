@@ -16,7 +16,7 @@ Backend for kune.codes: accounts, desktop sign-in, the device directory, and the
 | `src/auth/web.ts` | `webAuth`: the browser's side of signing in, GitHub and email |
 | `src/auth/api.ts` | `authApi`: tokens, logout. `requireAuth`, `parseDevice` |
 | `src/auth/me.ts` | `meApi`: `/api/me` |
-| `src/auth/accounts.ts` | The queries behind both: `upsertUser`, `completeRequest`, `exchangeCode`, `refresh`, `authenticate`, `deleteUser`, `revokeKey`, `revokeSession` |
+| `src/auth/accounts.ts` | The queries behind both: `upsertUser`, `completeRequest`, `exchangeCode`, `refresh`, `authenticate`, `deleteUser`, `deleteOldSignIns`, `revokeKey`, `revokeSession` |
 | `src/auth/pages.ts`, `pages.css` | The HTML pages |
 | `src/devices/api.ts` | `devicesApi`; `activeDevices`, the directory |
 | `src/relay/relay.ts` | `createRelay`: sockets, routing, control messages. `CLOSE` |
@@ -81,6 +81,8 @@ Tables: `users`, `identities` (a user's GitHub or email), `devices`, `sessions`,
 - `accepts_remote` is only a hint for device lists; the device decides whom it admits.
 - A name the user gave a device survives signing in again (`renamed_at`).
 - Deleting a user relies on `on delete cascade`, so a new table about users needs it too. `email_tokens` has only the address; `deleteUser` clears it.
+- `deleteOldSignIns` runs on start and every hour. It deletes `auth_requests` after a day, and `email_tokens` with them, so the address of someone who never finished signing in doesn't stay.
+- The privacy page in the website's repo (`src/legal/Privacy.tsx`) says what's kept and for how long: change it with this.
 
 ## Sign-in
 

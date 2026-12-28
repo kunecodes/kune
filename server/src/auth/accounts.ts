@@ -6,6 +6,7 @@ export const REFRESH_TTL_DAYS = 60;
 const AUTH_CODE_TTL_MINUTES = 5;
 // Longer than the app waits for a reply and between two tries.
 const REFRESH_GRACE_MINUTES = 2;
+const SIGN_IN_KEPT_DAYS = 1;
 
 export interface User {
     id: string;
@@ -89,6 +90,12 @@ export async function deleteUser(sql: Db, user: User): Promise<void> {
         await tx`delete from email_tokens where email = ${user.email}`;
         await tx`delete from users where id = ${user.id}`;
     });
+}
+
+// Their emails' addresses go with them: whoever never finished signing in has no account to delete.
+// Kept longer than the limits on emails look back.
+export async function deleteOldSignIns(sql: Db): Promise<void> {
+    await sql`delete from auth_requests where created_at < ${daysFromNow(-SIGN_IN_KEPT_DAYS)}`;
 }
 
 export async function completeRequest(sql: Db, requestId: string, userId: string): Promise<string> {
