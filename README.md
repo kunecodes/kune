@@ -20,7 +20,7 @@ Download the installer from [kune.codes](https://kune.codes) or [GitHub releases
 - **Windows:** 10 or newer, 64-bit. SmartScreen can warn about the installer, because it isn't signed yet: press More info, then Run anyway.
 - **macOS:** Apple silicon. macOS blocks the app the first time, because Apple hasn't notarized it: press Open Anyway in System Settings › Privacy & Security.
 
-Kune is in preview, so expect rough edges. [Report a problem or share an idea](https://github.com/kunecodes/kune/issues/new/choose)
+Something wrong or missing? [Report a problem or share an idea](https://github.com/kunecodes/kune/issues/new/choose)
 
 ## Build it yourself
 
