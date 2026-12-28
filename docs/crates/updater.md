@@ -39,14 +39,14 @@ Finds new versions of Kune, installs one when the user says so, and carries the 
 ## Making a release
 
 1. Set the version in `crates/kune/Cargo.toml`, for Preview one like `0.5.0-preview.1`: a build can't see `--prerelease`, and would start on Stable.
-2. Push it to `main`. That runs `release.yml`, which tests, packs for Windows and Apple Silicon, and drafts the release.
+2. Open a pull request from `dev` to `main` and merge it. `main` takes nothing else: a ruleset blocks direct pushes and asks for an approval, which admins can skip for their own. Only merge commits are allowed, as the draft's notes come from the commits' subjects. Merging runs `release.yml`, which tests, packs for Windows and Apple Silicon, and drafts the release.
 3. Edit the draft's notes on GitHub: the app shows the first five list items (`Release::highlights`).
 4. Approve the run. It signs the files, deploys the server and, once that's healthy, publishes the draft.
 
 `plan` decides what a push ships: the app when its version has no `v<version>` tag yet, which a draft doesn't, and the server with it; otherwise only a [changed server](../server.md#deploying), without an approval. So a server fix goes out alone only while the version on `main` is a released one.
 
 - To try the builds without releasing, run `release.yml` by hand on another branch: it only tests and packs.
-- When something fails, re-run the failed jobs. If it needs a commit, push that and reject the old run: `sign` refuses one that `main` has moved past.
+- When something fails, re-run the failed jobs. If it needs a commit, merge that the same way and reject the old run: `sign` refuses one that `main` has moved past.
 - The update key is a secret of the `release` environment, which only `main` can use and which waits for the approval. Never make it a repository secret: any workflow could read it then.
 - `pack` uses no build cache, and actions are pinned to commits, since what they touch ends up on people's computers.
 
