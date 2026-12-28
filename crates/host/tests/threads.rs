@@ -442,6 +442,90 @@ async fn clearing_a_goal_stops_its_turn_or_starts_a_session_for_it() {
     assert_eq!(state.sessions.len(), 2);
 }
 
+const IDLE: Duration = Duration::from_millis(100);
+
+#[tokio::test]
+async fn an_unused_session_ends_and_the_next_message_resumes_it() {
+    let harness = FakeHarness::new();
+    let sessions = harness.sessions();
+    let (_dir, host) = start_with(move |config| config.harness(harness).idle_timeout(IDLE));
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+
+    client.send_message(thread.id, "hi").await.unwrap();
+    client.follow(&mut state, turn_done).await;
+    let conversation = state.sessions[0].harness_session_id.clone();
+    assert!(conversation.is_some());
+    client
+        .follow(&mut state, |s| s.sessions[0].ended_at.is_some())
+        .await;
+    assert_eq!(state.sessions[0].end_reason, Some(EndReason::Stopped));
+    assert!(state.interrupted_turns.is_empty());
+    assert_eq!(sessions.started(), 1);
+
+    client.send_message(thread.id, "again").await.unwrap();
+    client
+        .follow(&mut state, |s| turn_done(s) && s.items.len() == 4)
+        .await;
+    assert_eq!(
+        sessions.opened(),
+        [(None, false), (conversation.clone(), false)]
+    );
+    assert_eq!(sessions.histories(), [None, None], "it knows it all");
+    assert_eq!(state.sessions[1].harness_session_id, conversation);
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_session_with_something_left_to_do_stays_up() {
+    let call = |name: &str| protocol::ToolCall {
+        name: name.into(),
+        title: name.into(),
+        tool: protocol::ToolKind::Other,
+        input: serde_json::json!({}),
+        output: None,
+    };
+    for harness in [
+        FakeHarness::new().calling(vec![call(FakeHarness::TIMER)]),
+        FakeHarness::new().backgrounding("Run the server", call("Bash")),
+        FakeHarness::new().asking(),
+        FakeHarness::new().holding(),
+    ] {
+        let sessions = harness.sessions();
+        let (_dir, host) = start_with(move |config| config.harness(harness).idle_timeout(IDLE));
+        let mut client = Client::connect(&host).await;
+        let (_root, thread) = fake_thread(&mut client).await;
+        client.send_message(thread.id, "hi").await.unwrap();
+        tokio::time::sleep(IDLE * 5).await;
+        assert_eq!(sessions.running(), 1);
+        host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_failed_thread_still_shows_it_once_its_session_ended() {
+    let harness = FakeHarness::new().failing_turns();
+    let (_dir, host) = start_with(move |config| config.harness(harness).idle_timeout(IDLE));
+    let mut client = Client::connect(&host).await;
+    let (_root, thread) = fake_thread(&mut client).await;
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+
+    client.send_message(thread.id, "hi").await.unwrap();
+    client
+        .follow(&mut state, |s| {
+            s.sessions
+                .first()
+                .is_some_and(|session| session.ended_at.is_some())
+        })
+        .await;
+    let threads = client.subscribe().await.threads;
+    assert_eq!(threads[0].status, ThreadStatus::Errored);
+    host.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_background_task_outlives_its_turn_until_stopped() {
     let call = protocol::ToolCall {

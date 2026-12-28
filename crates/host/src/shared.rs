@@ -16,7 +16,7 @@ use protocol::{
 use tokio::sync::broadcast;
 
 use crate::{
-    HostError, Store, StoreError,
+    HostConfig, HostError, Store, StoreError,
     computer::Computer,
     handoff::{Agent, Inherited},
     harness::{AutoCompact, ENDED_BY_WINDOWS, Harness},
@@ -74,6 +74,7 @@ pub(crate) struct Core {
     pub worktree_lock: WorktreeLock,
     pub auto_compact: HashMap<HarnessId, AutoCompact>,
     pub compact_idle: bool,
+    pub idle_timeout: Duration,
     stop_grace: Duration,
     // `None` if it couldn't bind a port; sessions then go without Kune's tools.
     mcp: Option<mcp::Server>,
@@ -112,6 +113,7 @@ impl Core {
             owners: HashMap::new(),
             auto_compact: HashMap::new(),
             compact_idle: false,
+            idle_timeout: HostConfig::IDLE_TIMEOUT,
             warm: warm::Pool::default(),
             terminals: Terminals::default(),
             computer: Computer::default(),
@@ -327,6 +329,7 @@ impl Core {
             attachments_dir: self.attachments_dir.clone(),
             secrets: self.secrets.clone(),
             stop_grace: self.stop_grace,
+            idle_timeout: self.idle_timeout,
             state: self.store.thread_state(thread_id)?,
             mcp: self.mcp.clone(),
         };

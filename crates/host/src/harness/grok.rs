@@ -89,6 +89,10 @@ impl Grok {
 }
 
 impl Harness for Grok {
+    fn leaves_waiting(&self, tool: &str) -> bool {
+        matches!(tool, "scheduler_create" | "monitor" | "workflow")
+    }
+
     fn info(&self) -> HarnessInfo {
         let binary = self.binary.found();
         let catalog = self.catalog();

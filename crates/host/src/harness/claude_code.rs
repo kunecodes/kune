@@ -83,6 +83,13 @@ impl ClaudeCode {
 const SUGGESTIONS_ENV: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION";
 
 impl Harness for ClaudeCode {
+    fn leaves_waiting(&self, tool: &str) -> bool {
+        matches!(
+            tool,
+            "CronCreate" | "ScheduleWakeup" | "Monitor" | "Workflow"
+        )
+    }
+
     fn info(&self) -> HarnessInfo {
         let binary = self.binary();
         HarnessInfo {

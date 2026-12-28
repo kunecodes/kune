@@ -55,6 +55,7 @@ impl Host {
         )?;
         core.auto_compact = config.auto_compact;
         core.compact_idle = config.compact_idle;
+        core.idle_timeout = config.idle_timeout;
         core.shell = config.shell;
         core.computer.set(config.computer_use);
         let core = Shared::new(core);

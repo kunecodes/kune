@@ -80,6 +80,12 @@ pub trait Harness: Send + Sync + 'static {
         unsupported(self.info().name, "update")
     }
 
+    // Whether this tool of the agent's leaves something waiting in the session (a timer, a
+    // watch) that would be lost with it and isn't reported as background work.
+    fn leaves_waiting(&self, _tool: &str) -> bool {
+        false
+    }
+
     /// Running sessions keep the binary they started with.
     fn set_path(&self, _path: Option<PathBuf>) {}
 

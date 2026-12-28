@@ -20,7 +20,7 @@ Paths are under `crates/host/src`.
 
 - `shared.rs`: `Core` (store, `HostState`, event broadcast, harnesses and their statuses, thread owners, warm sessions, settings, MCP server) and `Shared`, the lock around it. `Core::load`, `emit`, `subscribe`, `snapshot`, `owner`, `setup` (a thread's harness and fitted config), `inherited` (the threads it continues), `new_session`, `set_thread_status`, `update_status`.
 - `store.rs`: `Store`, the SQLite database, and `StoreError`. `store/migrations.rs`: `MIGRATIONS`.
-- `thread.rs`: the thread's owner. `ThreadHandle` is what others hold, `ThreadCommand` what it's told, `Owner` the task: `run` (its loop), `command`, `send_message`, `start_session`, `hand_off`, `conversation`, `conversation_lost`, `clear_goal`, `on_output`, `emit`, `stop`, `end_session`. Kune's own questions: `Ask`, `show_ask`, `answer_ask`, `provide_secret`.
+- `thread.rs`: the thread's owner. `ThreadHandle` is what others hold, `ThreadCommand` what it's told, `Owner` the task: `run` (its loop), `command`, `send_message`, `start_session`, `hand_off`, `conversation`, `conversation_lost`, `clear_goal`, `on_output`, `emit`, `stop`, `end_session`, `end_unused_session`. Kune's own questions: `Ask`, `show_ask`, `answer_ask`, `provide_secret`.
 - `handoff.rs`: what an agent is told of a conversation it wasn't there for: `missed` finds it, `tell` writes it. `Inherited` is the threads a thread continues, as `Part`s.
 - `warm.rs`: starting sessions. `LaunchSpec::launch`, `take_or_launch`, and `Pool`, the ones started early by `prepare` and `prepare_new`.
 - `subagent.rs`: `cut_output`.
@@ -135,6 +135,8 @@ If the harness no longer has a conversation it was asked to resume (`HarnessOutp
 ### Stopping
 
 `Interrupt` ends the turn and keeps the session. Before an update, `Host::stop_threads_for_update` ends every session without waiting for its harness, the working ones as `EndReason::Updated`, after storing what their unfinished items have so far. `Host::shutdown` closes the store too (`Shared::close_store`): the app outlives its host then, and may have to put a copy of the database back. `StopThread` ends the session: `Owner::stop` sends `HarnessInput::Stop` and answers once `end_session` has run. `Process` closes stdin, reads what's left and kills the child after a grace, which must stay shorter than `HostConfig::stop_grace`, when the owner drops the session.
+
+A session with nothing to do for `HostConfig::idle_timeout` is ended too, since each holds an agent and all its MCP servers in memory; the next message or `PrepareSession` resumes its conversation. `Owner::unused_until` has the checks that are cheap enough for every round of the loop, and any command starts the wait anew. `end_unused_session` makes the rest once the time is up: nothing in progress, no idle compaction still to come, and no call of a tool that `Harness::leaves_waiting`. If the session has to stay, it's looked at again after another timeout.
 
 `Host::shutdown` doesn't end sessions: the runtime drops their tasks and their threads' in any order. `Shared::close` comes first, so an owner that sees its session go (`Shared::is_closing`) stops without recording a crash, and `end_stale_sessions` ends the session at the next start.
 
@@ -260,7 +262,7 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 
 **A new harness**
 1. An ID in `HarnessId` (`crates/protocol/src/model.rs`).
-2. `harness/<name>.rs` implementing `Harness`, with a parser implementing `Protocol` if it's a child process; export it in `harness.rs` and `lib.rs`. `Binary`, `Process` and the helpers in `harness/cli.rs` do most of the CLI side. Put every choice its levels, models and efforts need in `info()`, since clients show only that.
+2. `harness/<name>.rs` implementing `Harness`, with a parser implementing `Protocol` if it's a child process; export it in `harness.rs` and `lib.rs`. `Binary`, `Process` and the helpers in `harness/cli.rs` do most of the CLI side. Put every choice its levels, models and efforts need in `info()`, since clients show only that. Name its tools for timers and monitors in `leaves_waiting`.
 3. `harnesses` in `crates/kune/src/local_host.rs`.
 4. UI by ID: `crates/ui/src/harness_icon.rs`, slash commands in `crates/thread_view/src/commands.rs`, names in its `tools.rs`, `compact_points` in `crates/settings_ui/src/providers.rs`, `install` in `crates/app_shell/src/welcome.rs`. The `harness` parameter of `start_thread` in `crates/mcp/src/tools.rs` names them too.
 5. Fixtures, parser tests and a fake CLI test like `tests/codex.rs`.
@@ -307,7 +309,9 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 - Changing the model or harness during a turn leaves that turn, its steers and its approvals with the old agent.
 - Held text is flushed before any event, snapshot or replay, so nothing arrives twice. With an item streaming, subscribers get a snapshot, not a replay, since deltas aren't stored.
 - Input goes to the harness with `try_send`: waiting on it while it waits for us to read would hang both.
-- Sessions stay up between turns. A new effort, fast mode, `suggest` or compaction point restarts the session at the next message or `PrepareSession`, in the same conversation; another model gets [its own](#a-handoff). Access applies live.
+- Sessions stay up between turns, until they've been [unused](#stopping) for a while. A new effort, fast mode, `suggest` or compaction point restarts the session at the next message or `PrepareSession`, in the same conversation; another model gets [its own](#a-handoff). Access applies live.
+- Loops, scheduled prompts and monitors live in the agent's process and aren't reported as background work, so a session whose agent ever made one (`Harness::leaves_waiting`) is never ended as unused: nothing says when they're over. Neither is one that was given a secret, whose file goes with it.
+- What was allowed "for the session" is asked again after an unused one was ended. The thread's status doesn't change, a failed one's neither (`ending_unused`), or lists would reorder.
 - `take_back` is decided when the turn ends, not when it's asked, so an answer that arrives in between keeps the message.
 - An idle compaction (`compact_idle`) runs shortly before the prompt cache expires, as the whole context would be paid for again after. It's a turn while the thread still counts as idle, so nothing notifies, and the `/compact` nobody sent is left out of the events. One try per expiry, or a failing one would repeat forever.
 - Subagents' output is cut because a thread's snapshot holds all of it and must fit one frame.

@@ -33,6 +33,8 @@ pub struct HostConfig {
     pub watch_usage: bool,
     // How long a stopped session gets to exit before the host drops it.
     pub stop_grace: Duration,
+    // How long a session may have nothing to do before the host ends it, until the next message.
+    pub idle_timeout: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +61,7 @@ impl From<CursorLook> for ComputerUse {
 
 impl HostConfig {
     pub const STOP_GRACE: Duration = Duration::from_secs(5);
+    pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
     pub fn new(identity: Identity, db_path: impl Into<PathBuf>) -> Self {
         let db_path = db_path.into();
@@ -90,6 +93,7 @@ impl HostConfig {
             shell: None,
             watch_usage: false,
             stop_grace: Self::STOP_GRACE,
+            idle_timeout: Self::IDLE_TIMEOUT,
         }
     }
 
@@ -100,6 +104,11 @@ impl HostConfig {
 
     pub fn stop_grace(mut self, grace: Duration) -> Self {
         self.stop_grace = grace;
+        self
+    }
+
+    pub fn idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = timeout;
         self
     }
 
