@@ -99,7 +99,7 @@ In file order, roughly:
 
 **Queue:** `drain_queue` runs on every store, host and connection change, and sends one message once nothing runs or is on its way. `steering` holds steered messages until their items arrive; one from the queue is in it from the moment it's sent. A queued message keeps its ID wherever it goes (`Attempt::queued`, `Steering::id`), so its row stays the same one.
 
-Both are the last rows of the timeline, as messages with a dashed border (`Block::Waiting`), steered ones first. Each has an `Item` made for it when it's sent (`Outgoing::message`), as `user_message` draws items. They aren't the thread's, so `sync_blocks` adds them from `waiting_messages`, and `render` calls it when they aren't what the rows show (`shows_waiting`). What each can do is worked out when it's drawn (`waiting_look`), and its buttons show on hover, beside it. Sending one scrolls to the end.
+Both are the last rows of the timeline, as messages with a dashed border, or a solid one and a fill once steered (`Block::Waiting`), steered ones first. Each has an `Item` made for it when it's sent (`Outgoing::message`), as `user_message` draws items. They aren't the thread's, so `sync_blocks` adds them from `waiting_messages`, and `render` calls it when they aren't what the rows show (`shows_waiting`). What each can do is worked out when it's drawn (`waiting_look`), and its buttons show on hover, beside it. Sending one scrolls to the end.
 
 Both have "Stop and send" (`stop_and_send`) and "Remove" (`remove_message`). Stopping puts a queued message first; a steered one the agent already has and goes on with by itself. Removing a steered one asks the host (`Client::withdraw_message`), and if the agent has read it by then, it shows in the timeline.
 

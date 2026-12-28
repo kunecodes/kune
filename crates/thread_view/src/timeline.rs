@@ -2900,20 +2900,13 @@ fn user_message(
     let id = item.id;
     let key = MessageKey::Message(id);
     let shown = timeline.actions_shown(key);
+    let queued = waiting.is_some_and(|waiting| !waiting.steering);
     let beside_waiting = waiting.map(|waiting| {
-        let actions = fade_in(
+        div().flex_none().child(fade_in(
             format!("user-{id}-actions"),
             shown,
             waiting_actions(waiting, cx),
-        );
-        let label = (waiting.steering).then(|| Shimmer::new(format!("steering-{id}"), "Steering"));
-        div()
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .child(actions)
-            .children(label)
+        ))
     });
     let (text, pills) = message_pills(content);
     let attached: Vec<&Attachment> = (content.iter())
@@ -2925,7 +2918,7 @@ fn user_message(
     let attached = (!attached.is_empty()).then(|| {
         div()
             .max_w(relative(0.8))
-            .when(waiting.is_some(), |this| this.opacity(0.7))
+            .when(queued, |this| this.opacity(0.7))
             .child(attachments::message_attachments(
                 &attached,
                 timeline.thumbnails,
@@ -2950,7 +2943,11 @@ fn user_message(
         fold: Fold::Item(id),
         height: line * MESSAGE_LINES,
         fade: line * 1.5,
-        background: if waiting.is_some() { colors.bg } else { raised },
+        background: match waiting {
+            Some(waiting) if waiting.steering => colors.surface,
+            Some(_) => colors.bg,
+            None => raised,
+        },
     };
     let body = timeline.selection.text_with_pills(text.clone(), pills);
     let (body, toggle) = cut_short(cut, body, timeline, cx);
@@ -2974,13 +2971,15 @@ fn user_message(
         .line_height(line)
         .map(|bubble| match waiting {
             // The border takes a pixel of the padding, so it's as big once it's sent.
-            Some(_) => bubble
+            Some(waiting) => bubble
                 .min_w_0()
                 .px(px(14.))
                 .py(px(8.))
                 .border_1()
-                .border_dashed()
-                .border_color(colors.muted.opacity(0.5))
+                .map(|bubble| match waiting.steering {
+                    true => bubble.border_color(colors.border).bg(colors.surface),
+                    false => (bubble.border_dashed()).border_color(colors.muted.opacity(0.5)),
+                })
                 .text_color(if shown { colors.text } else { soft(cx) }),
             None => bubble
                 .px(px(15.))
