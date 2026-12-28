@@ -378,6 +378,7 @@ mod tests {
             Command::OpenTerminal {
                 terminal_id: TerminalId::generate(),
                 root: None,
+                folder: None,
                 size: TerminalSize { cols: 80, rows: 24 },
             },
             Command::CloseTerminal {

@@ -28,6 +28,7 @@ Paths are under `crates/host/src`.
 ### Folders and files
 
 - `terminals.rs`: `Terminals`, the shells open in terminals; `Log`, the output kept for reconnecting; `Shell`, the one to run, and `command`, how each is started and its environment.
+- `shell_folder.rs`: `ShellFolder`, which folder a shell is in; `report`, what makes shells on Windows tell.
 - `files.rs`: `root` (a `FileRoot` to its folder), the file commands (`list`, `read`, `write`, `committed`, `changes`, `search`, `find`, `create`, `rename`, `trash`), and `Watch` for the files stream.
 - `branches.rs`: `list`, `switch` (also creates), and `HeadWatch` for the git stream. It watches `HEAD.lock` too: a commit doesn't change HEAD itself.
 - `checkpoints.rs`: `Checkpoints`, a thread's files before and after each turn; `changes` and `file`, what differs between the start of one turn and the end of the same or a later one; `remove`, for a removed project's.
@@ -206,6 +207,7 @@ A copy made with `thread/fork` has no goal.
 
 - `Terminals::open` starts the shell from `HostConfig::shell` (`Host::set_shell`), or without one this device's usual (`usual_shell`), in a PTY (`portable-pty`) with three threads: reading its output into the `Log`, writing input and sizes in the order they came, and waiting for it to end.
 - `forward` runs per subscription. `Log::next` picks what a client that has everything up to `since` gets: the rest, or a `reset` and what's left when the log no longer goes back that far. Output that anyone was sent before is marked as a `replay`.
+- It starts in the `folder` asked for if `can_start_in` allows it, or else in the root. `forward` sends a `TerminalFolder` when `ShellFolder::get` has a new one, once the output pauses: a shell prints its prompt after going elsewhere.
 - It ends with `CloseTerminal`, with the host, or when nobody has watched it for `ABANDONED`: a client that's gone for good can't close it.
 
 ### An agent starting a thread
@@ -311,6 +313,8 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 - Nothing about them is stored. After a restart a client's terminal is unknown, and `forward` answers `TerminalExited` without a code.
 - ConPTY prints `ESC [ 6 n` first and waits for the answer before it starts anything, so a test that opens a terminal has to answer it.
 - On Windows the output only ends once the console is closed, so `terminal-wait` closes it when the shell ends, then waits for the rest of the output (`DRAIN`).
+- PowerShell and Git Bash don't move their process along with `cd`. So on Windows `report` has PowerShell, Git Bash and cmd print their folder with the prompt (`ESC ] 9 ; 9`), and `ShellFolder::read` finds it in the output. A profile that sets `PROMPT_COMMAND` in Git Bash undoes that, and other shells there (WSL, nu) aren't followed: they start in the root again. Elsewhere it's the process' folder, so PowerShell isn't followed there.
+- What a program prints can pass for the shell's folder, so `can_start_in` refuses other servers' (`on_another_share`).
 - `portable-pty`'s `kill` reports success as an error on Windows.
 - cmd takes what follows a `/` in its own path for options and quits, so `program` rebuilds the path with backslashes.
 - Whether a program is there is checked without following links: those from the Microsoft Store can't be.

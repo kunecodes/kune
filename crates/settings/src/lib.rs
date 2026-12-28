@@ -8,8 +8,9 @@ use gpui::{App, Global, Task};
 use serde::de::DeserializeOwned;
 
 pub use device::{
-    BlockedApp, DeviceSettings, DisplayState, Microphone, Rect, SavedFile, SavedTab, TabsState,
-    TerminalShell, UpdateChannel, WindowMode, WindowState, WorkbenchState, WorktreeLocation,
+    BlockedApp, DeviceSettings, DisplayState, Microphone, Rect, SavedFile, SavedTab, SavedTerminal,
+    TabsState, TerminalShell, UpdateChannel, WindowMode, WindowState, WorkbenchState,
+    WorktreeLocation,
 };
 pub use synced::{
     AutoCompact, BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, ModelRef, SendKey,
@@ -310,6 +311,11 @@ mod tests {
                     thread_id: Some("0193b2c4-0000-7000-8000-000000000001".into()),
                     path: "src/lib.rs".into(),
                 }],
+                right_terminals: vec![Some(SavedTerminal {
+                    project_id: Some("0193b2c4-0000-7000-8000-000000000002".into()),
+                    folder: Some("/code/kune/src".into()),
+                    ..SavedTerminal::default()
+                })],
                 ..WorkbenchState::default()
             },
             tabs: TabsState {

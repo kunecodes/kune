@@ -71,7 +71,7 @@ Each gets one `Reply`; the ones without a type below get `Reply::Ok`.
 - `Host`: a `HostSnapshot`, then `HostEvent`s. They have no `Seq`. A new snapshot can come any time and replaces everything.
 - `Thread`: a `ThreadSnapshot`, then `ThreadEvent`s and `ThreadDelta`s. Events are numbered per thread, not per session. With `since` the host sends what came after it, or a snapshot if it can't.
 - `Files` and `Git`: `FilesChanged` and `GitHead` for one `FileRoot`.
-- `Terminal`: `TerminalOutput`, then one `TerminalExited`. The `Seq` of an output is how many bytes the shell has printed up to its end; give the last one as `since` to go on from there. `reset` says older output is gone, so start with an empty screen.
+- `Terminal`: `TerminalOutput`, with a `TerminalFolder` whenever the shell is in another folder, then one `TerminalExited`. The `Seq` of an output is how many bytes the shell has printed up to its end; give the last one as `since` to go on from there. `reset` says older output is gone, so start with an empty screen.
 
 **The reducer** (`state.rs`). `HostState` and `ThreadState` are the snapshots and also the client's model; host and clients run the same `apply`, so they can't disagree.
 

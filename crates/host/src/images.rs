@@ -130,7 +130,7 @@ fn read(root: &Path, path: &str) -> Result<Vec<u8>, String> {
 
 // Windows signs in to a server just to look at a path on it, so an agent could send the user's
 // credentials anywhere: these are refused before touching the file system.
-fn on_another_share(root: &Path, path: &Path) -> bool {
+pub(crate) fn on_another_share(root: &Path, path: &Path) -> bool {
     let (path, root) = (path.components().next(), root.components().next());
     match path {
         Some(Component::Prefix(prefix)) => {

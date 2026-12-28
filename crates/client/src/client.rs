@@ -1198,11 +1198,13 @@ impl Client {
             .send_if_connected(ClientMessage::Unsubscribe { stream }, cx);
     }
 
-    // A new shell in `root`, the host's home folder without one. It starts once there's a
+    // A new shell in `folder` if that's still there, or else in `root`, the host's home folder
+    // without one. It starts once there's a
     // connection; `TerminalEvent`s say how it goes.
     pub fn open_terminal(
         &self,
         root: Option<FileRoot>,
+        folder: Option<HostPath>,
         size: TerminalSize,
         cx: &mut App,
     ) -> Entity<Terminal> {
@@ -1210,7 +1212,7 @@ impl Client {
         let terminal = cx.new(|cx| {
             cx.on_release(|terminal: &mut Terminal, cx| terminal.release(cx))
                 .detach();
-            Terminal::new(id, self.clone(), root, size, cx)
+            Terminal::new(id, self.clone(), root, folder, size, cx)
         });
         let mut state = self.inner.state.borrow_mut();
         state.terminals.insert(id, terminal.downgrade());
@@ -1226,12 +1228,14 @@ impl Client {
         &self,
         terminal_id: TerminalId,
         root: Option<FileRoot>,
+        folder: Option<HostPath>,
         size: TerminalSize,
         cx: &App,
     ) -> Task<Result<(), ClientError>> {
         let command = Command::OpenTerminal {
             terminal_id,
             root,
+            folder,
             size,
         };
         self.request_as(command, cx, ok)
@@ -1748,6 +1752,11 @@ fn apply_run(inner: &Inner, run: Vec<HostMessage>, cx: &mut AsyncApp) -> Vec<(Th
                         terminal.update(cx, |terminal, cx| {
                             terminal.output(seq, data.0, reset, replay, cx)
                         });
+                    }
+                }
+                HostMessage::TerminalFolder { terminal_id, path } => {
+                    if let Some(terminal) = inner.terminal(terminal_id) {
+                        terminal.update(cx, |_, cx| cx.emit(crate::TerminalEvent::Folder { path }));
                     }
                 }
                 HostMessage::TerminalExited { terminal_id, code } => {
@@ -2359,7 +2368,7 @@ mod tests {
     fn open_terminal(cx: &mut TestAppContext) -> (Entity<Terminal>, Events) {
         let events = Events::default();
         let terminal = cx.update(|cx| {
-            let terminal = Client::local(cx).open_terminal(None, SIZE, cx);
+            let terminal = Client::local(cx).open_terminal(None, None, SIZE, cx);
             let events = events.clone();
             cx.subscribe(&terminal, move |_, event, _| {
                 events.borrow_mut().push(event.clone())

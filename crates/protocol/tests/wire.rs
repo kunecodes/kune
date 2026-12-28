@@ -242,7 +242,7 @@ fn golden_client_messages() {
         },
         json!({
             "type": "hello",
-            "version": { "major": 0, "minor": 57 },
+            "version": { "major": 0, "minor": 58 },
             "device_id": ID_1,
             "client_name": "MacBook",
             "client_version": "0.1.0",
@@ -826,12 +826,14 @@ fn golden_client_messages() {
         Command::OpenTerminal {
             terminal_id,
             root: Some(root),
+            folder: Some("/code/kune/src".into()),
             size,
         },
         json!({
             "type": "open_terminal",
             "terminal_id": ID_4,
             "root": { "project_id": ID_2 },
+            "folder": "/code/kune/src",
             "size": { "cols": 80, "rows": 24 },
         }),
     );
@@ -918,7 +920,7 @@ fn golden_host_messages() {
         },
         json!({
             "type": "welcome",
-            "version": { "major": 0, "minor": 57 },
+            "version": { "major": 0, "minor": 58 },
             "host_id": ID_2,
             "host_name": "Studio",
             "host_version": "0.1.0",
@@ -1309,6 +1311,13 @@ fn golden_host_messages() {
             "data": "/xtb",
             "replay": true,
         }),
+    );
+    golden(
+        HostMessage::TerminalFolder {
+            terminal_id,
+            path: "/code/kune".into(),
+        },
+        json!({ "type": "terminal_folder", "terminal_id": ID_4, "path": "/code/kune" }),
     );
     golden(
         HostMessage::TerminalExited {
@@ -1930,6 +1939,7 @@ fn every_message_round_trips() {
         request(Command::OpenTerminal {
             terminal_id,
             root: None,
+            folder: None,
             size: TerminalSize { cols: 80, rows: 24 },
         }),
         request(Command::CloseTerminal { terminal_id }),
@@ -2312,6 +2322,10 @@ fn every_message_round_trips() {
             data: TerminalData(vec![0, 0xff]),
             reset: true,
             replay: false,
+        },
+        HostMessage::TerminalFolder {
+            terminal_id,
+            path: "/code/kune".into(),
         },
         HostMessage::TerminalExited {
             terminal_id,

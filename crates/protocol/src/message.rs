@@ -5,7 +5,7 @@ use crate::{
     error::ProtocolError,
     event::{HostEvent, ThreadDelta, ThreadEvent},
     ids::{DeviceId, RequestId, Seq, TerminalId, ThreadId},
-    model::{FileRoot, GitHead},
+    model::{FileRoot, GitHead, HostPath},
     state::{HostState, ThreadState},
     terminal::{TerminalData, TerminalSize},
     version::ProtocolVersion,
@@ -116,6 +116,12 @@ pub enum HostMessage {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         replay: bool,
     },
+    // Added in 0.58. The folder the shell is in: after subscribing, if it's known, then whenever
+    // it changes.
+    TerminalFolder {
+        terminal_id: TerminalId,
+        path: HostPath,
+    },
     // The shell ended, after all of its output. `None` if the host doesn't have the terminal,
     // e.g. since it restarted.
     TerminalExited {
@@ -143,8 +149,8 @@ pub enum Stream {
     Git {
         root: FileRoot,
     },
-    // Added in 0.36. `TerminalOutput` from `since` on, or all the host still has, then
-    // `TerminalExited`.
+    // Added in 0.36. `TerminalOutput` from `since` on, or all the host still has, with
+    // `TerminalFolder`s in between, then `TerminalExited`.
     Terminal {
         terminal_id: TerminalId,
     },

@@ -64,8 +64,8 @@ async fn setup(cx: &mut TestAppContext) -> Setup {
 }
 
 fn open(cx: &mut TestAppContext) -> (Entity<TerminalView>, &mut VisualTestContext) {
-    let (view, cx) =
-        cx.add_window_view(|window, cx| TerminalView::new(Client::local(cx), None, window, cx));
+    let (view, cx) = cx
+        .add_window_view(|window, cx| TerminalView::new(Client::local(cx), None, None, window, cx));
     cx.simulate_resize(size(px(800.), px(400.)));
     cx.update(|window, cx| {
         window.activate_window();

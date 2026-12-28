@@ -20,6 +20,7 @@ mod providers;
 mod recent_folders;
 mod secrets;
 mod shared;
+mod shell_folder;
 mod store;
 mod subagent;
 mod terminals;

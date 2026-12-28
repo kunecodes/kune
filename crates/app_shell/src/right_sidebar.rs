@@ -10,8 +10,8 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 use html_page::{HtmlPage, Page};
-use protocol::{DeviceId, FileRoot};
-use settings::{SavedFile, Settings};
+use protocol::{DeviceId, FileRoot, HostPath};
+use settings::{SavedFile, SavedTerminal, Settings};
 use terminal::{TerminalView, TerminalViewEvent};
 use theme::{ActiveTheme, ThemeColors};
 use ui::{
@@ -91,6 +91,58 @@ impl FilePlace {
     }
 }
 
+// Where a terminal's shell is, for a new one after a restart.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TerminalPlace {
+    host: DeviceId,
+    // `None` for the home folder.
+    root: Option<FileRoot>,
+    folder: Option<HostPath>,
+}
+
+impl TerminalPlace {
+    // `None` if its device isn't paired anymore, or what's saved makes no sense.
+    fn restore(saved: &SavedTerminal, cx: &App) -> Option<Self> {
+        let host = match &saved.host_id {
+            Some(id) => id.parse().ok()?,
+            None => Client::local(cx).host_id(),
+        };
+        Client::for_host(host, cx)?;
+        let thread_id = match &saved.thread_id {
+            Some(id) => Some(id.parse().ok()?),
+            None => None,
+        };
+        let root = match &saved.project_id {
+            Some(id) => Some(FileRoot {
+                project_id: id.parse().ok()?,
+                thread_id,
+            }),
+            None => None,
+        };
+        Some(Self {
+            host,
+            root,
+            folder: saved.folder.clone().map(HostPath::from),
+        })
+    }
+
+    fn save(&self, cx: &App) -> SavedTerminal {
+        let local = Client::local(cx).host_id();
+        let thread_id = self.root.and_then(|root| root.thread_id);
+        SavedTerminal {
+            host_id: (self.host != local).then(|| self.host.to_string()),
+            project_id: self.root.map(|root| root.project_id.to_string()),
+            thread_id: thread_id.map(|id| id.to_string()),
+            folder: self.folder.as_ref().map(|folder| folder.0.clone()),
+        }
+    }
+}
+
+enum Place {
+    File(FilePlace),
+    Terminal(TerminalPlace),
+}
+
 struct FileTab {
     place: FilePlace,
     // To go to once it's shown.
@@ -105,6 +157,8 @@ pub struct PanelTab {
     number: usize,
     // From when the tab is first shown, so shells only start once they're wanted.
     terminal: Option<Entity<TerminalView>>,
+    // From when it has a shell, or had one before a restart.
+    terminal_place: Option<TerminalPlace>,
     file: Option<FileTab>,
     // Also from when it's first shown.
     changes: Option<Entity<ChangesView>>,
@@ -179,16 +233,20 @@ impl RightSidebar {
         let saved = &cx.device_settings().workbench;
         let saved_active = saved.right_active_tab;
         let mut files = saved.right_files.iter();
-        let tabs: Vec<(Option<usize>, PanelKind, Option<FilePlace>)> = match &saved.right_tabs {
+        let mut terminals = saved.right_terminals.iter();
+        let tabs: Vec<(Option<usize>, PanelKind, Option<Place>)> = match &saved.right_tabs {
             Some(ids) => (ids.iter().enumerate())
                 .filter_map(|(ix, id)| {
                     let kind = PanelKind::from_id(id)?;
                     let place = match kind {
                         PanelKind::File => {
                             let place = FilePlace::restore(files.next()?, cx);
-                            Some(place.filter(|place| place.exists(cx))?)
+                            Some(Place::File(place.filter(|place| place.exists(cx))?))
                         }
-                        PanelKind::Terminal | PanelKind::Changes | PanelKind::History => None,
+                        PanelKind::Terminal => (terminals.next())
+                            .and_then(|saved| TerminalPlace::restore(saved.as_ref()?, cx))
+                            .map(Place::Terminal),
+                        PanelKind::Changes | PanelKind::History => None,
                         PanelKind::Page => return None,
                     };
                     Some((Some(ix), kind, place))
@@ -276,7 +334,7 @@ impl RightSidebar {
         let open = (self.tabs.iter())
             .position(|tab| (tab.file.as_ref()).is_some_and(|file| file.place == place));
         let ix = open.unwrap_or_else(|| {
-            self.push(PanelKind::File, Some(place));
+            self.push(PanelKind::File, Some(Place::File(place)));
             self.tabs.len() - 1
         });
         if let (Some(line), Some(file)) = (line, &mut self.tabs[ix].file) {
@@ -453,8 +511,8 @@ impl RightSidebar {
         Some(view)
     }
 
-    // The active tab's terminal, started in the folder of the workspace's active tab. `None`
-    // while that's still being restored.
+    // The active tab's terminal, started where it was before a restart, or else in the folder of
+    // the workspace's active tab. `None` while it's not known yet if that's there.
     fn active_terminal(
         &mut self,
         window: &mut Window,
@@ -465,25 +523,61 @@ impl RightSidebar {
             return tab.terminal.clone();
         }
         let id = tab.id;
-        let workspace = Workspace::global(cx).read(cx);
-        let (client, root) = match workspace.active_files(cx) {
-            Some((client, root, _)) => (client, Some(root)),
-            None if workspace.is_restored() => (Client::local(cx), None),
-            None => return None,
+        let before = tab.terminal_place.as_ref().and_then(|place| {
+            let client = Client::for_host(place.host, cx)?;
+            Some((client, place.root, place.folder.clone()))
+        });
+        let before = match before {
+            Some((client, root, folder)) => {
+                let store = client.host_store().read(cx);
+                if client.is_local() && !store.is_loaded() {
+                    return None;
+                }
+                let gone =
+                    store.is_loaded() && root.is_some_and(|root| store.folder(root).is_none());
+                (!gone).then_some((client, root, folder))
+            }
+            None => None,
         };
-        let terminal = cx.new(|cx| TerminalView::new(client, root, window, cx));
+        let workspace = Workspace::global(cx).read(cx);
+        let (client, root, folder) = match (before, workspace.active_files(cx)) {
+            (Some(before), _) => before,
+            (None, Some((client, root, _))) => (client, Some(root), None),
+            (None, None) if workspace.is_restored() => (Client::local(cx), None, None),
+            (None, None) => return None,
+        };
+        let place = TerminalPlace {
+            host: client.host_id(),
+            root,
+            folder: folder.clone(),
+        };
+        let terminal = cx.new(|cx| TerminalView::new(client, root, folder, window, cx));
         cx.subscribe_in(
             &terminal,
             window,
-            move |this, _, event, window, cx| match event {
+            move |this, terminal, event, window, cx| match event {
                 TerminalViewEvent::TitleChanged => cx.notify(),
+                TerminalViewEvent::FolderChanged => {
+                    let folder = terminal.read(cx).folder().cloned();
+                    let tab = this.tabs.iter_mut().find(|tab| tab.id == id);
+                    if let Some(place) = tab.and_then(|tab| tab.terminal_place.as_mut()) {
+                        place.folder = folder;
+                        this.save(cx);
+                    }
+                }
                 TerminalViewEvent::Exited | TerminalViewEvent::CloseRequested => {
                     this.close(id, window, cx)
                 }
             },
         )
         .detach();
-        self.tabs[self.active?].terminal = Some(terminal.clone());
+        let tab = &mut self.tabs[self.active?];
+        tab.terminal = Some(terminal.clone());
+        if tab.terminal_place.as_ref() != Some(&place) {
+            tab.terminal_place = Some(place);
+            // This can run while drawing.
+            cx.defer_in(window, |this, _, cx| this.save(cx));
+        }
         Some(terminal)
     }
 
@@ -695,7 +789,12 @@ impl RightSidebar {
         self.tabs.iter().position(|tab| tab.id == id)
     }
 
-    fn push(&mut self, kind: PanelKind, place: Option<FilePlace>) {
+    fn push(&mut self, kind: PanelKind, place: Option<Place>) {
+        let (file, terminal_place) = match place {
+            Some(Place::File(place)) => (Some(place), None),
+            Some(Place::Terminal(place)) => (None, Some(place)),
+            None => (None, None),
+        };
         let number = (1..)
             .find(|n| {
                 !self
@@ -709,7 +808,8 @@ impl RightSidebar {
             kind,
             number,
             terminal: None,
-            file: place.map(|place| FileTab {
+            terminal_place,
+            file: file.map(|place| FileTab {
                 place,
                 line: None,
                 view: None,
@@ -729,12 +829,17 @@ impl RightSidebar {
         let files = (self.tabs.iter())
             .filter_map(|tab| Some(tab.file.as_ref()?.place.save(cx)))
             .collect();
+        let terminals = (self.tabs.iter())
+            .filter(|tab| tab.kind == PanelKind::Terminal)
+            .map(|tab| Some(tab.terminal_place.as_ref()?.save(cx)))
+            .collect();
         let active = (self.active_tab().filter(saved)).and_then(|active| {
             (self.tabs.iter().filter(saved)).position(|tab| tab.id == active.id)
         });
         cx.update_device_settings(|settings| {
             settings.workbench.right_tabs = Some(ids);
             settings.workbench.right_files = files;
+            settings.workbench.right_terminals = terminals;
             settings.workbench.right_active_tab = active;
         });
         cx.notify();
@@ -1671,6 +1776,90 @@ mod tests {
         open(&again, root, "src/a.rs", cx);
         assert_eq!(tabs(&again, cx).0.len(), 4);
         assert_eq!(shown(&again, cx), [true, true]);
+    }
+
+    #[gpui::test]
+    fn terminals_come_back_where_they_were(cx: &mut TestAppContext) {
+        let project = fake_host::project();
+        let saved = SavedTerminal {
+            project_id: Some(project.id.to_string()),
+            folder: Some("/test/src".into()),
+            ..SavedTerminal::default()
+        };
+        let gone = SavedTerminal {
+            project_id: Some(ProjectId::generate().to_string()),
+            ..saved.clone()
+        };
+        let mut settings = saved_tabs(&["terminal"; 3], Vec::new(), 0);
+        settings.workbench.right_terminals = vec![Some(saved.clone()), None, Some(gone.clone())];
+        let (sidebar, mut connections, cx) = setup_with(None, settings, cx);
+        let mut connection = connections.try_recv().unwrap();
+        let mut opened = || {
+            let mut opened = Vec::new();
+            while let Ok(message) = connection.received.try_recv() {
+                if let ClientMessage::Request {
+                    id,
+                    command:
+                        protocol::Command::OpenTerminal {
+                            terminal_id,
+                            root,
+                            folder,
+                            ..
+                        },
+                } = message
+                {
+                    opened.push((id, terminal_id, root, folder));
+                }
+            }
+            opened
+        };
+        let send = |message| connection.host.try_send(message).unwrap();
+        assert!(opened().is_empty(), "its project isn't known yet");
+
+        let root = FileRoot {
+            project_id: project.id,
+            thread_id: None,
+        };
+        let state = HostState {
+            projects: vec![project],
+            ..HostState::default()
+        };
+        send(HostMessage::HostSnapshot { state });
+        cx.run_until_parked();
+        let first = opened().pop().unwrap();
+        assert_eq!((first.2, first.3), (Some(root), Some("/test/src".into())));
+
+        send(HostMessage::Response {
+            id: first.0,
+            result: Ok(Reply::Ok),
+        });
+        send(HostMessage::TerminalFolder {
+            terminal_id: first.1,
+            path: "/test/docs".into(),
+        });
+        cx.run_until_parked();
+        let terminals = |cx: &mut App| cx.device_settings().workbench.right_terminals.clone();
+        let moved = SavedTerminal {
+            folder: Some("/test/docs".into()),
+            ..saved
+        };
+        let expected = [Some(moved.clone()), None, Some(gone)];
+        assert_eq!(cx.update(|_, cx| terminals(cx)), expected);
+
+        // Its project is gone, so it starts in the open chat's.
+        sidebar.update_in(cx, |sidebar, window, cx| {
+            let last = sidebar.tabs[2].id;
+            sidebar.activate(last, window, cx);
+        });
+        cx.run_until_parked();
+        let last = opened().pop().unwrap();
+        assert_eq!((last.2, last.3), (Some(root), None));
+        let fresh = SavedTerminal {
+            folder: None,
+            ..moved.clone()
+        };
+        let expected = [Some(moved), None, Some(fresh)];
+        assert_eq!(cx.update(|_, cx| terminals(cx)), expected);
     }
 
     #[gpui::test]

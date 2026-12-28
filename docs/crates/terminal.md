@@ -28,6 +28,8 @@ The emulation is `alacritty_terminal`'s. Its own PTY and event loop aren't used.
 
 **Settings.** `layout` reads `terminal_font_size` and the cursor (`cursor_look`) every frame, so open terminals follow. The cursor is only alacritty's default: a program that asks for its own keeps it. The shell is the host's business.
 
+**The folder.** The host says where the shell is (`TerminalEvent::Folder`). `TerminalView::folder` keeps it, `FolderChanged` has the sidebar save it, and `restart` starts the new shell there.
+
 **The end.** After exit code 0 it emits `Exited`, and the sidebar closes the tab. Otherwise the output stays, with a bar that says why and starts a new shell, as Enter does.
 
 ## Changing things

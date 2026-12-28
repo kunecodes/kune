@@ -1,6 +1,8 @@
 use futures::{StreamExt, channel::mpsc};
 use gpui::{Context, EventEmitter, Task};
-use protocol::{ClientMessage, FileRoot, Seq, Stream, TerminalData, TerminalId, TerminalSize};
+use protocol::{
+    ClientMessage, FileRoot, HostPath, Seq, Stream, TerminalData, TerminalId, TerminalSize,
+};
 
 use crate::{Client, ClientError};
 
@@ -13,6 +15,8 @@ pub struct Terminal {
     id: TerminalId,
     client: Client,
     root: Option<FileRoot>,
+    // Where it starts, instead of at the root.
+    folder: Option<HostPath>,
     size: TerminalSize,
     state: State,
     // The output so far ends here.
@@ -39,6 +43,10 @@ pub enum TerminalEvent {
         reset: bool,
         replay: bool,
     },
+    // The shell is in this folder now.
+    Folder {
+        path: HostPath,
+    },
     // Without a code the host lost it, by restarting for example.
     Exited {
         code: Option<u32>,
@@ -55,6 +63,7 @@ impl Terminal {
         id: TerminalId,
         client: Client,
         root: Option<FileRoot>,
+        folder: Option<HostPath>,
         size: TerminalSize,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -74,6 +83,7 @@ impl Terminal {
             id,
             client,
             root,
+            folder,
             size,
             state: State::Opening,
             since: None,
@@ -150,7 +160,7 @@ impl Terminal {
 
     fn open(&mut self, cx: &mut Context<Self>) {
         let (id, size, client) = (self.id, self.size, self.client.clone());
-        let opened = client.request_terminal(id, self.root, size, cx);
+        let opened = client.request_terminal(id, self.root, self.folder.clone(), size, cx);
         cx.spawn(async move |this, cx| {
             let result = opened.await;
             let shown = this.update(cx, |this, cx| this.opened(size, result.clone(), cx));

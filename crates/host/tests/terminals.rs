@@ -1,12 +1,12 @@
 mod common;
 
-use std::time::Duration;
+use std::{path::Path, time::Duration};
 
 use common::*;
 use host::FakeHarness;
 use protocol::{
-    ClientMessage, Command, ErrorCode, FileRoot, HostMessage, ProjectId, RunConfig, Seq, Stream,
-    TerminalData, TerminalId, TerminalSize,
+    ClientMessage, Command, ErrorCode, FileRoot, HostMessage, HostPath, ProjectId, RunConfig, Seq,
+    Stream, TerminalData, TerminalId, TerminalSize,
 };
 
 const SIZE: TerminalSize = TerminalSize { cols: 80, rows: 24 };
@@ -16,14 +16,20 @@ struct Shell {
     id: TerminalId,
     output: Vec<u8>,
     seq: Seq,
+    folder: Option<HostPath>,
 }
 
 impl Shell {
-    async fn open(mut client: Client, root: Option<FileRoot>) -> Self {
+    async fn open(client: Client, root: Option<FileRoot>) -> Self {
+        Self::open_in(client, root, None).await
+    }
+
+    async fn open_in(mut client: Client, root: Option<FileRoot>, folder: Option<HostPath>) -> Self {
         let id = TerminalId::generate();
         let open = Command::OpenTerminal {
             terminal_id: id,
             root,
+            folder,
             size: SIZE,
         };
         client.ok(open.clone()).await.unwrap();
@@ -42,6 +48,7 @@ impl Shell {
             id,
             output: Vec::new(),
             seq: since.unwrap_or_default(),
+            folder: None,
         }
     }
 
@@ -71,6 +78,10 @@ impl Shell {
                 self.seq = seq;
                 None
             }
+            HostMessage::TerminalFolder { path, .. } => {
+                self.folder = Some(path);
+                None
+            }
             HostMessage::TerminalExited { code, .. } => Some(code.expect("an exit code")),
             other => panic!("expected output, got {other:?}"),
         }
@@ -86,6 +97,21 @@ impl Shell {
         .unwrap_or_else(|_| {
             panic!("no {text:?} in {:?}", String::from_utf8_lossy(&self.output));
         });
+    }
+
+    async fn until_in(&mut self, folder: &Path) {
+        let wanted = folder.canonicalize().unwrap();
+        tokio::time::timeout(Duration::from_secs(60), async {
+            loop {
+                let now = (self.folder.as_ref()).and_then(|now| now.as_path().canonicalize().ok());
+                if now.as_ref() == Some(&wanted) {
+                    return;
+                }
+                assert_eq!(self.message().await, None, "ended before {folder:?}");
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("in {:?}, not {folder:?}", self.folder));
     }
 }
 
@@ -139,6 +165,63 @@ async fn a_shell_runs_in_the_project_and_survives_a_reconnect() {
     };
     assert_eq!(client.next().await, gone);
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_new_shell_starts_where_the_last_one_was() {
+    let (_dir, host) = start();
+    let mut client = Client::connect(&host).await;
+    let project = tempfile::tempdir().unwrap();
+    let inside = project.path().join("a b ä");
+    std::fs::create_dir(&inside).unwrap();
+    let root = FileRoot {
+        project_id: client.create_project(project.path()).await.unwrap().id,
+        thread_id: None,
+    };
+    let mut shell = Shell::open(client, Some(root)).await;
+    shell.until_in(project.path()).await;
+    shell.input("cd 'a b ä'\r").await;
+    shell.until_in(&inside).await;
+
+    let folder = shell.folder.clone();
+    let mut again = Shell::open_in(Client::connect(&host).await, Some(root), folder).await;
+    again.until_in(&inside).await;
+
+    let gone = HostPath::from(&*project.path().join("gone"));
+    let mut fallback = Shell::open_in(Client::connect(&host).await, Some(root), Some(gone)).await;
+    fallback.until_in(project.path()).await;
+    host.shutdown().await;
+}
+
+// The usual one, PowerShell, is in the test above.
+#[cfg(windows)]
+#[tokio::test]
+async fn other_shells_tell_their_folder_too() {
+    let git_bash = Path::new(r"C:\Program Files\Git\bin\bash.exe");
+    let shells = [
+        (Path::new(r"C:\Windows\System32\cmd.exe"), "cd \"a b\"\r"),
+        (git_bash, "cd 'a b'\r"),
+    ];
+    for (path, input) in shells {
+        if !path.exists() {
+            continue;
+        }
+        let (_dir, host) =
+            start_with(|config| config.shell(Some(host::Shell::Program(path.to_owned()))));
+        let mut client = Client::connect(&host).await;
+        let project = tempfile::tempdir().unwrap();
+        let inside = project.path().join("a b");
+        std::fs::create_dir(&inside).unwrap();
+        let root = FileRoot {
+            project_id: client.create_project(project.path()).await.unwrap().id,
+            thread_id: None,
+        };
+        let mut shell = Shell::open(client, Some(root)).await;
+        shell.until_in(project.path()).await;
+        shell.input(input).await;
+        shell.until_in(&inside).await;
+        host.shutdown().await;
+    }
 }
 
 // On Windows a folder can't be deleted while a program runs in it.
@@ -205,6 +288,7 @@ async fn closing_ends_the_shell_and_unknown_folders_are_refused() {
                 project_id: ProjectId::generate(),
                 thread_id: None,
             }),
+            folder: None,
             size: SIZE,
         })
         .await
@@ -225,7 +309,9 @@ async fn closing_ends_the_shell_and_unknown_folders_are_refused() {
     loop {
         match shell.client.next().await {
             HostMessage::TerminalExited { .. } => break,
-            HostMessage::Response { .. } | HostMessage::TerminalOutput { .. } => {}
+            HostMessage::Response { .. }
+            | HostMessage::TerminalOutput { .. }
+            | HostMessage::TerminalFolder { .. } => {}
             other => panic!("unexpected {other:?}"),
         }
     }

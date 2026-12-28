@@ -417,6 +417,9 @@ pub enum Command {
         terminal_id: TerminalId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         root: Option<FileRoot>,
+        // Added in 0.58. Where to start instead, if it's still there: a `TerminalFolder`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<HostPath>,
         size: TerminalSize,
     },
     // Ends the shell and what runs in it, and forgets its output.

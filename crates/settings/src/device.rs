@@ -169,6 +169,9 @@ pub struct WorkbenchState {
     // One for each `"file"` in `right_tabs`, which older versions only read as strings.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub right_files: Vec<SavedFile>,
+    // One for each `"terminal"` in `right_tabs`: where its shell was, if it has had one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub right_terminals: Vec<Option<SavedTerminal>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right_active_tab: Option<usize>,
     // The last one opened first.
@@ -193,6 +196,22 @@ pub struct SavedFile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_id: Option<String>,
     pub path: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTerminal {
+    // `None` for this device's own host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_id: Option<String>,
+    // `None` if it started in the home folder.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    // The one the shell was in, if its host could tell.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

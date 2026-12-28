@@ -19,7 +19,7 @@ use gpui::{
     ParentElement, Pixels, Point, Render, ScrollEvent, SharedString, Styled, Subscription, Task,
     UTF16Selection, Window, canvas, div, point, px,
 };
-use protocol::{ErrorCode, FileRoot, TerminalSize};
+use protocol::{ErrorCode, FileRoot, HostPath, TerminalSize};
 use settings::{Settings, TerminalCursor};
 use theme::ActiveTheme;
 use ui::{
@@ -45,6 +45,7 @@ const DRAG_SCROLL_INTERVAL: Duration = Duration::from_millis(40);
 
 pub enum TerminalViewEvent {
     TitleChanged,
+    FolderChanged,
     // The shell ended without an error, as it does after `exit`.
     Exited,
     CloseRequested,
@@ -55,6 +56,8 @@ pub enum TerminalViewEvent {
 pub struct TerminalView {
     client: Client,
     root: Option<FileRoot>,
+    // The one the shell is in, or was when it ended.
+    folder: Option<HostPath>,
     terminal: Option<Entity<Terminal>>,
     emulator: Emulator,
     ended: Option<Ended>,
@@ -113,10 +116,11 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
-    // In `root`, or the host's home folder without one.
+    // In `folder` if it's still there, or else in `root`, the host's home folder without one.
     pub fn new(
         client: Client,
         root: Option<FileRoot>,
+        folder: Option<HostPath>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -134,6 +138,7 @@ impl TerminalView {
         Self {
             client,
             root,
+            folder,
             terminal: None,
             emulator: Emulator::new(TerminalSize { cols: 80, rows: 24 }, cursor_look(cx)),
             ended: None,
@@ -167,9 +172,13 @@ impl TerminalView {
         self.title.as_ref()
     }
 
+    pub fn folder(&self) -> Option<&HostPath> {
+        self.folder.as_ref()
+    }
+
     fn start(&mut self, size: TerminalSize, cx: &mut Context<Self>) {
         self.emulator = Emulator::new(size, cursor_look(cx));
-        let terminal = self.client.open_terminal(self.root, size, cx);
+        let terminal = (self.client).open_terminal(self.root, self.folder.clone(), size, cx);
         self.terminal_events = Some(cx.subscribe(&terminal, Self::on_terminal_event));
         self.terminal = Some(terminal);
         cx.notify();
@@ -201,6 +210,13 @@ impl TerminalView {
                 self.emulator.feed(bytes, *replay);
                 self.respond(cx);
                 self.flush = (self.emulator.held_until()).map(|until| Self::flush_at(until, cx));
+            }
+            TerminalEvent::Folder { path } => {
+                if self.folder.as_ref() != Some(path) {
+                    self.folder = Some(path.clone());
+                    cx.emit(TerminalViewEvent::FolderChanged);
+                }
+                return;
             }
             TerminalEvent::Exited { code } => {
                 self.end(Ended::Exited(*code));

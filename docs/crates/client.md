@@ -55,7 +55,7 @@ Views read a store with `read(cx)`, `cx.observe` it to redraw, and `cx.subscribe
 - `HostStoreEvent`: `Snapshot` (anything may have changed: start over), then `ProjectAdded`, `ProjectUpdated`, `ProjectRemoved`, `ThreadCreated`, `ThreadUpdated`, `ThreadRemoved` with IDs, and `HarnessUpdated`. Removing a project sends `ThreadRemoved` for its threads first.
 - `ThreadStoreEvent`: `Reset` (a snapshot: rebuild the list), `ItemsInserted`, `ItemChanged`, `ItemsRemoved`, and `Subagent` with a `SubagentChange`. They're shaped for `ListState::splice`, so a streaming message re-measures one row.
 - Approvals, turns, sessions, usage and the suggested prompt have no event. They only notify, so observe the store for those.
-- `TerminalEvent`: `Output`, then `Exited`; or `Failed` if there's no shell to be had. A `Terminal` keeps no output, so subscribe when you make it.
+- `TerminalEvent`: `Output` and `Folder` (where the shell is now), then `Exited`; or `Failed` if there's no shell to be had. A `Terminal` keeps no output, so subscribe when you make it.
 - `FilesChanged` names the paths, or says `rescan` when everything has to be read again.
 
 `ThreadStore::is_loading` and `HostStore::is_loaded` tell "nothing there" from "not here yet".

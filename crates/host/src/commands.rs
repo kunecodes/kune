@@ -15,6 +15,7 @@ use crate::{
     history, images, project_icon, providers, recent_folders,
     secrets::MAX_SECRET,
     shared::{Core, Shared, set_idle},
+    terminals::can_start_in,
     thread::{SecretAnswer, ThreadCommand},
     warm, worktrees,
 };
@@ -445,16 +446,22 @@ pub(crate) async fn handle(core: &Shared, command: Command) -> Result<Reply, Hos
         Command::OpenTerminal {
             terminal_id,
             root,
+            folder,
             size,
         } => {
-            let dir = match root {
+            let root = match root {
                 Some(root) => files::root(core, root).await?,
                 None => home_dir()?,
             };
             let (terminals, shell) = core
                 .with(|core| (core.terminals.clone(), core.shell.clone()))
                 .await?;
-            blocking(move || terminals.open(terminal_id, shell.as_ref(), &dir, size)).await??;
+            blocking(move || {
+                let folder = folder.filter(|folder| can_start_in(folder.as_path(), &root));
+                let dir = folder.as_ref().map_or(root.as_path(), HostPath::as_path);
+                terminals.open(terminal_id, shell.as_ref(), dir, size)
+            })
+            .await??;
             Ok(Reply::Ok)
         }
         Command::CloseTerminal { terminal_id } => {

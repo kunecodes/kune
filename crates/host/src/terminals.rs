@@ -9,13 +9,13 @@ use std::{
 };
 
 use portable_pty::{ChildKiller, CommandBuilder, MasterPty, PtySize};
-use protocol::{HostMessage, Seq, TerminalData, TerminalId, TerminalSize};
+use protocol::{HostMessage, HostPath, Seq, TerminalData, TerminalId, TerminalSize};
 use tokio::{
     runtime::Handle,
     sync::{mpsc, watch},
 };
 
-use crate::HostError;
+use crate::{HostError, images::on_another_share, shell_folder::ShellFolder};
 
 // Output kept for clients that reconnect, about as much as fits their scrollback.
 const MAX_LOG: usize = 1024 * 1024;
@@ -45,6 +45,7 @@ struct Terminal {
     io: std_mpsc::Sender<Io>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     log: Mutex<Log>,
+    folder: ShellFolder,
     changed: watch::Sender<()>,
 }
 
@@ -56,6 +57,11 @@ enum Io {
 
 fn lock<T: ?Sized>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+// Any program's output can name a folder as the shell's, so not one on just any server.
+pub(crate) fn can_start_in(folder: &Path, root: &Path) -> bool {
+    folder.is_absolute() && !on_another_share(root, folder) && folder.is_dir()
 }
 
 impl Terminals {
@@ -159,6 +165,7 @@ impl Terminals {
             terminal: terminal.clone(),
         };
         let mut at = since.map(|seq| seq.0);
+        let mut folder = None;
         loop {
             changed.borrow_and_update();
             let next = lock(&terminal.log).next(&mut at);
@@ -192,6 +199,18 @@ impl Terminals {
                     return;
                 }
                 Next::Wait => {
+                    // A shell prints its prompt after going to another folder.
+                    let now = terminal.folder.get();
+                    if let Some(path) = now.as_deref().filter(|_| now != folder) {
+                        let moved = HostMessage::TerminalFolder {
+                            terminal_id: id,
+                            path: HostPath::from(path),
+                        };
+                        if tx.send(moved).await.is_err() {
+                            return;
+                        }
+                        folder = now;
+                    }
                     if changed.changed().await.is_err() {
                         return;
                     }
@@ -256,6 +275,7 @@ impl Terminal {
             io: io.clone(),
             killer: Mutex::new(child.clone_killer()),
             log: Mutex::default(),
+            folder: ShellFolder::new(child.process_id()),
             changed: watch::Sender::new(()),
         });
 
@@ -266,6 +286,7 @@ impl Terminal {
             move || {
                 let mut buffer = vec![0; MAX_CHUNK];
                 while let Ok(read @ 1..) = reader.read(&mut buffer) {
+                    terminal.folder.read(&buffer[..read]);
                     lock(&terminal.log).push(&buffer[..read]);
                     terminal.changed.send_replace(());
                 }
@@ -392,6 +413,8 @@ fn program(path: &Path) -> CommandBuilder {
         "bash" | "dash" | "fish" | "ksh" | "nu" | "sh" | "zsh" => command.args(["-l", "-i"]),
         _ => {}
     }
+    #[cfg(windows)]
+    crate::shell_folder::report(&name.to_lowercase(), &mut command);
     command
 }
 
