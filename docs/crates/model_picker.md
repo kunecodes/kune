@@ -17,6 +17,7 @@ Everything is in `src/lib.rs`:
 - The config shown is fitted to the harness (`HarnessInfo::fit` in [`protocol`](protocol.md)), so one without a pick shows what will really run. `on_change` gets the whole new config, fitted again.
 - With `switchable`, every given harness's models are listed and picking another harness's calls `on_switch` with the config fitted to it. Effort, fast mode and access carry over where it takes them.
 - `model_only` leaves out fast mode and effort and closes on a pick. Otherwise the card stays open, so the effort can be set next.
+- `on_open` is called whenever the card opens; the composer looks for local models then.
 - The picker saves nothing but stars. Callers do the rest, like `ThreadView::pick_model`, which also sets the defaults for new threads.
 
 ## Changing things
@@ -30,7 +31,7 @@ Everything is in `src/lib.rs`:
 - Tabs and opening on the picked model scroll by `PITCH`, which must stay `ROW` plus `ROW_GAP`.
 - The popover focuses its own panel on opening and on presses inside, so the search takes focus back afterwards (`focus_search`, and the card's `on_mouse_down`).
 - Outside clicks are handled in `State::card`, not by the `Popover`: the side card is drawn outside the panel and must count as inside.
-- A harness without models shows nothing at all.
+- A harness without models shows nothing at all, so `ThreadView::harness_config` puts a thread's own model in when its local server is down.
 - Keys only work after `init`, which `thread_view::init` calls.
 
 There are no tests of the card. `a_picked_model_and_access_carry_into_the_next_draft` in `crates/thread_view/tests/thread_view.rs` tests what a pick does.

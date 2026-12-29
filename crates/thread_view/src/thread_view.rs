@@ -22,7 +22,7 @@ use gpui::{
     EventEmitter, ExternalPaths, FocusHandle, Focusable, FollowMode, FontWeight, Image,
     InteractiveElement, IntoElement, ListAlignment, ListState, MouseButton, ParentElement,
     PathPromptOptions, Pixels, Render, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, Task, TimedTransformation, Transformation, Window, div, ease_out_quint,
+    Subscription, Task, TaskExt, TimedTransformation, Transformation, Window, div, ease_out_quint,
     linear_color_stop, linear_gradient, list, prelude::FluentBuilder, px, relative, size,
 };
 use link_preview::LinkPreview;
@@ -33,9 +33,10 @@ use project_picker::ProjectPicker;
 use protocol::{
     Access, Approval, ApprovalDecision, ApprovalId, AttachmentKind, ContentBlock,
     DEFAULT_THREAD_TITLE, DeviceId, Effort, ErrorCode, FileRoot, ForkedFrom, Goal, HarnessId,
-    HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus, LineRange, NewSession, ProjectId,
-    RunConfig, SessionId, Skill, SubagentState, Suggestion, Thread, ThreadId, ThreadStatus,
-    Timestamp, ToolCall, TurnId, UsageLimit, WorktreeBase, WorktreeOptions, file_mention,
+    HarnessInfo, HostPath, Item, ItemId, ItemKind, ItemStatus, LineRange, ModelInfo, NewSession,
+    ProjectId, RunConfig, SessionId, Skill, SubagentState, Suggestion, Thread, ThreadId,
+    ThreadStatus, Timestamp, ToolCall, TurnId, UsageLimit, WorktreeBase, WorktreeOptions,
+    file_mention,
 };
 use settings::{
     BranchNaming, ChatWidth, FollowUp, IdleCompact, ModelDefaults, SendKey, Settings,
@@ -4502,7 +4503,23 @@ impl ThreadView {
                 (thread.harness.clone(), &thread.config)
             }
         };
-        Some((host.harness(&harness)?.clone(), config.clone()))
+        let mut harness = host.harness(&harness)?.clone();
+        // A local model's server is down and was since Kune started. Without a model there would
+        // be no picker, so no way to another one either.
+        if harness.models.is_empty()
+            && harness.id.is_claude_endpoint()
+            && let Some(id) = &config.model
+        {
+            harness.models.push(ModelInfo {
+                id: id.clone(),
+                label: id.trim_end_matches(":latest").to_owned(),
+                description: None,
+                efforts: Vec::new(),
+                fast_mode: false,
+                default_effort: None,
+            });
+        }
+        Some((harness, config.clone()))
     }
 
     fn access_trigger(&self, radius: Pixels, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -4548,9 +4565,14 @@ impl ThreadView {
     fn model_picker(&self, radius: Pixels, cx: &mut Context<Self>) -> Option<ModelPicker> {
         let (harness, config) = self.harness_config(cx)?;
         let id = harness.id.clone();
+        let client = self.client.clone();
         let picker = ModelPicker::new("composer-model", harness, &config)
             .radius(radius)
             .slim(true)
+            // Local models come and go with their server, unlike the others.
+            .on_open(move |cx| {
+                (client.refresh_harnesses(Some(HarnessId::OLLAMA), cx)).detach_and_log_err(cx)
+            })
             .on_change(cx.listener(move |this, config: &RunConfig, _, cx| {
                 this.pick_model(id.clone(), config.clone(), cx)
             }));

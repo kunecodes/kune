@@ -42,6 +42,7 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
+type OnOpen = Rc<dyn Fn(&mut App)>;
 type OnChange = Rc<dyn Fn(&RunConfig, &mut Window, &mut App)>;
 type OnSwitch = Rc<dyn Fn(&HarnessId, &RunConfig, &mut Window, &mut App)>;
 type TriggerFn = Box<dyn FnOnce(&TriggerState, &App) -> AnyElement>;
@@ -70,6 +71,7 @@ pub struct ModelPicker {
     side: Side,
     align: Align,
     trigger: Option<TriggerFn>,
+    on_open: Option<OnOpen>,
     on_change: Option<OnChange>,
     on_switch: Option<OnSwitch>,
 }
@@ -88,6 +90,7 @@ impl ModelPicker {
             side: Side::Top,
             align: Align::End,
             trigger: None,
+            on_open: None,
             on_change: None,
             on_switch: None,
         }
@@ -133,6 +136,11 @@ impl ModelPicker {
         trigger: impl FnOnce(&TriggerState, &App) -> AnyElement + 'static,
     ) -> Self {
         self.trigger = Some(Box::new(trigger));
+        self
+    }
+
+    pub fn on_open(mut self, handler: impl Fn(&mut App) + 'static) -> Self {
+        self.on_open = Some(Rc::new(handler));
         self
     }
 
@@ -193,6 +201,7 @@ impl RenderOnce for ModelPicker {
         };
 
         let content = state.clone();
+        let on_open = self.on_open;
         Popover::new(self.id)
             .side(self.side)
             .align(self.align)
@@ -201,6 +210,9 @@ impl RenderOnce for ModelPicker {
             .dismiss_on_outside_click(false)
             .on_open_change(move |open, _, cx| {
                 state.update(cx, |state, cx| state.set_open(open, cx));
+                if let Some(on_open) = on_open.as_ref().filter(|_| open) {
+                    on_open(cx);
+                }
             })
             .trigger(trigger)
             .content(move |window, cx| content.update(cx, |state, cx| state.card(window, cx)))

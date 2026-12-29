@@ -91,6 +91,8 @@ pub(super) struct Process<P> {
     stdout: Lines<BufReader<ChildStdout>>,
     stderr: JoinHandle<()>,
     tail: StderrTail,
+    // What came before the CLI was started.
+    held: VecDeque<HarnessInput>,
     input: mpsc::Receiver<HarnessInput>,
     output: mpsc::Sender<HarnessOutput>,
     lookups: JoinSet<Option<String>>,
@@ -118,10 +120,16 @@ impl<P: Protocol> Process<P> {
             stdout: BufReader::new(stdout).lines(),
             stderr: tokio::spawn(read_stderr(name, stderr, tail.clone())),
             tail,
+            held: VecDeque::new(),
             input: io.input,
             output: io.output,
             lookups: JoinSet::new(),
         }
+    }
+
+    pub(super) fn with_held(mut self, held: VecDeque<HarnessInput>) -> Self {
+        self.held = held;
+        self
     }
 
     pub(super) async fn run(mut self) {
@@ -131,7 +139,7 @@ impl<P: Protocol> Process<P> {
             Ok(Some(message)) => self.crash(message).await,
             Ok(None) => loop {
                 let actions = tokio::select! {
-                    input = self.input.recv() => match input {
+                    input = next_input(&mut self.held, &mut self.input) => match input {
                         Some(HarnessInput::Stop) | None => break self.stop().await,
                         Some(input) => {
                             if matches!(input, HarnessInput::UserMessage { .. }) {
@@ -240,6 +248,35 @@ impl<P: Protocol> Process<P> {
         self.tail
             .joined()
             .unwrap_or_else(|| format!("{} exited with {status}", self.name))
+    }
+}
+
+async fn next_input(
+    held: &mut VecDeque<HarnessInput>,
+    input: &mut mpsc::Receiver<HarnessInput>,
+) -> Option<HarnessInput> {
+    match held.pop_front() {
+        Some(input) => Some(input),
+        None => input.recv().await,
+    }
+}
+
+// Does what a session needs before its CLI can start, holding on to what it's told meanwhile.
+// `None` when it's stopped first.
+pub(super) async fn before_start<T>(
+    work: impl Future<Output = T>,
+    input: &mut mpsc::Receiver<HarnessInput>,
+) -> Option<(T, VecDeque<HarnessInput>)> {
+    let mut work = std::pin::pin!(work);
+    let mut held = VecDeque::new();
+    loop {
+        tokio::select! {
+            done = &mut work => return Some((done, held)),
+            input = input.recv() => match input {
+                Some(HarnessInput::Stop) | None => return None,
+                Some(input) => held.push_back(input),
+            },
+        }
     }
 }
 

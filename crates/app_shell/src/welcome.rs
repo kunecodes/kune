@@ -1057,11 +1057,15 @@ fn main_button(id: &'static str, main: bool, cx: &App) -> Button {
     }
 }
 
-// Agents that run a CLI, which leaves out the fake one of debug builds.
+// Agents that run a CLI, which leaves out the fake one of debug builds. Another provider's models
+// in Claude Code only show when they're there: there's no command that sets them up.
 fn agents(harnesses: &[HarnessInfo]) -> impl Iterator<Item = &HarnessInfo> {
     harnesses
         .iter()
-        .filter(|info| info.status.path.is_some() || !info.available)
+        .filter(|info| match info.id.is_claude_endpoint() {
+            true => info.available,
+            false => info.status.path.is_some() || !info.available,
+        })
 }
 
 fn readiness(info: &HarnessInfo) -> Readiness {

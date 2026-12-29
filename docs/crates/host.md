@@ -66,6 +66,7 @@ Paths are under `crates/host/src`.
 - `wire.rs`: the stream-json lines read (`Line`, `System`, `StreamEvent`, `UserBlock`, `ResultLine`, `ControlRequest`) and written (`user_message`, `interrupt`, `stop_task`, `rewind`, `set_permission_mode`, `control_success`).
 - `parser.rs`: `Parser`, the session's state. `line` dispatches to `system`, `stream`, `assistant`, `user`, `result`, `control_request`. Tools: `tool_kind`, `tool_title`.
 - `subagents.rs`: `Subagents`, by the tool use ID of the call that started each.
+- `endpoint.rs`: `Endpoint`, another provider's models for Claude Code to run on: `info`, `refresh`, `context` (refuses less than `MIN_CONTEXT`), `env`. `ollama.rs`: the first of them: `url` (from `OLLAMA_HOST`), `served` (its models), `load` (loads a model and gives its context).
 - `goal.rs`: what Claude says about a goal, read from its answers (`said`, `not_met`) and from the session's log (`verdict`, `active`, `Status`).
 
 ### Codex: `harness/codex.rs`, `harness/codex/`
@@ -267,6 +268,8 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 4. UI by ID: `crates/ui/src/harness_icon.rs`, slash commands in `crates/thread_view/src/commands.rs`, names in its `tools.rs`, `compact_points` in `crates/settings_ui/src/providers.rs`, `install` in `crates/app_shell/src/welcome.rs`. The `harness` parameter of `start_thread` in `crates/mcp/src/tools.rs` names them too.
 5. Fixtures, parser tests and a fake CLI test like `tests/codex.rs`.
 
+**Another endpoint for Claude Code**: an ID in `HarnessId`, also in `is_claude_endpoint`; a constructor in `endpoint.rs` beside `Endpoint::ollama`, with `refresh` and `context` asking the right server; a method like `ClaudeCode::ollama`; then steps 3 and 4 above, where the icon and the names in `tools.rs` go by ID.
+
 **How the forecast is made**: `forecast` and `recent_pace` in `usage.rs`, with the constants on top. They're pure, so try a change in the tests there.
 
 **A new thing harnesses report**
@@ -282,6 +285,7 @@ Signing out forgets the limits and the samples (`forget`), as the next account's
 **A new setting that restarts sessions**: `Running::needs_restart` and `Wanted::fits` in `warm.rs` have to agree, or a prepared session is wrongly used or never fits.
 
 **A new fixture**
+- Ollama: `tests/claude_code.rs` has a fake server (`fake_ollama`). `the_real_cli_works_on_ollama` runs a real one with its first model: `cargo test -p host --test claude_code -- --ignored ollama`.
 - Codex: add a scenario to `scripts/record-codex.ts`, run `bun scripts/record-codex.ts <scenario>` (real turns on the signed-in account, with the cheapest model by default), then add a `fixture!` and a test in `codex/parser/tests.rs`. Paths and account details are scrubbed; check anyway. `subagent` isn't in the script, so it can't be recorded again that way.
 - Grok: the same with `bun scripts/record-grok.ts <scenario>`, which writes both files and refuses to save a line with personal data in it.
 - Claude Code: no recorder. Run `claude` with the flags in `ARGS`, save its stdout as `<name>.jsonl` and what was written to it as `<name>.stdin.jsonl`, and scrub them by hand. `goal.log.jsonl` has the lines about the goal from that session's log.
@@ -391,6 +395,18 @@ One `claude -p` stream-json process per session.
 - The latest version comes from the release channel `claude update` follows (`autoUpdatesChannel`), so both agree.
 - The limits come from the undocumented `get_usage` control request, which needs no turn and costs nothing. `skip_behaviors` leaves out an analysis of the user's sessions. The `rate_limit_event`s of a session don't say how much is used.
 - Suggestions need `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=true`, or Claude may leave them out.
+
+### Claude Code on another endpoint (Ollama)
+
+`ClaudeCode::ollama` makes a second harness of the same CLI, sharing its `Binary`. It has an ID of its own, so its models, defaults and threads are its own too, but no account, limits, updates or path. `HarnessId::is_claude_endpoint` tells the UI.
+
+- `Endpoint::env` follows [`ollama launch claude`](https://github.com/ollama/ollama/blob/main/cmd/launch/claude.go); look there first when a new Claude Code misbehaves on it. `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST` keeps an endpoint or key in the user's Claude settings from outranking ours, so no separate `CLAUDE_CONFIG_DIR` is needed, and skills and settings still load.
+- Ollama gives a model 4k of context on a GPU under 24 GB unless the user raises it, and Anthropic's API has no way to ask for more: a model loaded with more through `/api/generate` is loaded anew, with the default, at the next message. So Kune only checks it, and says what to change.
+- The context is only known once the model is loaded (`/api/ps`), and Claude has to be told at its start (`CLAUDE_CODE_MAX_CONTEXT_TOKENS`, or it assumes far more and never compacts in time). So `start` loads the model first; `before_start` in `process.rs` holds what the session is told meanwhile. `PrepareSession` usually has that done before the message is sent. If it fails, `context_for` waits for a message and tries again, and `Parser::fail` puts the reason under it: a session's end alone shows nothing in the thread.
+- Claude Code puts a price on every model, so the parser drops the cost (`Parser::on_endpoint`).
+- A title asked for during a turn can have to wait behind it, and run into `generate`'s timeout, and the thread keeps its first message as its title.
+- No prompt suggestions, which would hold up the next message, and no Auto access, whose checks run on Anthropic's servers.
+- The models stay listed when the server goes down, so threads on them keep their picker. The composer's picker checks again whenever it opens.
 
 ### Codex
 

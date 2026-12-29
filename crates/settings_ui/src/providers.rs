@@ -438,7 +438,9 @@ fn agent_settings(
 ) -> AnyElement {
     let colors = cx.theme().colors.clone();
     let mut children = Vec::new();
-    if let Some(error) = info.status.error.clone() {
+    // Its one row says it.
+    let error = (info.status.error.clone()).filter(|_| !info.id.is_claude_endpoint());
+    if let Some(error) = error {
         children.push(
             div()
                 .pt(px(12.))
@@ -521,6 +523,11 @@ fn harness_items(harness: &HarnessInfo, first: bool) -> Vec<Item> {
 fn settings_items(harness: &HarnessInfo) -> Vec<Item> {
     let id = harness.id.clone();
     let mut items = Vec::new();
+    if id.is_claude_endpoint() {
+        let keywords = &["local", "server", "connection", "running"];
+        items.push(item_for("Models", keywords, &id, models_row));
+        return items;
+    }
     items.push(item_for(
         "Account",
         &[
@@ -662,6 +669,9 @@ fn status(info: &HarnessInfo) -> Option<(&'static str, Color)> {
         Some(HarnessActivity::Updating) => return Some(("Updating…", Color::Info)),
         _ => {}
     }
+    if info.id.is_claude_endpoint() && !info.available {
+        return (info.status.checked).then_some(("Not connected", Color::Muted));
+    }
     if !info.available {
         return Some(("Not installed", Color::Muted));
     }
@@ -696,6 +706,32 @@ fn status_pill(info: &HarnessInfo, cx: &App) -> Option<AnyElement> {
             .child(Text::new(label).size(TextSize::XSmall).color(color))
             .into_any_element(),
     )
+}
+
+fn models_row(id: &HarnessId, cx: &App) -> AnyElement {
+    let Some(info) = harness(id, cx) else {
+        return div().into_any_element();
+    };
+    let description = match (&info.status.error, info.models.len()) {
+        (Some(error), _) => (
+            error.trim_end_matches('.').to_owned().into(),
+            Color::Warning,
+        ),
+        (None, 0) => ("Checking…".into(), Color::Muted),
+        (None, 1) => ("1 model, used through Claude Code".into(), Color::Muted),
+        (None, count) => (
+            format!("{count} models, used through Claude Code").into(),
+            Color::Muted,
+        ),
+    };
+    let checking = info.status.activity == Some(HarnessActivity::Checking);
+    let refresh_id = id.clone();
+    let button = Button::new(element_id("check-models", id))
+        .label("Check again")
+        .loading(checking)
+        .disabled(checking)
+        .on_click(move |_, _, cx| refresh(Some(refresh_id.clone()), cx));
+    row_with_reset("Models".into(), description, None, button)
 }
 
 fn account_row(id: &HarnessId, cx: &App) -> AnyElement {

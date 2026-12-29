@@ -214,7 +214,7 @@ fn start_thread_schema() -> Value {
         "properties": {
             "harness": {
                 "type": "string",
-                "description": "The coding agent to run: `claude_code`, `codex` or `grok` (its ID or name).",
+                "description": "The coding agent to run: `claude_code`, `codex`, `grok` or `ollama` (its ID or name).",
             },
             "prompt": { "type": "string", "description": "Its first message." },
             "model": {

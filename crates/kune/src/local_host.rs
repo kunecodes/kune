@@ -248,10 +248,11 @@ fn compact_idle(cx: &App) -> bool {
 
 fn harnesses(mut config: HostConfig, cx: &App) -> HostConfig {
     let device = cx.device_settings();
+    let claude = ClaudeCode::new(device.harness_path(HarnessId::CLAUDE_CODE.as_str()));
+    let ollama_host = std::env::var("OLLAMA_HOST").ok();
     config = config
-        .harness(ClaudeCode::new(
-            device.harness_path(HarnessId::CLAUDE_CODE.as_str()),
-        ))
+        .harness(claude.ollama(ollama_host.as_deref()))
+        .harness(claude)
         .harness(Codex::new(device.harness_path(HarnessId::CODEX.as_str())))
         .harness(Grok::new(
             device.harness_path(HarnessId::GROK.as_str()),

@@ -88,7 +88,7 @@ pub(crate) const SKILL_ICON: IconName = IconName::LightbulbBolt;
 
 fn all(harness: &HarnessId) -> &'static [SlashCommand] {
     match harness {
-        id if *id == HarnessId::CLAUDE_CODE => CLAUDE_CODE,
+        id if *id == HarnessId::CLAUDE_CODE || id.is_claude_endpoint() => CLAUDE_CODE,
         id if *id == HarnessId::CODEX => CODEX,
         id if *id == HarnessId::GROK => GROK,
         _ => &[],
