@@ -1,6 +1,6 @@
 use std::{sync::Mutex, time::Duration};
 
-use computer_use::{How, Picture, Place, Spot, Stop, Tap, Target};
+use computer_use::{Element, How, Picture, Place, Spot, Stop, Tap, Target};
 use protocol::{
     ContentBlock, Effort, HarnessId, HostState, Item, ItemId, ItemKind, ItemStatus, Project,
     ProjectId, RunConfig, Thread, ThreadStatus, Timestamp, ToolCall, ToolKind,
@@ -132,11 +132,13 @@ impl Backend for Fake {
                     app,
                     how: How::Started,
                     windows: vec![window(9, "helium", "New tab")],
+                    outline: Some("window \"New tab\"\n".into()),
                 },
                 Open::Window(id) => Opened {
                     app: "notepad".into(),
                     how: How::Restored,
                     windows: vec![window(id, "notepad", "Notes")],
+                    outline: None,
                 },
             })
         })
@@ -956,7 +958,8 @@ async fn using_an_app() {
     let opened = call("open_app", json!({ "app": "Helium" })).await;
     assert_eq!(
         text(&opened),
-        "App: Helium\nIt's open behind the user's windows now:\n9 helium \"New tab\""
+        "App: Helium\nIt's open behind the user's windows now:\n9 helium \"New tab\"\nIt shows:\n\
+         window \"New tab\""
     );
     let restored = call("open_app", json!({ "window": 7 })).await;
     assert!(text(&restored).starts_with("App: notepad\nIt was minimized"));
@@ -1011,6 +1014,9 @@ async fn using_an_app() {
         { "do": "drag", "window": 7, "points": [[3, 4], [5, 6], [7, 8]] },
         { "do": "scroll", "window": 7, "x": 3, "y": 4, "direction": "up" },
         { "do": "double_click", "element": "e1" },
+        { "do": "click", "window": 7, "name": "Save as" },
+        { "do": "wait_gone", "window": 7, "text": "Saving" },
+        { "do": "type", "window": 7, "name": "Name", "text": "Hi" },
     ] });
     let used = call("use_window", actions).await;
     assert!(text(&used).contains("Window 7 looks the same as before, 640 x 480 pixels."));
@@ -1028,7 +1034,10 @@ async fn using_an_app() {
             Action::Drag { from, through },
             Action::Drag { through: stroke, .. },
             Action::Scroll { at: Place::Spot(at), .. },
-            Action::Click { on: Place::Element(_), tap: Tap::Double },
+            Action::Click { on: Place::Element(Element::Ref(_)), tap: Tap::Double },
+            Action::Click { on: Place::Element(Element::Named { window: 7, .. }), .. },
+            Action::Wait { window: 7, gone: true, .. },
+            Action::Type { into: Target::Element(Element::Named { .. }), .. },
         ] if [on, from, at] == [&spot; 3]
             && *through == [(5, 6)] && *stroke == [(5, 6), (7, 8)]
     ));
@@ -1038,6 +1047,9 @@ async fn using_an_app() {
         json!({ "actions": [{ "do": "set_text", "element": "e1" }] }),
         json!({ "actions": [{ "do": "type", "text": "Hi" }] }),
         json!({ "actions": [{ "do": "click", "window": 7 }] }),
+        json!({ "actions": [{ "do": "click", "name": "Save" }] }),
+        json!({ "actions": [{ "do": "click", "window": 7, "name": "Save", "x": 1, "y": 2 }] }),
+        json!({ "actions": [{ "do": "wait_for", "window": 7, "text": " " }] }),
         json!({ "actions": [{ "do": "click", "element": "e1", "x": 1, "y": 2 }] }),
         json!({ "actions": [{ "do": "drag", "window": 7, "x": 1, "y": 2 }] }),
         json!({ "actions": [{ "do": "drag", "window": 7, "x": 1, "y": 2, "points": [] }] }),

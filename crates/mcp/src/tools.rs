@@ -399,17 +399,25 @@ fn request_approval_schema() -> Value {
 }
 
 pub(crate) fn list(uses_computer: bool) -> Vec<Value> {
-    let computer = if uses_computer { computer::TOOLS } else { &[] };
-    (TOOLS.iter().chain(computer))
-        .map(|tool| {
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "inputSchema": (tool.input_schema)(),
-                "annotations": { "readOnlyHint": tool.read_only },
-            })
+    let listed = |tool: &Tool| {
+        json!({
+            "name": tool.name,
+            "description": tool.description,
+            "inputSchema": (tool.input_schema)(),
+            "annotations": { "readOnlyHint": tool.read_only },
         })
-        .collect()
+    };
+    let mut tools: Vec<Value> = TOOLS.iter().map(listed).collect();
+    if uses_computer {
+        tools.extend(computer::TOOLS.iter().map(|tool| {
+            let mut tool = listed(tool);
+            // Claude Code would only tell the agent their names, and it would lose a step to
+            // looking them up.
+            tool["_meta"] = json!({ "anthropic/alwaysLoad": true });
+            tool
+        }));
+    }
+    tools
 }
 
 pub(crate) fn has(name: &str) -> bool {

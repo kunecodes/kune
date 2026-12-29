@@ -165,6 +165,19 @@ fn same_file(path: &Path, other: &Path) -> bool {
     name(path) == name(other)
 }
 
+/// So that opening the first app needn't wait for it.
+pub(super) fn list_early() {
+    let list = || {
+        let mut listed = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
+        if listed.is_none()
+            && let Ok(all) = installed()
+        {
+            *listed = Some((Instant::now(), all));
+        }
+    };
+    let _ = (thread::Builder::new().name("computer-use-apps".into())).spawn(list);
+}
+
 pub(super) fn find(name: &str) -> Result<App, Error> {
     let mut listed = LISTED.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((at, all)) = listed.as_ref()

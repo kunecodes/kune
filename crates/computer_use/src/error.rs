@@ -29,6 +29,16 @@ pub enum Error {
     Empty,
     #[error("there's no {0}, or not anymore; read the window again")]
     UnknownElement(String),
+    #[error("the window shows nothing called {0}; read it to see what it does")]
+    NoElement(String),
+    #[error("the window shows nothing called {name}; similar: {similar}")]
+    SimilarElements { name: String, similar: String },
+    #[error("several elements are called {name}; use a ref instead: {found}")]
+    SeveralElements { name: String, found: String },
+    #[error("waited {seconds} seconds, but {text} didn't show; read the window to see what does")]
+    NotShown { text: String, seconds: u64 },
+    #[error("waited {seconds} seconds, but {text} still shows; wait again if it needs longer")]
+    StillShown { text: String, seconds: u64 },
     #[error("{0} is gone or has changed; read the window again")]
     Stale(String),
     #[error("{0} is disabled")]

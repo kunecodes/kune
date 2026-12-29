@@ -62,7 +62,12 @@ impl Worker {
         };
         let ids: Vec<u32> = own.iter().map(|found| found.handle.id).collect();
         let windows = described(&ids)?;
-        Ok(Opened { app, how, windows })
+        Ok(Opened {
+            app,
+            how,
+            windows,
+            outline: None,
+        })
     }
 
     fn restore(&self, window: &Handle) -> Result<(), Error> {
@@ -115,6 +120,7 @@ impl Worker {
                     app: app.name,
                     how: How::Started,
                     windows: described(&found)?,
+                    outline: None,
                 });
             }
             if late {

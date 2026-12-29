@@ -44,11 +44,11 @@ use windows::Win32::{
 use windows::core::HRESULT;
 
 use crate::{
-    Access, Action, CursorStyle, Error, Picture, Place, Report, Screenshot, Spot, Stop, Tap,
-    Target, Title, Window,
+    Access, Action, CursorStyle, Element, Error, Picture, Place, Report, Screenshot, Spot, Stop,
+    Tap, Target, Title, Window,
     cursor::Cursor,
     motion::{self, Pace, Path, Point},
-    outline::{Outline, changes, outline, quoted},
+    outline::{CLICK, Line, Outline, SCROLL, SET_TEXT, TYPE, changes, outline, quoted, several},
 };
 use act::Outcome;
 pub(crate) use apps::{block, known_apps};
@@ -68,11 +68,14 @@ const FOCUS_PARENTS: usize = 12;
 const SETTLE_STEP: Duration = Duration::from_millis(40);
 /// How long an action gets to change something before it counts as changing nothing.
 const REACT_LIMIT: Duration = Duration::from_millis(300);
+/// How long an element that's told by name gets to show after the action before it.
+const APPEAR_LIMIT: Duration = Duration::from_secs(2);
+const WAIT_LIMIT: Duration = Duration::from_secs(5);
 /// Some windows never stop: videos, clocks.
 const SETTLE_LIMIT: Duration = Duration::from_millis(900);
-/// Reading a window that takes this long isn't worth repeating.
 /// How many elements of a window to remember.
 const KNOWN: usize = 3000;
+/// Reading a window that takes this long isn't worth repeating.
 const SLOW_READING: Duration = Duration::from_millis(400);
 const UIA_TIMEOUT: HRESULT = HRESULT(UIA_E_TIMEOUT as i32);
 
@@ -129,6 +132,18 @@ struct Seen {
     host: HWND,
 }
 
+impl Seen {
+    fn of(found: tree::Found, window: u32) -> Self {
+        Self {
+            element: found.element,
+            role: found.role,
+            name: found.name,
+            window,
+            host: found.host,
+        }
+    }
+}
+
 impl Worker {
     pub fn new(style: CursorStyle, stopped: Arc<AtomicBool>) -> Result<Self, Error> {
         // Everything here is in physical pixels, whatever the process is set to.
@@ -143,6 +158,7 @@ impl Worker {
             automation.SetConnectionTimeout(2000)?;
             automation.SetTransactionTimeout(10_000)?;
         }
+        apps::list_early();
         Ok(Self {
             automation: automation.into(),
             cursor: Cursor::new(style)?,
@@ -260,8 +276,7 @@ impl Worker {
         if !matches!(stopped, Some(Stop::Busy | Stop::Failed(Error::Cancelled))) {
             // One it never read has nothing to compare with, unless it has nothing else.
             let unread = |window: &u32| {
-                !self.pages.contains_key(window)
-                    && pictured.iter().any(|(known, _)| known == window)
+                !self.has_read(*window) && pictured.iter().any(|(known, _)| known == window)
             };
             let read: Vec<u32> = (windows.iter().copied())
                 .filter(|window| !unread(window))
@@ -361,6 +376,7 @@ impl Worker {
                 into: Target::Window(window),
                 ..
             } => Some(*window),
+            Action::Wait { window, .. } => Some(*window),
             Action::Click {
                 on: Place::Element(element),
                 ..
@@ -377,7 +393,10 @@ impl Worker {
                 into: Target::Element(element),
                 ..
             }
-            | Action::SetText { element, .. } => Some(self.seen(element).ok()?.window),
+            | Action::SetText { element, .. } => match element {
+                Element::Ref(reference) => Some(self.seen(reference).ok()?.window),
+                Element::Named { window, .. } => Some(*window),
+            },
         }
     }
 
@@ -390,8 +409,12 @@ impl Worker {
             Action::Drag { .. } => true,
             _ => false,
         };
-        let only_seen = !self.pages.contains_key(&window) && self.pictures.contains_key(&window);
+        let only_seen = !self.has_read(window) && self.pictures.contains_key(&window);
         (by_mouse || only_seen).then_some(window)
+    }
+
+    fn has_read(&self, window: u32) -> bool {
+        (self.pages.get(&window)).is_some_and(|page| !page.told.lines.is_empty())
     }
 
     /// Waits until the window looks still.
@@ -424,16 +447,21 @@ impl Worker {
         quick: bool,
         keyboard: &mut Option<Keyboard>,
     ) -> Result<(u32, Outcome), Error> {
-        let reference = match action {
+        let (element, what) = match action {
             Action::Click {
                 on: Place::Element(element),
                 ..
-            }
-            | Action::SetText { element, .. }
-            | Action::Scroll {
+            } => (element, CLICK),
+            Action::SetText { element, .. } => (element, SET_TEXT),
+            Action::Scroll {
                 at: Place::Element(element),
                 ..
-            } => element,
+            } => (element, SCROLL),
+            Action::Wait { window, text, gone } => {
+                *keyboard = None;
+                self.wait_for(*window, text, *gone)?;
+                return Ok((*window, Outcome::Done));
+            }
             Action::Click {
                 on: Place::Spot(at),
                 ..
@@ -447,17 +475,22 @@ impl Worker {
                 return Ok((at.window, self.use_spot(action, *at, quick)?));
             }
             Action::Type { into, .. } | Action::Press { into, .. } => {
-                // The focus may be in something the agent has never seen.
-                if let Target::Window(window) = into
-                    && !self.pages.contains_key(window)
-                {
-                    self.check_page(*window)?;
-                }
-                let window = self.send_keys(action, into, quick, keyboard)?;
+                let into = match into {
+                    Target::Element(element) => Target::Element(self.refer(element, TYPE, quick)?),
+                    Target::Window(window) => {
+                        // The focus may be in something the agent has never seen.
+                        if !self.has_read(*window) {
+                            self.check_page(*window)?;
+                        }
+                        Target::Window(*window)
+                    }
+                };
+                let window = self.send_keys(action, &into, quick, keyboard)?;
                 return Ok((window, Outcome::Done));
             }
         };
         *keyboard = None;
+        let reference = &self.refer(element, what, quick)?;
         // What the last action does can take a moment to enable the next one's element.
         self.going()?;
         let patience = Instant::now() + if quick { ENABLE_LIMIT } else { Duration::ZERO };
@@ -523,11 +556,76 @@ impl Worker {
                 act::scroll(&area, *direction)?;
                 Outcome::Done
             }
-            Action::Drag { .. } | Action::Type { .. } | Action::Press { .. } => {
+            Action::Drag { .. }
+            | Action::Type { .. }
+            | Action::Press { .. }
+            | Action::Wait { .. } => {
                 unreachable!("done above")
             }
         };
         Ok((seen.window, outcome))
+    }
+
+    /// The ref of an element that's to be used for `what`. What the last action does can take a
+    /// moment to show one that's told by name.
+    fn refer(&mut self, element: &Element, what: &str, quick: bool) -> Result<String, Error> {
+        let (window, name) = match element {
+            Element::Ref(reference) => return Ok(reference.clone()),
+            Element::Named { window, name } => (*window, name),
+        };
+        let patience = Instant::now() + if quick { APPEAR_LIMIT } else { Duration::ZERO };
+        loop {
+            self.going()?;
+            let (outline, found) = self.look(window)?;
+            let mut lines = outline.named(name, what);
+            if lines.is_empty() {
+                if Instant::now() >= patience {
+                    return Err(outline.nothing_called(name));
+                }
+                thread::sleep(SETTLE_STEP);
+                continue;
+            }
+            for (index, found) in found.into_iter().enumerate() {
+                if let Some(line) = lines.iter().find(|line| line.element == index) {
+                    self.seen.insert(line.number, Seen::of(found, window));
+                }
+            }
+            // An open dialog can have a button that's called like one behind it.
+            let open = |line: &&Line| {
+                (self.seen.get(&line.number)).is_some_and(|seen| self.unblocked(name, seen).is_ok())
+            };
+            if lines.iter().any(open) {
+                lines.retain(open);
+            }
+            return match lines[..] {
+                [line] => Ok(format!("e{}", line.number)),
+                _ => Err(several(name, &lines)),
+            };
+        }
+    }
+
+    fn wait_for(&mut self, window: u32, text: &str, gone: bool) -> Result<(), Error> {
+        let start = Instant::now();
+        loop {
+            self.going()?;
+            let shows = match self.look(window) {
+                Ok((outline, _)) => outline.shows(text),
+                Err(Error::NoWindow(_)) if gone => false,
+                Err(error) => return Err(error),
+            };
+            if shows != gone {
+                return Ok(());
+            }
+            if start.elapsed() >= WAIT_LIMIT {
+                let (text, seconds) = (quoted(text), WAIT_LIMIT.as_secs());
+                return Err(match gone {
+                    true => Error::StillShown { text, seconds },
+                    false => Error::NotShown { text, seconds },
+                });
+            }
+            thread::sleep(SETTLE_STEP);
+            self.put_back(false);
+        }
     }
 
     fn check_page(&mut self, window: u32) -> Result<(), Error> {
@@ -620,7 +718,7 @@ impl Worker {
     fn send_keys(
         &self,
         action: &Action,
-        into: &Target,
+        into: &Target<String>,
         quick: bool,
         keyboard: &mut Option<Keyboard>,
     ) -> Result<u32, Error> {
@@ -884,14 +982,7 @@ impl Worker {
         let Some(found) = back else {
             return Ok(false);
         };
-        let seen = Seen {
-            element: found.element,
-            role: found.role,
-            name: found.name,
-            window,
-            host: found.host,
-        };
-        self.seen.insert(number, seen);
+        self.seen.insert(number, Seen::of(found, window));
         Ok(true)
     }
 
@@ -925,10 +1016,13 @@ impl Worker {
     }
 
     /// Moves the cursor there first, so a person sees where the agent is about to act, and can
-    /// stop it.
+    /// stop it. Later actions of a list don't wait for it, as that adds up.
     fn go_to(&self, seen: &Seen, quick: bool) -> Result<(), Error> {
         if let Some(middle) = middle(seen) {
-            (self.cursor).travel(seen.window, place(middle), pace(quick));
+            match quick {
+                true => self.cursor.glide(seen.window, place(middle)),
+                false => (self.cursor).travel(seen.window, place(middle), Pace::Calm),
+            }
         }
         self.going()
     }

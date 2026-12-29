@@ -1310,7 +1310,7 @@ mod tests {
         };
         let checkbox = element("Agree");
         let click = || Action::Click {
-            on: computer_use::Place::Element(checkbox.clone()),
+            on: computer_use::Place::Element(checkbox.clone().into()),
             tap: computer_use::Tap::Single,
         };
         let report = (d.backend.use_window(d.origin, vec![click()]).await).unwrap();
@@ -1318,7 +1318,7 @@ mod tests {
         assert_eq!(report.apps, [FIXTURE_APP]);
         assert!(!report.changes.is_empty());
 
-        let into = computer_use::Target::Element(checkbox.clone());
+        let into = computer_use::Target::Element(checkbox.clone().into());
         let press = match cfg!(windows) {
             true => Action::Press {
                 into,
@@ -1326,7 +1326,7 @@ mod tests {
             },
             // A Mac's checkboxes take no keys, unless the person has turned that on.
             false => Action::Type {
-                into: computer_use::Target::Element(element("\"Name\"")),
+                into: computer_use::Target::Element(element("\"Name\"").into()),
                 text: "Ada".into(),
             },
         };

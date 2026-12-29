@@ -300,10 +300,10 @@ fn elements() {
     );
     let name = reference(&outline, "\"Name\"");
     let report = fixture.done(vec![
-        click(Place::Element(press.clone())),
-        click(Place::Element(agree)),
+        click(Place::Element(press.clone().into())),
+        click(Place::Element(agree.into())),
         Action::SetText {
-            element: name.clone(),
+            element: name.clone().into(),
             text: "Ada".into(),
         },
     ]);
@@ -350,11 +350,11 @@ fn typing() {
     let fixture = Fixture::open();
     let name = fixture.find("\"Name\"");
     let press = |keys| Action::Press {
-        into: Target::Element(name.clone()),
+        into: Target::Element(name.clone().into()),
         keys: Keys::parse(keys).unwrap(),
     };
     let write = |text: &str| Action::Type {
-        into: Target::Element(name.clone()),
+        into: Target::Element(name.clone().into()),
         text: text.into(),
     };
     fixture.done(vec![write("Hello wörld 你好 👋")]);
@@ -370,17 +370,17 @@ fn shortcuts() {
     let fixture = Fixture::open();
     let name = fixture.find("\"Name\"");
     let press = |keys| Action::Press {
-        into: Target::Element(name.clone()),
+        into: Target::Element(name.clone().into()),
         keys: Keys::parse(keys).unwrap(),
     };
     fixture.done(vec![
         Action::SetText {
-            element: name.clone(),
+            element: name.clone().into(),
             text: "old".into(),
         },
         press("ctrl+a"),
         Action::Type {
-            into: Target::Element(name.clone()),
+            into: Target::Element(name.clone().into()),
             text: "new".into(),
         },
         press("cmd+s"),
@@ -447,7 +447,9 @@ fn cursor() {
     }));
     other.read(fixture.window).unwrap();
     let button = reference(&other.read(fixture.window).unwrap(), "\"Press\"");
-    other.act(vec![click(Place::Element(button))]).unwrap();
+    other
+        .act(vec![click(Place::Element(button.into()))])
+        .unwrap();
     until(|| (cursors().len() == 2).then_some(()));
     fixture.agent.stop();
     until(|| (cursors().len() == 1).then_some(()));
@@ -553,7 +555,7 @@ fn stopping() {
     let fixture = Fixture::open();
     let press = fixture.find("\"Press\"");
     let (report, took) = thread::scope(|scope| {
-        let acting = scope.spawn(|| fixture.act(vec![click(Place::Element(press)); 500]));
+        let acting = scope.spawn(|| fixture.act(vec![click(Place::Element(press.into())); 500]));
         thread::sleep(Duration::from_millis(1500));
         let start = Instant::now();
         fixture.agent.stop();
@@ -621,7 +623,11 @@ fn calculator() {
     let window = opened.windows[0].id;
     let outline = agent.read(window).unwrap();
     let keys = ["7", "Multiply", "8", "Equals"];
-    let keys = keys.map(|key| click(Place::Element(reference(&outline, &format!("\"{key}\"")))));
+    let keys = keys.map(|key| {
+        click(Place::Element(
+            reference(&outline, &format!("\"{key}\"")).into(),
+        ))
+    });
     agent.act(keys.into()).unwrap();
     let outline = agent.read(window).unwrap();
     assert!(outline.contains("= \"56\""), "{outline}");
@@ -754,7 +760,7 @@ fn use_page(program: &str, folder: PathBuf, options: &[String]) {
         on: pad.clone(),
         tap,
     };
-    let name = Target::Element(element("\"Name\""));
+    let name = Target::Element(element("\"Name\"").into());
     // Keys first, as clicks would make up for a window that doesn't take them.
     for action in [
         Action::Type {
@@ -779,10 +785,10 @@ fn use_page(program: &str, folder: PathBuf, options: &[String]) {
             text: "Hello ".into(),
         },
         Action::SetText {
-            element: element("\"Other\""),
+            element: element("\"Other\"").into(),
             text: "Set".into(),
         },
-        click(Place::Element(element("\"Press\""))),
+        click(Place::Element(element("\"Press\"").into())),
         tap(Tap::Single),
         tap(Tap::Double),
         Action::Drag {

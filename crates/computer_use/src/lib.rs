@@ -182,7 +182,7 @@ pub enum Action {
     },
     /// Replaces all of a field's text.
     SetText {
-        element: String,
+        element: Element,
         text: String,
     },
     /// By one page.
@@ -200,11 +200,33 @@ pub enum Action {
         into: Target,
         keys: Keys,
     },
+    /// Until a window shows a text, or doesn't anymore.
+    Wait {
+        window: u32,
+        text: String,
+        gone: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Element {
+    Ref(String),
+    /// By what it's called, for one the agent hasn't seen yet, as an earlier action opens it.
+    Named {
+        window: u32,
+        name: String,
+    },
+}
+
+impl From<String> for Element {
+    fn from(reference: String) -> Self {
+        Self::Ref(reference)
+    }
 }
 
 #[derive(Clone, Debug)]
 pub enum Place {
-    Element(String),
+    Element(Element),
     Spot(Spot),
 }
 
@@ -225,8 +247,8 @@ pub enum Tap {
 
 /// What gets the keys.
 #[derive(Clone, Debug)]
-pub enum Target {
-    Element(String),
+pub enum Target<E = Element> {
+    Element(E),
     /// Whatever in it has the focus.
     Window(u32),
 }
@@ -278,6 +300,8 @@ pub struct Opened {
     pub how: How,
     /// Topmost first.
     pub windows: Vec<Window>,
+    /// What its window shows, as `Agent::read` gives it, if it has one and shows any elements.
+    pub outline: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -370,7 +394,13 @@ impl Agent {
     /// Behind the person's windows. Starts an installed app if it has no window yet, and waits for
     /// one.
     pub fn open(&self, what: Open) -> Result<Opened, Error> {
-        self.run(move |worker| worker.open(what))
+        self.run(move |worker| {
+            let mut opened = worker.open(what)?;
+            if let [window] = &opened.windows[..] {
+                opened.outline = worker.read(window.id).ok();
+            }
+            Ok(opened)
+        })
     }
 
     /// The window's elements as an indented outline. Elements keep their refs while they're there.

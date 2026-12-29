@@ -1195,6 +1195,8 @@ fn use_verbs(call: &ToolCall) -> (&'static str, &'static str) {
         ("Clicking in", "Clicked in")
     } else if any(&["scroll"]) {
         ("Scrolling in", "Scrolled in")
+    } else if any(&["wait_for", "wait_gone"]) {
+        ("Waiting for", "Waited for")
     } else {
         ("Using", "Used")
     }
