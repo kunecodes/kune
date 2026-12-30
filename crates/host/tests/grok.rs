@@ -19,7 +19,7 @@ use host::{
 };
 use protocol::{
     Access, ApprovalDecision, ApprovalId, Command, ContentBlock, EndReason, HarnessAccount,
-    HarnessId, HostEvent, HostMessage, ItemKind, ItemStatus, Reply, RunConfig, Skill, SkillScope,
+    HarnessId, HostEvent, HostMessage, ItemKind, ItemStatus, Reply, RunConfig, SkillScope,
     ThreadEvent, ThreadId, ThreadState, ToolCall, ToolKind,
 };
 use serde_json::{Value, json};
@@ -460,13 +460,20 @@ async fn lists_the_skills_grok_finds_for_the_folder() {
     let root = tempfile::tempdir().unwrap();
     let grok = fake().grok;
     assert!(grok.info().skills);
-    let skill = Skill {
-        name: "deploy".into(),
-        description: Some(format!("Ships {}", root.path().display())),
-        scope: SkillScope::Project,
-    };
     let root = root.path().to_owned();
-    assert_eq!(grok.skills(root.clone()).await.unwrap(), [skill]);
+    let found = grok.skills(root.clone()).await.unwrap();
+    let [skill] = found.as_slice() else {
+        panic!("{found:?}")
+    };
+    assert_eq!(
+        (skill.name.as_str(), skill.scope),
+        ("deploy", SkillScope::Project)
+    );
+    // macOS' temporary folder is behind a link.
+    let ran_in = (skill.description.as_deref().unwrap())
+        .strip_prefix("Ships ")
+        .unwrap();
+    assert!(same_dir(Path::new(ran_in), &root));
     assert!(missing().skills(root).await.is_err());
 }
 

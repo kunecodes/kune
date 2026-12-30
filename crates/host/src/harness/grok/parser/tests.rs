@@ -475,7 +475,12 @@ fn asks_before_acting_and_goes_on_when_denied() {
         .map(|approval| approval.title.as_str())
         .collect();
     assert!(titles[0].starts_with("Run ") && titles[0].ends_with("git tag one"));
-    assert_eq!(titles[2], "Edit a.txt");
+    // The recording is from Windows; elsewhere its paths aren't absolute, so not in the project.
+    let edit = match cfg!(windows) {
+        true => "Edit a.txt",
+        false => "Edit C:\\repo\\a.txt",
+    };
+    assert_eq!(titles[2], edit);
     assert!(
         replay
             .approvals()
