@@ -1,4 +1,9 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use identity::Identity;
 use protocol::{HarnessId, WorktreeOptions};
@@ -20,6 +25,8 @@ pub struct HostConfig {
     // In `worktrees`, next to the database, unless set.
     pub worktrees: WorktreeConfig,
     pub harnesses: Vec<Arc<dyn Harness>>,
+    // Not for agents to start threads with; the threads they have still run.
+    pub harnesses_off: HashSet<HarnessId>,
     // A harness without an entry uses its own default.
     pub auto_compact: HashMap<HarnessId, AutoCompact>,
     // Compact big idle threads by itself, just before their prompt cache expires.
@@ -87,6 +94,7 @@ impl HostConfig {
             project_secrets_dir,
             worktrees,
             harnesses: Vec::new(),
+            harnesses_off: HashSet::new(),
             auto_compact: HashMap::new(),
             compact_idle: false,
             computer_use: None,
@@ -119,6 +127,11 @@ impl HostConfig {
 
     pub fn worktrees(mut self, worktrees: WorktreeConfig) -> Self {
         self.worktrees = worktrees;
+        self
+    }
+
+    pub fn harnesses_off(mut self, harnesses_off: HashSet<HarnessId>) -> Self {
+        self.harnesses_off = harnesses_off;
         self
     }
 

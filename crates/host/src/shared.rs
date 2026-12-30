@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     panic,
     path::PathBuf,
     sync::{
@@ -72,6 +72,7 @@ pub(crate) struct Core {
     pub secrets: Secrets,
     pub worktrees: WorktreeConfig,
     pub worktree_lock: WorktreeLock,
+    pub harnesses_off: HashSet<HarnessId>,
     pub auto_compact: HashMap<HarnessId, AutoCompact>,
     pub compact_idle: bool,
     pub idle_timeout: Duration,
@@ -111,6 +112,7 @@ impl Core {
             next_sign_in: 0,
             usage_checks: HashMap::new(),
             owners: HashMap::new(),
+            harnesses_off: HashSet::new(),
             auto_compact: HashMap::new(),
             compact_idle: false,
             idle_timeout: HostConfig::IDLE_TIMEOUT,

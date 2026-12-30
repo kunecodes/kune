@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     sync::mpsc,
@@ -54,6 +54,7 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     let device = cx.device_settings();
     let config = harnesses(HostConfig::new(identity, paths::host_db_file()), cx)
         .worktrees(worktrees(cx))
+        .harnesses_off(harnesses_off(cx))
         .auto_compact(auto_compact(cx))
         .compact_idle(compact_idle(cx))
         .shell(shell(cx))
@@ -118,13 +119,14 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     };
     cx.observe_global::<DeviceSettings>(sync.clone()).detach();
     cx.observe_global::<SyncedSettings>(sync).detach();
-    let mut applied = (auto_compact(cx), compact_idle(cx));
+    let mut applied = (auto_compact(cx), compact_idle(cx), harnesses_off(cx));
     cx.observe_global::<SyncedSettings>(move |cx| {
-        let wanted = (auto_compact(cx), compact_idle(cx));
+        let wanted = (auto_compact(cx), compact_idle(cx), harnesses_off(cx));
         if applied != wanted {
             let host = &cx.global::<LocalHost>().0;
             host.set_auto_compact(wanted.0.clone());
             host.set_compact_idle(wanted.1);
+            host.set_harnesses_off(wanted.2.clone());
             applied = wanted;
         }
     })
@@ -178,6 +180,12 @@ fn worktrees(cx: &App) -> WorktreeConfig {
             copy: settings.worktree_files(),
         },
     }
+}
+
+fn harnesses_off(cx: &App) -> HashSet<HarnessId> {
+    (cx.settings().harnesses_off())
+        .map(|id| HarnessId::new(id.to_owned()))
+        .collect()
 }
 
 fn auto_compact(cx: &App) -> HashMap<HarnessId, AutoCompact> {

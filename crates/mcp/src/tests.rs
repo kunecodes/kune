@@ -1,4 +1,4 @@
-use std::{sync::Mutex, time::Duration};
+use std::{collections::HashSet, sync::Mutex, time::Duration};
 
 use computer_use::{Element, How, Picture, Place, Spot, Stop, Tap, Target};
 use protocol::{
@@ -15,6 +15,7 @@ use super::*;
 
 struct Fake {
     state: HostState,
+    off: HashSet<HarnessId>,
     threads: Vec<ThreadState>,
     device: Device,
     started: Mutex<Vec<NewThread>>,
@@ -35,6 +36,11 @@ impl Backend for Fake {
     fn state(&self) -> McpFuture<Option<HostState>> {
         let state = self.state.clone();
         Box::pin(async move { Some(state) })
+    }
+
+    fn harnesses_off(&self) -> McpFuture<HashSet<HarnessId>> {
+        let off = self.off.clone();
+        Box::pin(async move { off })
     }
 
     fn thread(&self, thread_id: ThreadId) -> McpFuture<Option<ThreadState>> {
@@ -267,6 +273,7 @@ fn fake() -> (Fake, Origin) {
             threads: vec![thread],
             harnesses: Vec::new(),
         },
+        off: HashSet::new(),
         threads: Vec::new(),
         device: Device {
             id: DeviceId::generate(),
@@ -733,6 +740,35 @@ async fn starting_a_thread() {
     let started = fake.started.lock().unwrap();
     assert_eq!(started.len(), 1);
     assert_eq!(started[0].effort, Some(Effort::High));
+}
+
+#[tokio::test]
+async fn agents_that_are_turned_off() {
+    let (mut fake, origin) = fake();
+    fake.state.harnesses = harnesses();
+    fake.off = HashSet::from([HarnessId::CODEX]);
+    let result = call_tool(&fake, origin, "list_agents", json!({})).await;
+    let agents = result["structuredContent"]["agents"].as_array().unwrap();
+    let ids: Vec<&Value> = agents.iter().map(|agent| &agent["id"]).collect();
+    assert_eq!(ids, ["claude_code", "fake"]);
+
+    let refused = [
+        (
+            "codex",
+            "Codex is turned off. The user can turn it on in Kune's settings, under Providers.",
+        ),
+        (
+            "gemini",
+            "No harness gemini; this device has: claude_code (Claude Code).",
+        ),
+    ];
+    for (harness, message) in refused {
+        let start = json!({ "harness": harness, "prompt": "hi" });
+        let result = call_tool(&fake, origin, "start_thread", start).await;
+        assert_eq!(result["isError"], true);
+        assert_eq!(result["content"][0]["text"], message);
+    }
+    assert!(fake.started.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

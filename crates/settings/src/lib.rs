@@ -291,6 +291,7 @@ mod tests {
         // Saved before Grok and Ollama were there.
         let mut settings: SyncedSettings =
             serde_json::from_str(r#"{ "disabled_harnesses": [] }"#).unwrap();
+        assert!(settings.harnesses_off().eq(["grok", "ollama"]));
         for (id, on) in [("claude_code", true), ("grok", false), ("ollama", false)] {
             assert_eq!(settings.harness_enabled(id), on, "{id}");
             settings.set_harness_enabled(id, !on);
@@ -300,6 +301,9 @@ mod tests {
         }
         assert!(settings.disabled_harnesses.is_empty());
         assert!(settings.enabled_harnesses.is_empty());
+        settings.set_harness_enabled("codex", false);
+        settings.set_harness_enabled("grok", true);
+        assert!(settings.harnesses_off().eq(["ollama", "codex"]));
     }
 
     #[test]

@@ -10,7 +10,7 @@ Paths are under `crates/host/src`.
 
 - `lib.rs`: the public API, all re-exports.
 - `config.rs`: `HostConfig`, everything the host needs from outside. The app fills it in `crates/kune/src/local_host.rs`; the host never reads the `settings` crate.
-- `host.rs`: `Host`: `start`, `connect`, `connect_as`, `stop_threads_for_update`, `shutdown`, and the app's live settings: `set_harness_path`, `set_worktrees`, `set_auto_compact`, `set_compact_idle`, `set_shell`, `set_computer_use`.
+- `host.rs`: `Host`: `start`, `connect`, `connect_as`, `stop_threads_for_update`, `shutdown`, and the app's live settings: `set_harness_path`, `set_worktrees`, `set_harnesses_off`, `set_auto_compact`, `set_compact_idle`, `set_shell`, `set_computer_use`.
 - `connection.rs`: `Connection` (the client's pair of channels), `serve` (handshake, requests, subscriptions), `subscribe_host`, `forward_thread`, `watch_files`.
 - `policy.rs`: `Caller` (`Local` or `Remote`) and `check`, what each may do.
 - `commands.rs`: `handle`, one match over every `Command`. Project, thread and folder commands are done here (`create_project`, `create_thread` with its `NewThread` and `Checkout`, `fork_source`, `update_thread`, `sync_access`, `browse_folders`, `list_skills`, `generate_text`); the rest goes to the modules below or, through `thread_command`, to the thread's owner.

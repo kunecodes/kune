@@ -1,11 +1,11 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use computer_use::{Action, Open, Opened, Report, Screenshot, Window};
 use identity::Identity;
 use mcp::{ApprovalAsk, Backend, Device, McpFuture, NewThread, Origin, SecretAsk, ShownImage};
 use protocol::{
-    ActionRequest, ApprovalDecision, Command, ContentBlock, EndReason, FileRoot, HostEvent,
-    HostState, RunConfig, SecretRequest, Seq, SessionId, Thread, ThreadEvent, ThreadId,
+    ActionRequest, ApprovalDecision, Command, ContentBlock, EndReason, FileRoot, HarnessId,
+    HostEvent, HostState, RunConfig, SecretRequest, Seq, SessionId, Thread, ThreadEvent, ThreadId,
     ThreadState, ThreadStatus, Timestamp,
 };
 use tokio::sync::broadcast::error::RecvError;
@@ -402,6 +402,13 @@ impl Backend for McpBackend {
     fn state(&self) -> McpFuture<Option<HostState>> {
         let core = self.core.clone();
         Box::pin(async move { core.with(|core| core.snapshot()).await.ok() })
+    }
+
+    fn harnesses_off(&self) -> McpFuture<HashSet<HarnessId>> {
+        let core = self.core.clone();
+        Box::pin(
+            async move { (core.with(|core| core.harnesses_off.clone()).await).unwrap_or_default() },
+        )
     }
 
     // Reading doesn't start an owner: one that's running has the live state, otherwise the

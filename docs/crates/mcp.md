@@ -34,6 +34,7 @@ A new field in an answer is free: agents read JSON. `render_html` never reaches 
 
 ## Gotchas
 
+- `list_agents` and `start_thread` leave out the agents turned off in the settings (`Backend::harnesses_off`), the caller's own included. The threads such an agent has can still be read and messaged, so names come from the whole `HostState::harnesses`.
 - The tools in `computer.rs` are listed and explained only while `Backend::uses_computer` says so. Agents list tools once, so the host restarts sessions when that changes. Claude Code defers MCP tools: it tells the agent only their names, and looking them up costs a step. `anthropic/alwaysLoad` in a tool's `_meta` has these loaded from the start.
 - Answers about an app start with `App: <name>`, which `thread_view`'s `used_app` reads for the row. Its `use_steps` reads "Did 1 of 4".
 - `read_thread` is also how an agent looks up what a [handoff](host.md#a-handoff) left out: `from` starts at an entry, `item` gives one whole. The host's `handoff::tell` writes these arguments out, so they change together. A single `item` still comes in `entries`, which `thread_view` reads.

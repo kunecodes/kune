@@ -5,7 +5,7 @@ The app binary: startup, single instance, the in-process host, the main window. 
 ## Map
 
 - `src/main.rs`: `main`, the whole startup sequence and the window options.
-- `src/local_host.rs`: the only place that knows both [`host`](host.md) and [`client`](client.md). `init` starts the `Host` and calls `client::init` over `InProcessTransport`; `remote_callers` lets paired devices into it; `harnesses` registers the agents; `worktrees`, `auto_compact`, `compact_idle`, `shell` and `computer_use` turn settings into host config; `start_second_host`, `shutdown`.
+- `src/local_host.rs`: the only place that knows both [`host`](host.md) and [`client`](client.md). `init` starts the `Host` and calls `client::init` over `InProcessTransport`; `remote_callers` lets paired devices into it; `harnesses` registers the agents; `worktrees`, `harnesses_off`, `auto_compact`, `compact_idle`, `shell` and `computer_use` turn settings into host config; `start_second_host`, `shutdown`.
 - `src/startup_error.rs`: `show`, the window that says why Kune couldn't start and opens the logs.
 - `src/single_instance.rs`: `acquire`, `Primary::serve`, `Message`, `handle`.
 - `src/restart.rs`: restarting into an update: `init` and `hand_over` in the old process, `take_over` in the new one, `Database` (the copy to go back to), `clean_up`.

@@ -202,6 +202,12 @@ impl SyncedSettings {
         }
     }
 
+    pub fn harnesses_off(&self) -> impl Iterator<Item = &str> {
+        (OFF_BY_DEFAULT.iter().copied())
+            .chain(self.disabled_harnesses.iter().map(String::as_str))
+            .filter(|id| !self.harness_enabled(id))
+    }
+
     pub fn set_harness_enabled(&mut self, harness: &str, enabled: bool) {
         self.disabled_harnesses.retain(|id| id != harness);
         self.enabled_harnesses.retain(|id| id != harness);

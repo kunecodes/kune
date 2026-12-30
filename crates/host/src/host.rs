@@ -1,4 +1,10 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc, sync::Mutex, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    sync::Mutex,
+    time::Duration,
+};
 
 use identity::Identity;
 use protocol::HarnessId;
@@ -53,6 +59,7 @@ impl Host {
             config.stop_grace,
             mcp.as_ref().map(|(server, _)| server.clone()),
         )?;
+        core.harnesses_off = config.harnesses_off;
         core.auto_compact = config.auto_compact;
         core.compact_idle = config.compact_idle;
         core.idle_timeout = config.idle_timeout;
@@ -134,6 +141,13 @@ impl Host {
         let core = self.core.clone();
         self.runtime.spawn(async move {
             let _ = core.with(move |core| core.worktrees = worktrees).await;
+        });
+    }
+
+    pub fn set_harnesses_off(&self, harnesses_off: HashSet<HarnessId>) {
+        let core = self.core.clone();
+        self.runtime.spawn(async move {
+            let _ = (core.with(move |core| core.harnesses_off = harnesses_off)).await;
         });
     }
 

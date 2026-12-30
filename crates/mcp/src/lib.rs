@@ -3,7 +3,7 @@ mod jsonrpc;
 mod server;
 mod tools;
 
-use std::{future::Future, path::PathBuf, pin::Pin, time::Duration};
+use std::{collections::HashSet, future::Future, path::PathBuf, pin::Pin, time::Duration};
 
 use computer_use::{Action, Open, Opened, Report, Screenshot, Window};
 use protocol::{
@@ -29,6 +29,9 @@ pub trait Backend: Send + Sync + 'static {
 
     // `None` once the host is stopping.
     fn state(&self) -> McpFuture<Option<HostState>>;
+
+    // The harnesses the user turned off: not offered for new threads.
+    fn harnesses_off(&self) -> McpFuture<HashSet<HarnessId>>;
 
     // The thread's events as they stand, streaming text included. `None` for a thread the host
     // doesn't have, or once it's stopping.
