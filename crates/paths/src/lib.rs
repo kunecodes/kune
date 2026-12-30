@@ -10,6 +10,7 @@ pub fn ensure_dirs() -> io::Result<()> {
     fs::create_dir_all(data_dir())?;
     fs::create_dir_all(worktrees_dir())?;
     fs::create_dir_all(link_previews_dir())?;
+    fs::create_dir_all(themes_dir())?;
     fs::create_dir_all(identity_dir())?;
     #[cfg(unix)]
     {
@@ -53,6 +54,11 @@ pub fn settings_file() -> &'static Path {
 
 pub fn device_settings_file() -> &'static Path {
     static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("device.json"));
+    &PATH
+}
+
+pub fn themes_dir() -> &'static Path {
+    static PATH: LazyLock<PathBuf> = LazyLock::new(|| home_dir().join("themes"));
     &PATH
 }
 

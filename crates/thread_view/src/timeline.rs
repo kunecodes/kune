@@ -2,16 +2,16 @@ use std::{
     collections::{HashMap, HashSet},
     f32::consts::{FRAC_PI_2, PI},
     rc::Rc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use client::{FilePlace, split_mention};
 use diff::DiffView;
 use gpui::{
-    AnimationExt, AnyElement, App, Context, ElementId, HighlightStyle, Hsla, InteractiveElement,
-    IntoElement, ParentElement, Pixels, SharedString, SpringAnimation, SpringConfig,
-    StatefulInteractiveElement, Styled, StyledText, Transformation, canvas, div, img,
-    linear_color_stop, linear_gradient, prelude::FluentBuilder, px, radians, relative,
+    Animation, AnimationExt, AnyElement, App, Context, ElementId, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, SharedString, SpringAnimation,
+    SpringConfig, StatefulInteractiveElement, Styled, StyledText, Transformation, canvas, div, img,
+    linear_color_stop, linear_gradient, prelude::FluentBuilder, px, radians, relative, size,
     transparent_black,
 };
 use link_preview::LinkPreview;
@@ -25,12 +25,13 @@ use settings::{Settings, TimeFormat};
 use theme::ActiveTheme;
 use ui::{
     Button, ButtonSize, ButtonVariant, Color, CopyButton, FileIcon, Icon, IconName, IconSize,
-    LabeledDivider, MONOSPACE, MarkSpinner, MarkSpinnerMode, Shimmer, Text, TextSelection,
+    LabeledDivider, MONOSPACE, MarkSpinner, MarkSpinnerMode, Roll, Shimmer, Text, TextSelection,
     TextSize, Tooltip, TooltipExt, harness_icon, keep_press, keys_text, relative_time,
 };
 
 use crate::{
     Interrupt, ThreadStatusIcon, ThreadView,
+    arrival::{self, Arrivals},
     attachments::{self, Thumbnails},
     blocks::{Block, Fold, Folds, RunKind, is_plumbing},
     changes::{self, Changes},
@@ -45,10 +46,11 @@ use crate::{
     status,
     thread_view::OpenDiff,
     tools::{self, Change},
+    trail::{MARK, Spot, Stop, Trail},
 };
 
 const ROW_HEIGHT: Pixels = px(26.);
-const GLYPH: Pixels = px(14.);
+const GLYPH: Pixels = MARK;
 const GAP: Pixels = px(8.);
 const AVATAR: Pixels = px(28.);
 // Lines up a row's body with the text after its glyph.
@@ -107,6 +109,8 @@ pub(crate) struct Timeline<'a> {
     pub heights: &'a Heights,
     pub now: Instant,
     pub status: Option<&'a TurnStatus>,
+    pub trail: &'a Trail,
+    pub arrivals: &'a Arrivals,
     pub copied: Option<MessageKey>,
     pub hovered: Option<MessageKey>,
     pub selection: &'a TextSelection,
@@ -160,6 +164,9 @@ pub(crate) struct Waiting<'a> {
     pub steer: bool,
     pub interrupt: bool,
     pub remove: bool,
+    // Set on the message the shortcut acts on.
+    pub steer_keys: Option<SharedString>,
+    pub interrupt_keys: Option<SharedString>,
 }
 
 // The row under a running turn.
@@ -245,7 +252,7 @@ pub(crate) fn render_block(
                     assistant_message(item, markdown, timeline, cx)
                 }
                 ItemKind::Reasoning { text } => reasoning(item, text, markdown, timeline, cx),
-                ItemKind::ToolCall(call) => tool_call(item, call, markdown, timeline, cx),
+                ItemKind::ToolCall(call) => tool_call(item, call, markdown, true, timeline, cx),
                 ItemKind::Error { message } => error_banner(message, cx),
                 ItemKind::Compaction(compaction) => compaction_marker(item, compaction),
                 ItemKind::Handoff(handoff) => handoff_marker(item, handoff, timeline),
@@ -312,7 +319,7 @@ pub(crate) fn render_block(
         Block::Worktree(_) => worktree_marker(timeline.branch),
         Block::Source => source_marker(timeline, cx),
         Block::Status(_) => match timeline.status {
-            Some(status) => turn_status(status, timeline.elapsed, true, cx),
+            Some(status) => status_row(status, timeline, cx),
             None => div().into_any_element(),
         },
     }
@@ -492,6 +499,7 @@ fn footer(
     cx: &Context<ThreadView>,
 ) -> AnyElement {
     let key = MessageKey::Answer(turn);
+    let shown = timeline.actions_shown(key);
     let last = answer.last().expect("an answer has messages");
     let at = last.completed_at.unwrap_or(last.created_at);
     let copy = copy_button(format!("copy-answer-{turn}"), key, answer_text(answer), cx);
@@ -503,11 +511,17 @@ fn footer(
         .child(copy)
         .children((timeline.continues).then(|| continue_button(turn, cx)))
         .child(message_time(at, cx));
-    fade_in(
-        format!("answer-{turn}-actions"),
-        timeline.actions_shown(key),
-        actions,
-    )
+    // The mark leaves from here, unless the buttons are in its place.
+    let place = (!shown).then(|| {
+        let placed = timeline.trail.placed(Stop::Footer(turn));
+        let place = canvas(move |bounds, _, _| placed(bounds.center()), |_, _, _, _| {});
+        place.absolute().top_0().left_0().w(GLYPH).h_full()
+    });
+    div()
+        .relative()
+        .child(fade_in(format!("answer-{turn}-actions"), shown, actions))
+        .children(place)
+        .into_any_element()
 }
 
 fn continue_button(turn: TurnId, cx: &Context<ThreadView>) -> AnyElement {
@@ -578,8 +592,7 @@ fn copy_button(id: String, key: MessageKey, text: String, cx: &Context<ThreadVie
         .on_change(cx.listener(move |this, copied, _, cx| this.mark_copied(key, *copied, cx)))
 }
 
-/// `stops`: whether pointing at it tells the keys that stop the turn.
-pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, stops: bool, cx: &App) -> AnyElement {
+pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, cx: &App) -> AnyElement {
     let (mode, color) = match status.waiting {
         true => (MarkSpinnerMode::Waiting, Color::Warning),
         false => (MarkSpinnerMode::Working, Color::Muted),
@@ -593,22 +606,7 @@ pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, stops: bool, cx: &
             .child(Shimmer::new("turn-status-label", status.label.clone()).truncate(true))
             .into_any_element(),
     };
-    let stop = (stops.then(|| keymap::keys_for(&Interrupt, cx)).flatten()).map(|keys| {
-        div()
-            .flex_none()
-            .text_color(faint(cx))
-            .opacity(0.)
-            .group_hover("turn-status", |style| style.opacity(1.))
-            .child(format!("{} to stop", keys_text(&keys)))
-    });
-    let elapsed = elapsed.then(|| {
-        div()
-            .flex_none()
-            .text_color(faint(cx))
-            .child(tools::duration(Timestamp::now().0 - status.since.0))
-    });
     div()
-        .group("turn-status")
         .h(ROW_HEIGHT)
         .w_full()
         .flex()
@@ -626,8 +624,98 @@ pub(crate) fn turn_status(status: &TurnStatus, elapsed: bool, stops: bool, cx: &
                 .child(MarkSpinner::new("turn-status-mark").mode(mode).color(color)),
         )
         .child(label)
-        .children(elapsed)
-        .children(stop)
+        .children(elapsed.then(|| turn_time(status, cx)))
+        .into_any_element()
+}
+
+fn turn_time(status: &TurnStatus, cx: &App) -> gpui::Div {
+    div()
+        .flex_none()
+        .text_color(faint(cx))
+        .child(tools::duration(Timestamp::now().0 - status.since.0))
+}
+
+fn status_row(status: &TurnStatus, timeline: &Timeline, cx: &App) -> AnyElement {
+    let spot = timeline.trail.spot(Stop::Status, cx);
+    let label = div()
+        .flex_none()
+        .text_color(cx.theme().colors.muted)
+        .child(match status.waiting {
+            true => Roll::new("turn-status-label", "Waiting for you", 0),
+            false => Roll::new("turn-status-label", status.label.clone(), 0).live(true),
+        });
+    let stop = keymap::keys_for(&Interrupt, cx).map(|keys| {
+        div()
+            .flex_none()
+            .text_color(faint(cx))
+            .opacity(0.)
+            .group_hover("turn-status", |style| style.opacity(1.))
+            .child(format!("{} to stop", keys_text(&keys)))
+    });
+    let words = div()
+        .flex()
+        .items_center()
+        .gap(GAP)
+        .child(label)
+        .children((timeline.elapsed).then(|| turn_time(status, cx)))
+        .children(stop);
+    div()
+        .group("turn-status")
+        .debug_selector(|| "turn-status".into())
+        .h(ROW_HEIGHT * spot.grown.unwrap_or(1.))
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(GAP)
+        .text_size(TEXT)
+        .whitespace_nowrap()
+        .child(div().relative().flex_none().size(GLYPH).child(mark_glyph(
+            Stop::Status,
+            &spot,
+            None,
+            timeline,
+        )))
+        .child(arrival::rise(words, spot.grown))
+        .into_any_element()
+}
+
+// The mark on a row, if it's there, and where that is, for the ones on their way. A row that
+// opens has its caret there while it's pointed at.
+fn mark_glyph(
+    stop: Stop,
+    spot: &Spot,
+    caret: Option<&SharedString>,
+    timeline: &Timeline,
+) -> AnyElement {
+    let placed = timeline.trail.placed(stop);
+    let place = canvas(move |bounds, _, _| placed(bounds.center()), |_, _, _, _| {})
+        .absolute()
+        .inset_0()
+        .size_full();
+    let mark = spot.mark.clone().map(|look| {
+        let paint = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, cx| look.paint(bounds.center(), window, cx),
+        );
+        let mark = div()
+            .absolute()
+            .inset_0()
+            .when_some(caret.cloned(), |this, group| {
+                this.group_hover(group, |style| style.opacity(0.))
+            })
+            .child(paint.size_full());
+        // Only draws again, at the spinners' pace: the trail knows what to draw.
+        let pace = Animation::new(Duration::from_secs(1))
+            .repeat_synced()
+            .with_max_fps(30.);
+        mark.with_animation("mark", pace, |mark, _| mark)
+    });
+    div()
+        .id("mark-glyph")
+        .absolute()
+        .inset_0()
+        .child(place)
+        .children(mark)
         .into_any_element()
 }
 
@@ -664,6 +752,8 @@ struct Row {
     toggle: Option<(f32, Fold)>,
     copy: Option<(&'static str, String)>,
     file: Option<FilePlace>,
+    // For a row the turn's mark can be on.
+    stop: Option<Stop>,
 }
 
 impl Row {
@@ -678,18 +768,36 @@ impl Row {
             toggle: None,
             copy: None,
             file: None,
+            stop: None,
         }
+    }
+
+    fn marked(mut self, first: ItemId) -> Self {
+        self.stop = Some(Stop::Row(first));
+        self
     }
 
     fn render(self, timeline: &Timeline, cx: &Context<ThreadView>) -> AnyElement {
         let colors = &cx.theme().colors;
         let group: SharedString = format!("row-{}", self.id).into();
         let openness = self.toggle.map(|(openness, _)| openness);
-        let open = openness.is_some_and(|openness| openness > 0.);
+        let spot = (self.stop).map_or_else(Spot::default, |stop| timeline.trail.spot(stop, cx));
+        let open = openness.is_some_and(|openness| openness > 0.) && !spot.taken;
+        let arrived = (self.stop)
+            .filter(|stop| timeline.trail.brings(*stop))
+            .and_then(|stop| match stop {
+                Stop::Row(first) => timeline.arrivals.item(first),
+                _ => None,
+            });
 
         let icon = Icon::new(self.icon)
             .icon_size(IconSize::Small)
             .color(Color::Muted)
+            .when_some(spot.icon, |icon, shown| {
+                let scale = overshoot(shown);
+                let grown = Transformation::scale(size(scale, scale));
+                icon.transform(grown.with_alpha(shown.min(0.5) * 2.))
+            })
             .when(openness.is_some(), |icon| {
                 icon.when(open, |icon| icon.text_color(transparent_black()))
                     .group_hover(group.clone(), |style| style.text_color(transparent_black()))
@@ -720,16 +828,20 @@ impl Row {
             .flex()
             .items_center()
             .justify_center()
-            .child(icon)
+            .children((!spot.taken).then_some(icon))
+            .children(self.stop.map(|stop| {
+                let caret = self.toggle.is_some().then_some(&group);
+                mark_glyph(stop, &spot, caret, timeline)
+            }))
             .children(caret);
 
-        let verb = (!self.verb.is_empty()).then(|| match self.live {
-            true => Shimmer::new(format!("{}-verb", self.id), self.verb).into_any_element(),
-            false => div()
+        // The same word goes on where it was.
+        let kept = (spot.swapped.as_ref()).is_some_and(|(words, _)| *words == self.verb);
+        let verb = (!self.verb.is_empty()).then(|| {
+            div()
                 .flex_none()
                 .text_color(colors.muted)
-                .child(self.verb)
-                .into_any_element(),
+                .child(Roll::new(format!("{}-verb", self.id), self.verb, 0).live(self.live))
         });
 
         let live = self.live.then(|| self.id.clone());
@@ -777,6 +889,33 @@ impl Row {
                 )
         });
 
+        let before = (spot.swapped.filter(|_| !kept)).map(|(words, t)| {
+            div()
+                .absolute()
+                .left(INDENT)
+                .top(px(-10.) * t)
+                .h_full()
+                .flex()
+                .items_center()
+                .text_color(colors.muted)
+                .opacity((1. - t * 1.3).max(0.))
+                .child(words)
+        });
+        let (verb, moves) = match (verb, kept) {
+            (Some(verb), true) => (Some(verb), None),
+            (verb, _) => (None, verb),
+        };
+        let words = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .items_center()
+            .gap(GAP)
+            .children(moves)
+            .children(target)
+            .children(notes)
+            .children(copy);
+
         div()
             .id(ElementId::Name(self.id.clone()))
             .debug_selector({
@@ -785,7 +924,7 @@ impl Row {
             })
             .group(group)
             .relative()
-            .h(ROW_HEIGHT)
+            .h(ROW_HEIGHT * spot.grown.unwrap_or(1.))
             .w_full()
             .min_w_0()
             .flex()
@@ -800,11 +939,16 @@ impl Row {
             })
             .child(glyph)
             .children(verb)
-            .children(target)
-            .children(notes)
-            .children(copy)
+            .child(arrival::rise(words, arrived))
+            .children(before)
             .into_any_element()
     }
+}
+
+fn overshoot(t: f32) -> f32 {
+    let left = t - 1.;
+    let grown = 1. + 2.7 * left * left * left + 1.7 * left * left;
+    0.4 + 0.6 * grown
 }
 
 fn open_link(cx: &Context<ThreadView>) -> OpenLink {
@@ -1029,6 +1173,8 @@ fn tool_call(
     item: &Item,
     call: &ToolCall,
     markdown: Option<&Markdown>,
+    // Not one inside a run, whose own row has the mark.
+    marked: bool,
     timeline: &Timeline,
     cx: &Context<ThreadView>,
 ) -> AnyElement {
@@ -1047,6 +1193,7 @@ fn tool_call(
         .flatten();
     let row = Row {
         toggle: opens.then_some((openness, fold)),
+        stop: marked.then_some(Stop::Row(item.id)),
         ..tool_row(item, call, timeline)
     };
     let body = opens
@@ -2435,7 +2582,9 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
         .collect();
     let live = items
         .iter()
-        .any(|item| item.status == ItemStatus::InProgress);
+        .any(|item| item.status == ItemStatus::InProgress)
+        // Between two of its calls it doesn't end and start again.
+        || timeline.trail.is_on(Stop::Row(first.id));
 
     let mut row = match kind {
         RunKind::Explored => {
@@ -2549,6 +2698,7 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
         }
     };
     row.toggle = Some((timeline.openness(fold), fold));
+    let row = row.marked(first.id);
     let body = timeline.body(fold, || {
         div()
             .pl(INDENT)
@@ -2556,7 +2706,7 @@ fn run(kind: RunKind, items: &[Item], timeline: &Timeline, cx: &Context<ThreadVi
             .flex_col()
             .children(calls.iter().map(|(item, call)| {
                 let markdown = timeline.markdown.get(&item.id);
-                tool_call(item, call, markdown, timeline, cx)
+                tool_call(item, call, markdown, false, timeline, cx)
             }))
             .into_any_element()
     });
@@ -2626,7 +2776,8 @@ fn reasoning(
         format!("thought-{}", item.id),
         IconName::Brain,
         if live { "Thinking" } else { "Thought" },
-    );
+    )
+    .marked(item.id);
     row.live = live;
     if openness <= 0. {
         row.target = tools::thought_preview(text, live).map(|p| Target::Soft(p.into()));
@@ -3009,6 +3160,13 @@ fn user_message(
         .into_any_element()
 }
 
+fn with_keys(title: &'static str, keys: &Option<SharedString>) -> Tooltip {
+    match keys {
+        Some(keys) => Tooltip::new(title).keybinding(keys.clone()),
+        None => Tooltip::new(title),
+    }
+}
+
 fn waiting_actions(waiting: &Waiting, cx: &Context<ThreadView>) -> impl IntoElement {
     let id = waiting.id;
     div()
@@ -3019,7 +3177,7 @@ fn waiting_actions(waiting: &Waiting, cx: &Context<ThreadView>) -> impl IntoElem
             this.child(row_action(
                 format!("message-steer-{id}"),
                 IconName::ArrowRight,
-                "Steer",
+                with_keys("Steer", &waiting.steer_keys),
                 cx.listener(move |this, _, _, cx| this.steer_queued(id, cx)),
             ))
         })
@@ -3027,7 +3185,7 @@ fn waiting_actions(waiting: &Waiting, cx: &Context<ThreadView>) -> impl IntoElem
             this.child(row_action(
                 format!("message-interrupt-{id}"),
                 IconName::ArrowUp,
-                "Stop and send",
+                with_keys("Stop and send", &waiting.interrupt_keys),
                 cx.listener(move |this, _, _, cx| this.stop_and_send(id, cx)),
             ))
         })
@@ -3035,7 +3193,7 @@ fn waiting_actions(waiting: &Waiting, cx: &Context<ThreadView>) -> impl IntoElem
             this.child(row_action(
                 format!("message-remove-{id}"),
                 IconName::WindowClose,
-                "Remove",
+                Tooltip::new("Remove"),
                 cx.listener(move |this, _, _, cx| this.remove_message(id, cx)),
             ))
         })

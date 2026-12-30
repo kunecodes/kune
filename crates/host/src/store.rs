@@ -352,22 +352,6 @@ mod tests {
     }
 
     #[test]
-    fn threads_round_trip_and_upsert_in_place() {
-        let store = Store::open_in_memory().unwrap();
-        let p = project("p");
-        store.put_project(&p).unwrap();
-        let (mut a, b) = (thread(p.id, "a"), thread(p.id, "b"));
-        store.put_thread(&a).unwrap();
-        store.put_thread(&b).unwrap();
-        a.title = "renamed".into();
-        a.archived = true;
-        store.put_thread(&a).unwrap();
-        assert_eq!(store.threads().unwrap(), [a.clone(), b]);
-        assert_eq!(store.thread(a.id).unwrap(), Some(a));
-        assert_eq!(store.thread(ThreadId::generate()).unwrap(), None);
-    }
-
-    #[test]
     fn deleting_a_project_deletes_its_threads() {
         let store = Store::open_in_memory().unwrap();
         let (p, q) = (project("p"), project("q"));

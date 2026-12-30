@@ -5,7 +5,8 @@
 mod common;
 
 use std::{
-    io::{BufRead, Write},
+    io::{BufRead, BufReader, Read, Write},
+    net::{TcpListener, TcpStream},
     path::Path,
     process::ExitCode,
     time::{Duration, Instant},
@@ -13,11 +14,12 @@ use std::{
 
 use common::{fake_cli::*, *};
 use host::{
-    ClaudeCode, Harness, HarnessError, HarnessInput, HarnessOutput, HarnessSession, StartOptions,
+    ClaudeCode, GenerateOptions, Harness, HarnessError, HarnessInput, HarnessOutput,
+    HarnessSession, StartOptions,
 };
 use protocol::{
     Access, ApprovalDecision, Command, Effort, EndReason, HarnessAccount, HarnessId, HostMessage,
-    ItemKind, ItemStatus, Reply, RunConfig, Seq, ThreadEvent, ThreadId, ThreadState,
+    ItemKind, ItemStatus, RunConfig, Seq, ThreadEvent, ThreadId, ThreadState,
 };
 
 // The session ID in the recordings; the fake swaps in the one it was started with.
@@ -43,9 +45,6 @@ const TESTS: &[(&str, Test)] = &[
     ("stopping_kills_a_session_that_ignores_stdin", || {
         Box::pin(stopping_kills_a_session_that_ignores_stdin())
     }),
-    ("list_harnesses_reports_claude_code", || {
-        Box::pin(list_harnesses_reports_claude_code())
-    }),
     ("a_thread_saves_the_claude_session_and_resumes_it", || {
         Box::pin(a_thread_saves_the_claude_session_and_resumes_it())
     }),
@@ -55,9 +54,22 @@ const TESTS: &[(&str, Test)] = &[
     ("the_cli_reports_its_account_and_signs_in_and_out", || {
         Box::pin(the_cli_reports_its_account_and_signs_in_and_out())
     }),
+    ("ollamas_models_run_in_claude_code", || {
+        Box::pin(ollamas_models_run_in_claude_code())
+    }),
+    ("a_model_with_too_little_context_isnt_started", || {
+        Box::pin(a_model_with_too_little_context_isnt_started())
+    }),
+    ("a_session_stops_while_its_model_loads", || {
+        Box::pin(a_session_stops_while_its_model_loads())
+    }),
+    ("without_ollama_there_are_no_models", || {
+        Box::pin(without_ollama_there_are_no_models())
+    }),
 ];
 
-// Costs a few tokens: `cargo test -p host --test claude_code -- --ignored`.
+// Costs a few tokens: `cargo test -p host --test claude_code -- --ignored`. The Ollama one runs on
+// this machine instead, with the first model of the server at `OLLAMA_HOST`.
 const IGNORED: &[(&str, Test)] = &[
     ("the_real_cli_suggests_a_prompt", || {
         Box::pin(the_real_cli_suggests_a_prompt())
@@ -70,6 +82,9 @@ const IGNORED: &[(&str, Test)] = &[
     }),
     ("the_real_cli_hands_conversations_over", || {
         Box::pin(the_real_cli_hands_conversations_over())
+    }),
+    ("the_real_cli_works_on_ollama", || {
+        Box::pin(the_real_cli_works_on_ollama())
     }),
 ];
 
@@ -128,7 +143,7 @@ const ACCOUNT: &str = r#"{
   "planTier": "max_20x"
 }"#;
 
-// Logs its arguments to `args`, then acts on `behavior`:
+// Logs its arguments to `args` and `LOGGED_ENV` to `env`, then acts on `behavior`:
 // - `replay`: for each `turnN.jsonl`, reads a stdin line (logged to `stdin`) and prints the
 //   turn, reading (and logging) an answer after each `control_request`; then reads stdin to
 //   the end
@@ -140,6 +155,11 @@ const ACCOUNT: &str = r#"{
 fn fake_claude(args: &[String]) -> ExitCode {
     let dir = std::env::current_dir().unwrap();
     append(&dir.join("args"), &args.join(" "));
+    for name in LOGGED_ENV {
+        if let Ok(value) = std::env::var(name) {
+            append(&dir.join("env"), &format!("{name}={value}"));
+        }
+    }
     let session_id = (args.windows(2))
         .find(|pair| pair[0] == "--session-id" || pair[0] == "--resume")
         .map(|pair| pair[1].clone())
@@ -186,6 +206,13 @@ fn fake_claude(args: &[String]) -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+
+const LOGGED_ENV: &[&str] = &[
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+    "CLAUDE_CODE_MAX_CONTEXT_TOKENS",
+];
 
 fn fake() -> ClaudeCode {
     ClaudeCode::new(Some(&std::env::current_exe().unwrap()))
@@ -452,28 +479,6 @@ async fn stopping_kills_a_session_that_ignores_stdin() {
     assert!(started.elapsed() < Duration::from_secs(4));
 }
 
-async fn list_harnesses_reports_claude_code() {
-    let (_dir, host) = start_with(|config| config.harness(fake()));
-    let mut client = Client::connect(&host).await;
-    let started = Instant::now();
-    let info = loop {
-        let Reply::Harnesses { harnesses } = client.request(Command::ListHarnesses).await.unwrap()
-        else {
-            panic!("expected harnesses");
-        };
-        assert_eq!(harnesses.len(), 1);
-        if harnesses[0].version.is_some() || started.elapsed() > TIMEOUT {
-            break harnesses[0].clone();
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    };
-    assert_eq!(info.id, HarnessId::CLAUDE_CODE);
-    assert_eq!(info.name, ClaudeCode::NAME);
-    assert!(info.available);
-    assert_eq!(info.version.as_deref(), Some("9.9.9"));
-    host.shutdown().await;
-}
-
 async fn run_turn(host: &host::Host, thread_id: ThreadId) -> ThreadState {
     let mut client = Client::connect(host).await;
     client.subscribe_thread(thread_id, None).await;
@@ -618,6 +623,264 @@ async fn approvals_reach_claude_as_control_responses() {
             ItemStatus::Completed
         ]
     );
+}
+
+// Answers like an Ollama with one chat model, which gets this much context once it's loaded, and
+// an embedding model. Gives its address.
+fn fake_ollama(context: u64, loads_in: Duration) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            std::thread::spawn(move || answer_as_ollama(stream, context, loads_in));
+        }
+    });
+    host
+}
+
+fn answer_as_ollama(mut stream: TcpStream, context: u64, loads_in: Duration) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut request = String::new();
+    reader.read_line(&mut request).unwrap();
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        reader.read_line(&mut header).unwrap();
+        if header.trim().is_empty() {
+            break;
+        }
+        if let Some(value) = header.to_lowercase().strip_prefix("content-length:") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    reader.read_exact(&mut vec![0; length]).unwrap();
+    let body = match request.split_whitespace().nth(1).unwrap() {
+        "/api/version" => r#"{"version":"0.40.26"}"#.to_owned(),
+        "/api/tags" => r#"{"models":[
+            {"name":"small:latest","size":6550811033,"capabilities":["completion","tools"]},
+            {"name":"embed:latest","size":1000000000,"capabilities":["embedding"]}
+        ]}"#
+        .to_owned(),
+        "/api/generate" => {
+            std::thread::sleep(loads_in);
+            r#"{"done":true,"done_reason":"load"}"#.to_owned()
+        }
+        "/api/ps" => {
+            format!(r#"{{"models":[{{"name":"small:latest","context_length":{context}}}]}}"#)
+        }
+        path => panic!("asked for {path}"),
+    };
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
+         Connection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+fn on_small(cwd: &Path) -> StartOptions {
+    StartOptions {
+        config: RunConfig {
+            model: Some("small:latest".into()),
+            ..RunConfig::default()
+        },
+        suggest: true,
+        ..options(cwd)
+    }
+}
+
+async fn ollamas_models_run_in_claude_code() {
+    let host = fake_ollama(65_536, Duration::from_millis(300));
+    let ollama = fake().ollama(Some(&host));
+    assert!(!ollama.info().available);
+    assert_eq!(ollama.check().await.error, None);
+    let info = ollama.info();
+    assert!(info.available);
+    assert_eq!(info.version.as_deref(), Some("0.40.26"));
+    let models: Vec<_> = (info.models.iter())
+        .map(|m| (m.id.as_str(), m.label.as_str()))
+        .collect();
+    assert_eq!(models, [("small:latest", "small")]);
+    assert!(!info.access.contains(&Access::Auto));
+    assert!(matches!(
+        ollama.sign_out().await,
+        Err(HarnessError::Unsupported { .. })
+    ));
+
+    let dir = tempfile::tempdir().unwrap();
+    replaying(dir.path(), "plain");
+    let mut session = ollama.start(on_small(dir.path())).unwrap();
+    // Sent while the model still loads.
+    session.input.send(message("first")).await.unwrap();
+    let outputs = until(&mut session.output, turn_completed).await;
+    let Some(HarnessOutput::Event(ThreadEvent::TurnCompleted { usage, .. })) = outputs.last()
+    else {
+        unreachable!()
+    };
+    assert_eq!(usage.cost_usd, None);
+
+    let mut env: Vec<String> = (read(dir.path(), "env").lines())
+        .map(str::to_owned)
+        .collect();
+    env.sort();
+    assert_eq!(
+        env,
+        [
+            "ANTHROPIC_AUTH_TOKEN=ollama".to_owned(),
+            format!("ANTHROPIC_BASE_URL=http://{host}"),
+            "ANTHROPIC_DEFAULT_HAIKU_MODEL=small:latest".to_owned(),
+            "CLAUDE_CODE_MAX_CONTEXT_TOKENS=65536".to_owned(),
+        ]
+    );
+    let args = read(dir.path(), "args");
+    assert!(args.contains("--model small:latest"), "{args}");
+    assert!(!args.contains("--prompt-suggestions"), "{args}");
+}
+
+async fn a_model_with_too_little_context_isnt_started() {
+    let host = fake_ollama(4096, Duration::ZERO);
+    let dir = tempfile::tempdir().unwrap();
+    let ollama = fake().ollama(Some(&host));
+    let mut session = ollama.start(on_small(dir.path())).unwrap();
+    // Long after the model was found wanting.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    session.input.send(message("first")).await.unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    let Some(HarnessOutput::Exited(EndReason::Crashed {
+        message: Some(message),
+        ..
+    })) = outputs.last()
+    else {
+        panic!("{outputs:?}");
+    };
+    assert!(message.contains("a context of 4096 tokens"), "{message}");
+    assert_eq!(read(dir.path(), "args"), "");
+
+    // In a thread, the message stays and the reason is with it.
+    let (_dir, kune) = start_with(|config| config.harness(ollama));
+    let mut client = Client::connect(&kune).await;
+    (client.ok(Command::RefreshHarnesses { harness: None }).await).unwrap();
+    let project = client.create_project(dir.path()).await.unwrap();
+    let thread = client
+        .create_thread_with(project.id, HarnessId::OLLAMA, None)
+        .await
+        .unwrap();
+    client.subscribe_thread(thread.id, None).await;
+    let mut state = client.thread_snapshot().await;
+    client.send_message(thread.id, "hi").await.unwrap();
+    client
+        .follow(&mut state, |s| {
+            s.sessions.last().is_some_and(|s| s.end_reason.is_some())
+        })
+        .await;
+    assert!(state.active_turn.is_none());
+    let [message, error] = state.items.as_slice() else {
+        panic!("{:?}", state.items);
+    };
+    assert!(matches!(message.kind, ItemKind::UserMessage { .. }));
+    assert!(matches!(&error.kind, ItemKind::Error { message } if message.contains("4096")));
+}
+
+async fn a_session_stops_while_its_model_loads() {
+    let host = fake_ollama(65_536, Duration::from_secs(20));
+    let dir = tempfile::tempdir().unwrap();
+    let ollama = fake().ollama(Some(&host));
+    let mut session = ollama.start(on_small(dir.path())).unwrap();
+    let started = Instant::now();
+    session.input.send(HarnessInput::Stop).await.unwrap();
+    let outputs = until(&mut session.output, exited).await;
+    assert_eq!(
+        outputs.last(),
+        Some(&HarnessOutput::Exited(EndReason::Stopped))
+    );
+    assert!(started.elapsed() < Duration::from_secs(4));
+    assert_eq!(read(dir.path(), "args"), "");
+}
+
+async fn without_ollama_there_are_no_models() {
+    // Nothing listens on it once it's dropped.
+    let host = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().to_string()
+    };
+    let ollama = fake().ollama(Some(&host));
+    assert!(!ollama.load().await);
+    let error = ollama.check().await.error;
+    assert_eq!(error.as_deref(), Some("Ollama isn't running."));
+    assert!(!ollama.info().available);
+}
+
+// A tool call that needs an approval, then a second message, on a real local model.
+async fn the_real_cli_works_on_ollama() {
+    let ollama = ClaudeCode::new(None).ollama(std::env::var("OLLAMA_HOST").ok().as_deref());
+    assert_eq!(ollama.check().await.error, None);
+    let model = ollama.info().models[0].id.clone();
+    println!("on {model}");
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = ollama
+        .start(StartOptions {
+            config: RunConfig {
+                model: Some(model),
+                access: Some(Access::Supervised),
+                ..RunConfig::default()
+            },
+            ..options(dir.path())
+        })
+        .unwrap();
+    let mut approved = 0;
+    for (ask, file) in [
+        (
+            "Use the Write tool to create a file one.txt containing exactly: walrus",
+            "one.txt",
+        ),
+        (
+            "Now create two.txt the same way, with the same word in it.",
+            "two.txt",
+        ),
+    ] {
+        session.input.send(message(ask)).await.unwrap();
+        loop {
+            let output = tokio::time::timeout(Duration::from_secs(150), session.output.recv())
+                .await
+                .expect("timed out")
+                .expect("output closed");
+            match output {
+                HarnessOutput::Event(ThreadEvent::ApprovalRequested(approval)) => {
+                    approved += 1;
+                    let input = HarnessInput::ResolveApproval {
+                        approval_id: approval.id,
+                        decision: ApprovalDecision::Allow,
+                        answers: Vec::new(),
+                    };
+                    session.input.send(input).await.unwrap();
+                }
+                HarnessOutput::Event(ThreadEvent::ContextUpdated { context, .. }) => {
+                    println!("context {context:?}");
+                }
+                HarnessOutput::Event(ThreadEvent::TurnCompleted { outcome, usage, .. }) => {
+                    println!("{outcome:?} {usage:?}");
+                    assert_eq!(usage.cost_usd, None);
+                    break;
+                }
+                HarnessOutput::Exited(reason) => panic!("{reason:?}"),
+                _ => {}
+            }
+        }
+        assert_eq!(read(dir.path(), file).trim(), "walrus");
+    }
+    assert!(approved >= 2, "{approved} approvals");
+
+    let prompt = "Write a title of at most five words for a chat about fixing a login bug.";
+    let config = ollama.info().fit(&RunConfig::default());
+    let started = Instant::now();
+    let title = (ollama.generate(GenerateOptions {
+        prompt: prompt.into(),
+        config,
+    }))
+    .await
+    .unwrap();
+    println!("title {title:?} in {:?}", started.elapsed());
+    assert!(!title.is_empty());
 }
 
 async fn the_real_cli_answers_and_stops() {

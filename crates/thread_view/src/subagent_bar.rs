@@ -24,7 +24,7 @@ pub(crate) fn subagent_bar(
 ) -> AnyElement {
     let waiting = status.is_some_and(|status| status.waiting);
     let status = match status {
-        Some(status) => Some(timeline::turn_status(status, elapsed, false, cx)),
+        Some(status) => Some(timeline::turn_status(status, elapsed, cx)),
         None => shown.map(|subagent| outcome(&subagent, elapsed, cx)),
     };
     // The back button's text lines up with the timeline's.

@@ -35,8 +35,8 @@ pub use connection::Connection;
 pub use error::HostError;
 pub use harness::{
     AutoCompact, ClaudeCode, CodeSubmitter, Codex, FakeHarness, FakeSessions, GenerateOptions,
-    GeneratedImage, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessInput,
-    HarnessOutput, HarnessSession, RecentUse, SessionIo, SignIn, StartOptions,
+    GeneratedImage, Generation, Grok, Harness, HarnessCheck, HarnessError, HarnessFuture,
+    HarnessInput, HarnessOutput, HarnessSession, RecentUse, SessionIo, SignIn, StartOptions,
 };
 pub use host::Host;
 pub use policy::Caller;

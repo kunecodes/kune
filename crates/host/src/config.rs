@@ -1,4 +1,9 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+    time::Duration,
+};
 
 use identity::Identity;
 use protocol::{HarnessId, WorktreeOptions};
@@ -20,6 +25,8 @@ pub struct HostConfig {
     // In `worktrees`, next to the database, unless set.
     pub worktrees: WorktreeConfig,
     pub harnesses: Vec<Arc<dyn Harness>>,
+    // Not for agents to start threads with; the threads they have still run.
+    pub harnesses_off: HashSet<HarnessId>,
     // A harness without an entry uses its own default.
     pub auto_compact: HashMap<HarnessId, AutoCompact>,
     // Compact big idle threads by itself, just before their prompt cache expires.
@@ -33,6 +40,8 @@ pub struct HostConfig {
     pub watch_usage: bool,
     // How long a stopped session gets to exit before the host drops it.
     pub stop_grace: Duration,
+    // How long a session may have nothing to do before the host ends it, until the next message.
+    pub idle_timeout: Duration,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -59,6 +68,7 @@ impl From<CursorLook> for ComputerUse {
 
 impl HostConfig {
     pub const STOP_GRACE: Duration = Duration::from_secs(5);
+    pub const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
     pub fn new(identity: Identity, db_path: impl Into<PathBuf>) -> Self {
         let db_path = db_path.into();
@@ -84,12 +94,14 @@ impl HostConfig {
             project_secrets_dir,
             worktrees,
             harnesses: Vec::new(),
+            harnesses_off: HashSet::new(),
             auto_compact: HashMap::new(),
             compact_idle: false,
             computer_use: None,
             shell: None,
             watch_usage: false,
             stop_grace: Self::STOP_GRACE,
+            idle_timeout: Self::IDLE_TIMEOUT,
         }
     }
 
@@ -103,6 +115,11 @@ impl HostConfig {
         self
     }
 
+    pub fn idle_timeout(mut self, timeout: Duration) -> Self {
+        self.idle_timeout = timeout;
+        self
+    }
+
     pub fn attachments_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.attachments_dir = dir.into();
         self
@@ -110,6 +127,11 @@ impl HostConfig {
 
     pub fn worktrees(mut self, worktrees: WorktreeConfig) -> Self {
         self.worktrees = worktrees;
+        self
+    }
+
+    pub fn harnesses_off(mut self, harnesses_off: HashSet<HarnessId>) -> Self {
+        self.harnesses_off = harnesses_off;
         self
     }
 

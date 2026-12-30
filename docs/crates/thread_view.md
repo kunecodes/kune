@@ -6,17 +6,18 @@ What a workspace tab shows: a thread, a new thread's draft, or a subagent's read
 
 `src/`, by concern:
 
-- `lib.rs`: the actions (`Interrupt`, `CycleAccess`, `AcceptSuggestion`, approvals), `init`, key contexts, exports.
+- `lib.rs`: the actions (`Interrupt`, `SteerQueued`, `StopAndSendQueued`, `CycleAccess`, `AcceptSuggestion`, approvals), `init`, key contexts, exports.
 - `thread_view.rs`: `ThreadView`, its state and all flows ([below](#inside-thread_viewrs)).
 
 Timeline:
 
 - `blocks.rs`: `blocks` derives the rows (`Block`) from items, `splice` says which changed. `Fold` and `Folds` are what's open. `run_kind`, `finished_turn`, `stays_in_view` and `is_plumbing` decide what folds or hides.
-- `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_call` is a call: its line (`tool_row`) and what that opens onto (`tool_body`), in a box under it. `live_output` is what's under a running command. `Row` is any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`. `turn_status` is the line under a turn that's running, `error_banner` an `Error` item.
-- `tools.rs`: reads tool calls, without UI. Wording (`verbs`, and `own_wording` for calls that don't read by their kind: `kune_tool`, `codex_step`, `web_search`), `title`, `purpose` (what a command is for, in the agent's words), `program` (a command in a word or two, for a run's row), `doing` (what a running item does, for the line under its turn), `detail` (what an MCP call was about, from its input by `TELLING`), `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…) and for Claude Code's web searches (`web_answer`), `is_denied`, `failure`, `duration`.
+- `timeline.rs`: draws a block. `render_block` is the entry, `Timeline` the context it gets. `tool_call` is a call: its line (`tool_row`) and what that opens onto (`tool_body`), in a box under it. `live_output` is what's under a running command. `Row` is any one-line row, `cut_short` the "Show more" of long cards and messages. Messages are `user_message`, `assistant_message`, `reasoning`. `status_row` is the line under a running turn while no row of it has the mark ([how](#the-moving-mark)), `turn_status` the one in a subagent's bar, `error_banner` an `Error` item.
+- `tools.rs`: reads tool calls, without UI. Wording (`verbs`, and `own_wording` for calls that don't read by their kind: `kune_tool`, `codex_step`, `web_search`), `title`, `purpose` (what a command is for, in the agent's words), `program` (a command in a word or two, for a run's row), `doing` (what a running item does, for a subagent's bar), `detail` (what an MCP call was about, from its input by `TELLING`), `invocation`, `copy_text`, diffs (`edits`, `diff`, `change`), parsers for the Kune tools' answers (`waited`, `listed_threads`, `read_thread`…) and for Claude Code's web searches (`web_answer`), `is_denied`, `failure`, `duration`.
 - `output.rs`: reads what calls gave back, without UI. `digest` cuts a command's output to what matters, `found_files` groups a search's by file and `matches` finds its pattern in a line, `read_lines` gets the code out of a read.
 - `mcp.rs`: an MCP call in plain words (`mcp_call`) and an answer that's a list (`listed_things`).
 - `motion.rs`: folds opening and closing (`Motion`, `Heights`, `reveal`). `arrival.rs`: new rows coming in, and the shelf's card changing what it shows (`Arrivals`, `rise`).
+- `trail.rs`: the running turn's mark, resting on rows and moving between them (`Trail`, [how](#the-moving-mark)).
 - `changes.rs`: the line under a turn that changed files, the files it opens onto and their diffs (`Changes`, `render`). `file_diff`, a changed file's diff or why there's none, is also [`git_history`](git_history.md)'s.
 - `diagrams.rs`: mermaid diagrams in messages, drawn in the background by [`mermaid`](mermaid.md) (`load`, `diagram`).
 - `subagent_bar.rs`: what a subagent's view has in place of the composer.
@@ -53,8 +54,8 @@ In file order, roughly:
 - **Making a view:** `new`, `subagent`, `draft`, `open_draft`, then `build`, which wires the composer, menu and settings; `observe_host`; `open` subscribes to the thread's store.
 - **A draft's choices:** `move_draft`, `continue_from`, `drop_source`, `toggle_worktree`, `pick_base`, `draft_worktree`, `set_client` (another host), `project_picker`; further down `draft_harness`, `default_base`.
 - **What it shows:** `target`, `store`, `items`, `active_turn`, `working`, `files`; `source` and `source_thread` (what it continues); for subagents `subagent_call`, `shown_subagent`, `subagent_title`, `subagent_status`.
-- **Store to rows:** `on_store_event`, `mark_dirty`, `sync_blocks`.
-- **Folds and diffs:** `toggle`, `settle`, `shows`, `make_diffs`, `show_whole_diff`, `worked_motion`.
+- **Store to rows:** `on_store_event`, `mark_dirty`, `sync_blocks`; `move_mark`, `asking`, `mark_asks` for the mark.
+- **Folds and diffs:** `fold_work`, `move_fold`, `toggle`, `settle`, `shows`, `make_diffs`, `show_whole_diff`, `worked_motion`.
 - **Status, hover, copy:** `update_turn_status`, `hover_row`, `message_key`, `mark_copied`.
 - **State checks:** `turn_running`, `agent_working`, `follows_up`, `has_draft`, `can_send`; further down `loading` and `starting`, whether the start screen shows.
 - **Suggested prompt and placeholder:** `suggestion`, `take_suggestion`, `dismiss_suggestion`, `moment`, `sync_placeholder`.
@@ -83,6 +84,21 @@ In file order, roughly:
 
 `row_text` gives what a row copies when it isn't drawn, with the same offsets.
 
+### The moving mark
+
+A running turn has one mark, and the row that has it says what's happening. It rests on the rows whose calls run, or between calls on the status row (`Block::Status`), which only says "Thinking" or "Working" and never repeats a row.
+
+1. `sync_blocks` calls `move_mark`, which finds the turn's rows with something in progress (`Stop::Row`, by the row's first item), drops `Block::Status` if there are any, and tells the trail with `Trail::go`. A call that ended keeps the mark for `HOLD`, or the status row would blink between quick calls.
+2. `go` compares that with where the mark is. The next call's row takes the status row's place, words and all (`rename`). Otherwise the mark goes there as a line (`run`), a second call's splits off (`split`), one that ends beside another goes back into it (`join`), and at the end of the turn it runs off from the answer's footer, which is where the status row was (`run_off`, `Stop::Footer`). On a call's row it just goes, as the row folds away.
+3. A resting mark is drawn by its row (`mark_glyph`), in place of its icon, so it scrolls and clips with it. What the trail does to a row besides (icon, height, words) is its `Spot`. A `Flight` is drawn over the timeline by `Trail::overlay`.
+4. `mark_asks` breaks the mark in two on the row that waits for an approval. If what's asked is about none of the rows, the status row is there for it.
+
+A flight has a position for each end: `n` is the start of its node `n`'s mark, `n + 0.5` the end, and from there it's on its way to the next.
+
+When the turn ends, `fold_work` closes its work with the motion of a fold that's clicked.
+
+A subagent's view has no trail: its bar has the mark, and names the step (`tools::doing`).
+
 ### What a turn changed
 
 `ThreadStore::changes` has the counts of every finished turn that changed files, and `blocks` puts a `Block::Changes` with them between the answer and its footer. Only a click loads more: `toggle_changes` the files (`Client::turn_changes`), `toggle_changed_file` one's text before and after (`Client::read_turn_file`). A turn's changes never change, so both are kept until the view closes; a failure is asked again on the next click. Where they come from is the [host's](host.md#a-checkpoint).
@@ -101,7 +117,7 @@ In file order, roughly:
 
 Both are the last rows of the timeline, as messages with a dashed border, or a solid one and a fill once steered (`Block::Waiting`), steered ones first. Each has an `Item` made for it when it's sent (`Outgoing::message`), as `user_message` draws items. They aren't the thread's, so `sync_blocks` adds them from `waiting_messages`, and `render` calls it when they aren't what the rows show (`shows_waiting`). What each can do is worked out when it's drawn (`waiting_look`), and its buttons show on hover, beside it. Sending one scrolls to the end.
 
-Both have "Stop and send" (`stop_and_send`) and "Remove" (`remove_message`). Stopping puts a queued message first; a steered one the agent already has and goes on with by itself. Removing a steered one asks the host (`Client::withdraw_message`), and if the agent has read it by then, it shows in the timeline.
+Both have "Stop and send" (`stop_and_send`) and "Remove" (`remove_message`). The shortcuts `SteerQueued` and `StopAndSendQueued` act on the first one that can (`next_waiting`), and only its tooltips show the keys. Stopping puts a queued message first; a steered one the agent already has and goes on with by itself. Removing a steered one asks the host (`Client::withdraw_message`), and if the agent has read it by then, it shows in the timeline.
 
 **Starting early:** while something is being written, `prepare` calls `Client::prepare_session`, as agents take seconds to come up. It repeats, since the host ends a session nothing comes for.
 
@@ -127,7 +143,7 @@ When sent, `Outgoing::content` makes an `@` pill a `ContentBlock::FileRef` (with
 
 ### Attachments
 
-Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. `can_send` waits until all are `PendingState::Ready`. Sent files draw from the host's copy (`ImageRef::Stored`), or from the composer's preview if they were sent from this view (`take_outgoing`). Images a message links to (`ImageRef::Linked`) are loaded per message.
+Every way in ends in `add_pending` and `upload`, which sends the bytes to the thread's host. The exception is a file over `MAX_ATTACHMENT`: `attach_paths` puts its path in the message instead (`mention_path`). On another device's host, which can't read that path, it fails as too large. `can_send` waits until all are `PendingState::Ready`. Sent files draw from the host's copy (`ImageRef::Stored`), or from the composer's preview if they were sent from this view (`take_outgoing`). Images a message links to (`ImageRef::Linked`) are loaded per message.
 
 `drop_hint` covers the composer while files are dragged over the view, but takes no input: the whole view is what they're dropped on.
 
@@ -154,7 +170,7 @@ The mic and send buttons always take the same room together, or the composer cou
 
 `render` makes one `composer_card` and gives it to `start_screen`, in the middle, or puts it under the timeline. It's in a [`Glide`](ui.md#motion), so it slides down when the first message shows, and back up when that failed or was taken back.
 
-Where it was last drawn is in a `ComposerPlace` (`composer.rs`), which the [workspace](workspace.md) shares between its views, so it also slides on going from a new thread to a chat and back, in one tab or two. It moves only when it changes places (`ComposerPlace::go`), so resizing the window or going from chat to chat doesn't animate. On the way down it passes over the timeline, which stays hidden until it's nearly there and then fades in (`ComposerPlace::timeline_opacity`). `clear` it when something without a composer shows, as a subagent's view does, or the next one slides in from an old place.
+Where it was last drawn is in a `ComposerPlace` (`composer.rs`), which the [workspace](workspace.md) shares between its views, so it also slides on going from a new thread to a chat and back, in one tab or two. It moves only when it changes places (`ComposerPlace::go`), so resizing the window or going from chat to chat doesn't animate. On the way it passes over the timeline, or over the recent threads and updates under it on the start screen. Those stay hidden until it's nearly there and then fade in (`ComposerPlace::rest_opacity`). `clear` it when something without a composer shows, as a subagent's view does, or the next one slides in from an old place.
 
 ### The shelf
 
@@ -240,6 +256,10 @@ Timeline:
 - `Block::Worktree` stays under the first message. It isn't an item: `sync_blocks` adds it when the thread has a worktree of its own (`worktree_branch`), so one shared with the thread that started it, or the one it continues, shows none.
 - A `BackgroundEnded` item (`background_marker`) that came while the answer was written goes under the turn's footer, or the answer would lose it. One in the middle of the work folds with it. So it is with a goal's verdict (`GoalChecked`, `blocks::goes_under`).
 - Folded work keeps in view what `stays_in_view` names: steered messages, shown images, subagents at work.
+- Rows say where their glyphs are when they're drawn (`Trail::placed`), so `overlay` goes after the list, and a flight only knows a new row a frame later. One whose rows aren't drawn, or are too far apart, isn't flown: the mark is just there. Nothing may stay in the overlay without a row to follow: the work folds when a turn ends, and it would be on top of the answer.
+- Calls fold into a row with others while they have the mark, which changes the row's first item: `Trail::follow` renames the stop.
+- A row the trail brings (`Trail::brings`) fades in its words only, not its glyph, so `render_row` leaves out `rise`.
+- A row that's live only because it's a run with the mark on it stays live between two of its calls (`run`).
 - A row animates only if its item arrived live. Ones from a snapshot or a replay after reconnecting just show. Nothing moves with reduce motion.
 - One `TextSelection` covers the whole timeline. Controls over it need `keep_press`, or pressing them starts a selection.
 - A tool body draws no box of its own: `tool_call` puts it in one, and a diff in it is `frameless`.
@@ -247,7 +267,7 @@ Timeline:
 - GPUI only applies `group_drag_over` to something with a hitbox, so `drop_hint` has a `group` it doesn't otherwise need.
 - A web search shows icons from its sites' own pages (`WebPage::home`), so a site isn't told which of its pages came up. A closed row asks only the few sites it shows (`shown_sites`).
 - Link previews that arrive while text is selected wait in `arrived_previews`, since titles change the offsets.
-- Tool calls have Claude Code's input shapes; the host converts Codex's.
+- Tool calls have Claude Code's input shapes; the host converts Codex's and Grok's.
 - `KUNE_TOOLS` must match the `mcp` crate's `NAME`, and `DENIALS` the texts the host and Claude Code answer a refusal with.
 - A linked image has no copy kept, as an agent may redraw the same file. That's why they're loaded per message.
 - Diagrams are kept by their source and dropped when the theme changes, since its colors are in them.
@@ -295,7 +315,7 @@ Pasted secrets:
 
 ## Tests
 
-- Unit tests are in the modules. `blocks.rs` and `tools.rs` have the most; `composer_menu.rs` tests the menu in a window of its own (`Bench`).
+- Unit tests are in the modules. `blocks.rs` and `tools.rs` have the most; `trail.rs` steps a trail over made-up rows (`Rows`); `composer_menu.rs` tests the menu in a window of its own (`Bench`).
 - `tests/thread_view.rs` drives a real view over an in-process host with `FakeHarness` ([`host`](host.md)). `setup` starts it, `setup_with` and `lossy_thread` can lose a request or reply, `busy_thread` and `running_thread` leave a turn running, and `wait_for_bounds` finds an element by its `debug_selector`.
 - `cargo test -p thread_view`. Tests that look for elements need a debug build.
 - Moving drafts across hosts and tabs is tested in `crates/workspace/tests/hosts.rs`.

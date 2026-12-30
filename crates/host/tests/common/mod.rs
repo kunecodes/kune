@@ -104,6 +104,17 @@ impl Client {
             .expect("timed out waiting for the host")
     }
 
+    // For waiting longer than `TIMEOUT`; `Err` when nothing came by then.
+    pub async fn recv_by(
+        &mut self,
+        deadline: tokio::time::Instant,
+    ) -> Result<Option<HostMessage>, tokio::time::error::Elapsed> {
+        match self.inbox.pop_front() {
+            Some(message) => Ok(Some(message)),
+            None => tokio::time::timeout_at(deadline, self.conn.rx.recv()).await,
+        }
+    }
+
     pub async fn next(&mut self) -> HostMessage {
         match self.inbox.pop_front() {
             Some(message) => message,

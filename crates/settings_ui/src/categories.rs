@@ -13,7 +13,7 @@ use gpui::{
 use model_picker::{ModelPicker, TriggerState, harness_mark};
 use protocol::{HarnessId, RunConfig};
 use settings::{ChatWidth, FollowUp, ModelRef, SendKey, Settings, SyncedSettings, TimeFormat};
-use theme::{ActiveTheme, Theme};
+use theme::ActiveTheme;
 
 use ui::{
     Align, Button, Color, Icon, IconName, IconSize, Select, SelectOption, Side, Slider, Switch,
@@ -138,28 +138,34 @@ impl Category {
 
     pub fn items(self, cx: &App) -> Vec<Item> {
         match self {
-            Category::Appearance => vec![
-                Item::new("Theme", &["color", "colour", "dark", "light"], theme_row)
+            Category::Appearance => (crate::themes::items(cx).into_iter())
+                .chain([
+                    Item::new(
+                        "Time format",
+                        &["clock", "12-hour", "24-hour", "am", "pm", "timestamp"],
+                        time_format_row,
+                    )
                     .section("General"),
-                Item::new(
-                    "Time format",
-                    &["clock", "12-hour", "24-hour", "am", "pm", "timestamp"],
-                    time_format_row,
-                )
-                .section("General"),
-                Item::new(
-                    "Show project icons",
-                    &["sidebar", "favicon", "logo", "image", "folder"],
-                    project_icons_row,
-                )
-                .section("Sidebar"),
-                Item::new(
-                    "Show usage",
-                    &["limit", "quota", "rate", "ring", "rail", "agent", "account"],
-                    rail_usage_row,
-                )
-                .section("Sidebar"),
-            ],
+                    Item::new(
+                        "Show project icons",
+                        &["sidebar", "favicon", "logo", "image", "folder"],
+                        project_icons_row,
+                    )
+                    .section("Sidebar"),
+                    Item::new(
+                        "Show usage",
+                        &["limit", "quota", "rate", "ring", "rail", "agent", "account"],
+                        rail_usage_row,
+                    )
+                    .section("Sidebar"),
+                    Item::new(
+                        "Close right sidebar when empty",
+                        &["tab", "last", "hide", "panel", "automatic"],
+                        close_empty_right_sidebar_row,
+                    )
+                    .section("Sidebar"),
+                ])
+                .collect(),
             Category::Notifications => vec![
                 Item::new(
                     "A thread finishes",
@@ -644,37 +650,6 @@ pub(crate) fn empty_state(
 pub(crate) const ROW_MIN_HEIGHT: gpui::Pixels = px(60.);
 pub(crate) const CONTROL_WIDTH: gpui::Pixels = px(200.);
 
-fn theme_row(cx: &App) -> AnyElement {
-    let options = theme::builtin_names()
-        .filter_map(|stem| {
-            let theme = Theme::builtin(stem)?;
-            Some(SelectOption::new(SharedString::from(stem), theme.name))
-        })
-        .collect();
-    let current = SharedString::from(cx.settings().theme.clone());
-    let default = SyncedSettings::default().theme;
-    let modified = cx.settings().theme != default;
-
-    setting_row(
-        "Theme",
-        "Colors for the whole app",
-        modified,
-        move |cx| {
-            let default = default.clone();
-            cx.update_settings(|settings| settings.theme = default);
-        },
-        div().w(CONTROL_WIDTH).child(
-            Select::new("settings-theme", options)
-                .value(Some(current))
-                .full_width(true)
-                .on_change(|stem: &SharedString, _, cx| {
-                    let stem = stem.to_string();
-                    cx.update_settings(|settings| settings.theme = stem);
-                }),
-        ),
-    )
-}
-
 fn time_format_row(cx: &App) -> AnyElement {
     let options = vec![
         SelectOption::new(TimeFormat::TwentyFourHour, "24-hour (14:32)"),
@@ -819,6 +794,16 @@ fn rail_usage_row(cx: &App) -> AnyElement {
         "How much of each agent's limits is gone, above the account button",
         |settings| settings.show_rail_usage,
         |settings, on| settings.show_rail_usage = on,
+        cx,
+    )
+}
+
+fn close_empty_right_sidebar_row(cx: &App) -> AnyElement {
+    switch_row(
+        "Close right sidebar when empty",
+        "Hides it when you close its last tab",
+        |settings| settings.close_empty_right_sidebar,
+        |settings, on| settings.close_empty_right_sidebar = on,
         cx,
     )
 }

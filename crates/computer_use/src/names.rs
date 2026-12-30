@@ -36,16 +36,22 @@ pub(crate) fn find<'a>(wanted: &str, names: &[&'a str]) -> Result<&'a str, Error
             found: listed(&matching),
         });
     }
+    Err(match similar(wanted, names) {
+        None => Error::NoApp(wanted.into()),
+        Some(similar) => Error::SimilarApps {
+            name: wanted.into(),
+            similar,
+        },
+    })
+}
+
+/// A few of `names` that share a word with what's wanted, or part of one.
+pub(crate) fn similar(wanted: &str, names: &[&str]) -> Option<String> {
+    let parts = words(wanted);
     let similar = some(names, |name| {
         (words(name).iter()).any(|word| parts.iter().any(|part| alike(word, part)))
     });
-    Err(match similar.is_empty() {
-        true => Error::NoApp(wanted.into()),
-        false => Error::SimilarApps {
-            name: wanted.into(),
-            similar: listed(&similar),
-        },
-    })
+    (!similar.is_empty()).then(|| listed(&similar))
 }
 
 /// Whether what a program says about itself is a name. Some only repeat their file's, or never
@@ -70,7 +76,7 @@ fn some<'a>(names: &[&'a str], fits: impl Fn(&str) -> bool) -> Vec<&'a str> {
     some
 }
 
-fn listed(names: &[&str]) -> String {
+pub(crate) fn listed(names: &[&str]) -> String {
     let mut text = names[..names.len().min(SIMILAR)].join(", ");
     if names.len() > SIMILAR {
         text.push_str(" and others");

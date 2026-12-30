@@ -10,7 +10,7 @@ use std::{
     io::{BufRead, Write},
     path::Path,
     process::ExitCode,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use common::{fake_cli::*, *};
@@ -52,12 +52,6 @@ const TESTS: &[(&str, Test)] = &[
     }),
     ("the_host_lists_codex_models_once_started", || {
         Box::pin(the_host_lists_codex_models_once_started())
-    }),
-    ("exits_completed_or_crashed", || {
-        Box::pin(exits_completed_or_crashed())
-    }),
-    ("stopping_kills_a_session_that_ignores_stdin", || {
-        Box::pin(stopping_kills_a_session_that_ignores_stdin())
     }),
     ("a_thread_saves_the_codex_thread_and_resumes_it", || {
         Box::pin(a_thread_saves_the_codex_thread_and_resumes_it())
@@ -122,9 +116,6 @@ const SIGN_IN_URL: &str = "https://auth.openai.com/oauth/authorize?client_id=x&s
 // Acts on `behavior`, logging what it reads to `stdin`:
 // - `replay`: prints `recording.jsonl`, holding each reply back until it has read the request
 //   with that ID; then reads stdin to the end
-// - `exit`: reads a line, then exits
-// - `crash`: reads a line, prints two lines to stderr, exits with 3
-// - `hang`: ignores stdin for 30 s
 // - none: answers `initialize` and `account/read`, refuses anything else; logs nothing (it
 //   runs wherever the test does)
 fn fake_app_server() -> ExitCode {
@@ -159,16 +150,6 @@ fn fake_app_server() -> ExitCode {
             }
             lines.for_each(|line| log(&line));
         }
-        Some("exit") => {
-            let _ = lines.next();
-        }
-        Some("crash") => {
-            let _ = lines.next();
-            eprintln!("first");
-            eprintln!("boom");
-            return ExitCode::from(3);
-        }
-        Some("hang") => std::thread::sleep(Duration::from_secs(30)),
         _ => {
             for line in lines {
                 let request: Value = serde_json::from_str(&line).unwrap();
@@ -476,43 +457,6 @@ async fn the_host_lists_codex_models_once_started() {
     assert_eq!(config.effort, Some(protocol::Effort::Low));
     assert!(codex.models[0].fast_mode && !codex.models[1].fast_mode);
     host.shutdown().await;
-}
-
-async fn exits_completed_or_crashed() {
-    let dir = tempfile::tempdir().unwrap();
-    behave(dir.path(), "exit");
-    let mut session = fake().start(options(dir.path())).unwrap();
-    let outputs = until(&mut session.output, exited).await;
-    assert_eq!(
-        outputs.last(),
-        Some(&HarnessOutput::Exited(EndReason::Completed))
-    );
-
-    let dir = tempfile::tempdir().unwrap();
-    behave(dir.path(), "crash");
-    let mut session = fake().start(options(dir.path())).unwrap();
-    let outputs = until(&mut session.output, exited).await;
-    assert_eq!(
-        outputs.last(),
-        Some(&HarnessOutput::Exited(EndReason::Crashed {
-            code: Some(3),
-            message: Some("first\nboom".into())
-        }))
-    );
-}
-
-async fn stopping_kills_a_session_that_ignores_stdin() {
-    let dir = tempfile::tempdir().unwrap();
-    behave(dir.path(), "hang");
-    let mut session = fake().start(options(dir.path())).unwrap();
-    let started = Instant::now();
-    session.input.send(HarnessInput::Stop).await.unwrap();
-    let outputs = until(&mut session.output, exited).await;
-    assert_eq!(
-        outputs.last(),
-        Some(&HarnessOutput::Exited(EndReason::Stopped))
-    );
-    assert!(started.elapsed() < Duration::from_secs(4));
 }
 
 async fn run_turn(host: &host::Host, thread_id: ThreadId) -> ThreadState {

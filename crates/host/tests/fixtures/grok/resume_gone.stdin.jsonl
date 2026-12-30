@@ -1,0 +1,3 @@
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"_meta":{"clientType":"extension"}}}
+{"jsonrpc":"2.0","id":1,"method":"authenticate","params":{"methodId":"cached_token","_meta":{"headless":true}}}
+{"jsonrpc":"2.0","id":2,"method":"session/resume","params":{"sessionId":"01900000-0000-7000-8000-000000000000","cwd":"C:\\repo","mcpServers":[]}}

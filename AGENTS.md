@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Kune ("together" in Esperanto) is a desktop app for running coding agents (Claude Code, Codex and others) side by side. Rust + GPUI. Default branch: `dev`. https://kune.codes
+Kune ("together" in Esperanto) is a desktop app for running coding agents (Claude Code, Codex and Grok, and Ollama's models in Claude Code) side by side. Rust + GPUI. Default branch: `dev`. https://kune.codes
 
 ## Crates
 
@@ -25,7 +25,7 @@ App:
 Shared UI:
 
 - `ui`: components; look here before building one
-- `theme`, `assets`, `platform`: colors; embedded files; window chrome
+- `theme`, `assets`, `platform`: colors, built-in and custom themes; embedded files; window chrome
 - `markdown`, `diff`: streaming markdown; one file's changes
 - `mermaid`: mermaid source to a picture
 - `link_preview`, `project_icon`: linked pages' titles and icons; projects' icons
@@ -60,7 +60,7 @@ Base: `settings`, `paths`, `logging`.
 
 ## Assets
 
-- Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs. Add only ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>]`. Our own: `spinner`, `tab`, `kune`, `worktree`, `changes`, `chevrons-down-up`, `pointer`, `sidebar-*-filled`; brand marks: `claude`, `openai`, `github`.
+- Icons are [Solar](https://icon-sets.iconify.design/solar/) SVGs. Add only ones you use: `bun scripts/icon.ts [--flip] <icon>[=<file-name>]`. Our own: `spinner`, `tab`, `kune`, `worktree`, `changes`, `chevrons-down-up`, `pointer`, `sidebar-*-filled`; brand marks: `claude`, `openai`, `grok`, `ollama`, `github`.
 - Sounds are made by `bun scripts/sounds.ts`; change them there, not the files.
 
 ## Docs

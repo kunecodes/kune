@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap, HashSet},
     rc::Rc,
     sync::Arc,
     sync::mpsc,
@@ -13,8 +13,8 @@ use client::{ClientInfo, Connection, HostInfo, Hosts, Transport, TransportError}
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{App, Global, Hsla, Rgba};
 use host::{
-    AutoCompact, Caller, ClaudeCode, Codex, ComputerUse, CursorLook, FakeHarness, Host, HostConfig,
-    HostError, KnownApp, Shell, WorktreeConfig, WorktreeLocation,
+    AutoCompact, Caller, ClaudeCode, Codex, ComputerUse, CursorLook, FakeHarness, Grok, Host,
+    HostConfig, HostError, KnownApp, Shell, WorktreeConfig, WorktreeLocation,
 };
 use identity::Identity;
 use protocol::{HarnessId, WorktreeBase, WorktreeOptions};
@@ -54,6 +54,7 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     let device = cx.device_settings();
     let config = harnesses(HostConfig::new(identity, paths::host_db_file()), cx)
         .worktrees(worktrees(cx))
+        .harnesses_off(harnesses_off(cx))
         .auto_compact(auto_compact(cx))
         .compact_idle(compact_idle(cx))
         .shell(shell(cx))
@@ -118,13 +119,14 @@ pub fn init(identity: Identity, cx: &mut App) -> anyhow::Result<()> {
     };
     cx.observe_global::<DeviceSettings>(sync.clone()).detach();
     cx.observe_global::<SyncedSettings>(sync).detach();
-    let mut applied = (auto_compact(cx), compact_idle(cx));
+    let mut applied = (auto_compact(cx), compact_idle(cx), harnesses_off(cx));
     cx.observe_global::<SyncedSettings>(move |cx| {
-        let wanted = (auto_compact(cx), compact_idle(cx));
+        let wanted = (auto_compact(cx), compact_idle(cx), harnesses_off(cx));
         if applied != wanted {
             let host = &cx.global::<LocalHost>().0;
             host.set_auto_compact(wanted.0.clone());
             host.set_compact_idle(wanted.1);
+            host.set_harnesses_off(wanted.2.clone());
             applied = wanted;
         }
     })
@@ -178,6 +180,12 @@ fn worktrees(cx: &App) -> WorktreeConfig {
             copy: settings.worktree_files(),
         },
     }
+}
+
+fn harnesses_off(cx: &App) -> HashSet<HarnessId> {
+    (cx.settings().harnesses_off())
+        .map(|id| HarnessId::new(id.to_owned()))
+        .collect()
 }
 
 fn auto_compact(cx: &App) -> HashMap<HarnessId, AutoCompact> {
@@ -248,11 +256,16 @@ fn compact_idle(cx: &App) -> bool {
 
 fn harnesses(mut config: HostConfig, cx: &App) -> HostConfig {
     let device = cx.device_settings();
+    let claude = ClaudeCode::new(device.harness_path(HarnessId::CLAUDE_CODE.as_str()));
+    let ollama_host = std::env::var("OLLAMA_HOST").ok();
     config = config
-        .harness(ClaudeCode::new(
-            device.harness_path(HarnessId::CLAUDE_CODE.as_str()),
-        ))
-        .harness(Codex::new(device.harness_path(HarnessId::CODEX.as_str())));
+        .harness(claude.ollama(ollama_host.as_deref()))
+        .harness(claude)
+        .harness(Codex::new(device.harness_path(HarnessId::CODEX.as_str())))
+        .harness(Grok::new(
+            device.harness_path(HarnessId::GROK.as_str()),
+            paths::data_dir().join("grok"),
+        ));
     if cfg!(debug_assertions) {
         config = config.harness(FakeHarness::new());
     }

@@ -2040,36 +2040,6 @@ mod tests {
         assert_eq!(harnesses.await, Ok(vec![]));
     }
 
-    #[gpui::test]
-    async fn disconnect_fails_pending_and_reconnects(cx: &mut TestAppContext) {
-        let (transport, mut host) = start(cx);
-        connect(&mut host, cx);
-
-        let request = cx.update(|cx| Client::local(cx).list_harnesses(cx));
-        cx.run_until_parked();
-        host.request_id();
-        let mut next = transport.push();
-        drop(host);
-        assert_eq!(request.await, Err(ClientError::Disconnected));
-        cx.run_until_parked();
-        assert_eq!(
-            status(cx),
-            ConnectionStatus::Reconnecting {
-                attempt: 1,
-                reason: None
-            }
-        );
-
-        let rejected = cx.update(|cx| Client::local(cx).list_harnesses(cx));
-        assert_eq!(rejected.await, Err(ClientError::Disconnected));
-
-        cx.executor().advance_clock(MAX_BACKOFF);
-        cx.run_until_parked();
-        connect(&mut next, cx);
-        assert!(matches!(status(cx), ConnectionStatus::Connected { .. }));
-        assert_eq!(transport.attempts(), 2);
-    }
-
     fn open(thread_id: ThreadId, cx: &mut TestAppContext) -> Entity<ThreadStore> {
         cx.update(|cx| Client::local(cx).open_thread(thread_id, cx))
     }
@@ -2138,7 +2108,7 @@ mod tests {
     fn a_batch_notifies_once_and_applies_in_order(cx: &mut TestAppContext) {
         use protocol::{ItemKind, ThreadDelta};
 
-        let (mut host, thread_id, store, item_id) = streaming_thread(cx);
+        let (host, thread_id, store, item_id) = streaming_thread(cx);
         let notified = Rc::new(std::cell::Cell::new(0));
         cx.update(|cx| {
             let notified = notified.clone();

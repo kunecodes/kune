@@ -5,10 +5,11 @@ mod links;
 mod parse;
 mod render;
 mod repair;
+mod samples;
 mod stream;
 
 pub use document::{Section, parse_document};
-pub use highlight::{LineHighlighter, LineState, Token, highlight_code, warm_up};
+pub use highlight::{LineHighlighter, LineState, Token, highlight_code, load_language, warm_up};
 pub use links::FindPreview;
 pub use parse::{
     Alignment, Block, ImageLink, Inline, InlineStyle, Link, ListItem, Span, images, parse,

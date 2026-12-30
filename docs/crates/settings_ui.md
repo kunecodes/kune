@@ -9,11 +9,12 @@ The settings dialog: categories on the left, rows on the right, one search over 
 - `src/keyboard.rs`: Keyboard: `items`, sorted by `GROUPS`, a `shortcut_row` each, and `ShortcutFold`, one row that opens onto several alike.
 - `src/apps.rs`: Computer use: `items`, `device_switch_row`, `access_row` for each permission macOS doesn't give Kune yet (`missing`), and the apps that are blocked, with the `Picker` to add one. It lists apps with `computer_use::apps` itself, as they're this device's.
 - `src/view.rs`: `SettingsView`: sidebar, search, and `blocks`, which groups items into cards.
-- `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`disabled_harnesses`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction). `SignInPanel` for the sign-in's code, also used by the [welcome screen](app_shell.md).
+- `src/providers.rs`: Providers: `page`, made of `agents` and `usage` (the "Usage" card under it). `agents`: the "Agents" card listing every `Agent` (`agent_row`, `summary`), each with its on/off switch (`set_harness_enabled`) and expanding, animated by its `AgentFold`, onto its settings (`agent_settings`: account, version, binary, compaction; only `models_row` for another provider's models in Claude Code). `SignInPanel` for the sign-in's code, also used by the [welcome screen](app_shell.md).
 - `src/projects.rs`: Projects: the list of every host's (`items`, a `project_row` each) and a project's own page (`project_items`): `NameRow`, `IconRow`, `RemoveRow`. `HostHeading` has each host's "Add project". `remove_project` is also the [sidebar](sidebar.md)'s, and `removal_note` is for its dialog; `RemoveRow` has shorter words of its own.
 - `src/project_secrets.rs`: the "Secrets" section of a project's page (`items`): `AddRow`, and a `SecretRow` per name to change its value or remove it.
-- `src/folder_browser.rs`: `FolderBrowser`, the picker for every folder the app asks for, and `folder_browser_modal`; also the [sidebar](sidebar.md)'s, the [shell](app_shell.md)'s and the welcome screen's. `new` adds the folder as a project on its host, `choose` only hands it over. `pick_with_system` opens the system's picker instead, on this device only, as it can't see the others. `open_browser` and `open_browser_modal` are for rows without a view, which keep it in an `OpenBrowser`.
+- `src/folder_browser.rs`: `FolderBrowser`, the picker for every folder the app asks for, and `folder_browser_modal`; also the [sidebar](sidebar.md)'s, the [shell](app_shell.md)'s and the welcome screen's. `new` adds the folder as a project on its host, `choose` only hands it over. `pick_with_system` opens the system's picker instead, on this device only, as it can't see the others. `drop_folders` takes folders dropped on the browser, on this device only too: they're added or chosen at once, without the confirm button. `open_browser` and `open_browser_modal` are for rows without a view, which keep it in an `OpenBrowser`.
 - `src/voice.rs`: Voice: the switch for the composer's button (`button_row`), the speech model's row (`model_row`) and the microphone's, which looks for microphones as long as it's shown (`Looking`). The last two are [`voice`](voice.md)'s state.
+- `src/themes.rs`: Appearance's "Theme" section (`items`: the "New theme" menu, `gallery` with its `card`s, `broken_row`) and a custom theme's own page (`theme_items`).
 - `src/terminal.rs`: Terminal, and `shells`, which finds the ones on this device to choose from.
 - `src/worktrees.rs`: Worktrees, and `TextSetting`, a text field saved as it's typed.
 - `src/account.rs`: Account: who's signed in (`profile_row`), signing in and out, and deleting the account (`DeleteRow`).
@@ -30,9 +31,11 @@ The settings dialog: categories on the left, rows on the right, one search over 
 
 **Usage** comes with the agent's status (`HarnessStatus::usage`), forecast included; the [host](host.md#usage-and-its-forecast) works it out. It has its own section under the agents, with a `usage_row` per enabled agent that has limits (`with_limits`), drawn by [`usage`](usage.md)'s `UsageMeters`. Limits are shown as `UsageLimit::at` gives them, so one that has reset since it was checked reads as unused.
 
-**Projects** lists them with a section per host, in the sidebar's order (`sidebar_projects`). A click, from a search too, goes through `show_project` and `Requested` to `SettingsView::project`, whose page replaces the list until it's cleared by `select` or the project is gone. The name and icon are the host's, so other devices see them too: `NameField` saves on enter or when left (`Client::rename_project`), `IconChange` sends the chosen file as `project_icon::read` shrinks it (`Client::set_project_icon`). `RemoveRow` asks before removing; an offline host's can't be removed. `remove_project` deletes the threads too (`Client::remove_project`) or keeps them for when the project is added again (`Client::hide_project`), depending on the setting `delete_threads_with_project`. A failure is only logged.
+**Projects** lists them with a section per host, in the sidebar's order (`sidebar_projects`). A click, from a search too, goes through `show_project` and `Requested` to `SettingsView::page`, which replaces the list until it's cleared by `select` or the project is gone. The name and icon are the host's, so other devices see them too: `NameField` saves on enter or when left (`Client::rename_project`), `IconChange` sends the chosen file as `project_icon::read` shrinks it (`Client::set_project_icon`). `RemoveRow` asks before removing; an offline host's can't be removed. `remove_project` deletes the threads too (`Client::remove_project`) or keeps them for when the project is added again (`Client::hide_project`), depending on the setting `delete_threads_with_project`. A failure is only logged.
 
 A project's secrets are listed from `Project::secrets`. Values are only ever sent (`Client::save_secret`), never shown. `AddForm` doesn't replace one that's there; its own row does.
+
+**Themes** are [`theme`](theme.md)'s; this only shows and edits them. `show_theme` opens a custom theme's page the way `show_project` does a project's: both are a `Page`, kept in `SettingsView::page`. While it's open, `SettingsView::preview_theme` has the whole app show that theme, chosen or not. Only custom themes have a page, so "Customize" on a built-in one makes a copy. Deleting doesn't ask first: its toast has an Undo. "Ask an agent" dispatches `MakeTheme`, which is the [shell](app_shell.md)'s.
 
 **Compaction.** `auto_compact_row` offers points that make sense for the agent (`compact_points`), and "Never" only where the CLI can turn it off. `idle_compact_row` is Claude Code's alone: only it says how long its cache lasts.
 
@@ -57,7 +60,7 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 
 **A project's setting**: an `Item` in `project_items` (`projects.rs`), in the "General" section or a new one, drawn with `project_setting` if the host keeps it. The search doesn't cover a project's page, only the list.
 
-**A shortcut** appears by itself once registered ([`keymap`](keymap.md)); a new group also needs its place in `keyboard::GROUPS`, or it goes last. A theme appears by itself too, in `theme_row` ([`theme`](theme.md)).
+**A shortcut** appears by itself once registered ([`keymap`](keymap.md)); a new group also needs its place in `keyboard::GROUPS`, or it goes last. A theme appears by itself too, in `gallery` ([`theme`](theme.md)).
 
 **Something about agents**: `settings_items` in `providers.rs`; it shows both in an expanded agent and in search. The data is the host's `HarnessInfo` ([`protocol`](protocol.md)); see [`host`](host.md) for what fills it.
 
@@ -77,4 +80,4 @@ A device setting isn't in `SyncedSettings`, so it can't use `switch_row`; see `l
 
 ## Tests
 
-None. Check it in the app.
+`cargo test -p settings_ui` drops folders on the `FolderBrowser` (`tests/folder_browser.rs`). Check the rest in the app.

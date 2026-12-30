@@ -1,11 +1,11 @@
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Duration};
 
 use computer_use::{Action, Open, Opened, Report, Screenshot, Window};
 use identity::Identity;
 use mcp::{ApprovalAsk, Backend, Device, McpFuture, NewThread, Origin, SecretAsk, ShownImage};
 use protocol::{
-    ActionRequest, ApprovalDecision, Command, ContentBlock, EndReason, FileRoot, HostEvent,
-    HostState, RunConfig, SecretRequest, Seq, SessionId, Thread, ThreadEvent, ThreadId,
+    ActionRequest, ApprovalDecision, Command, ContentBlock, EndReason, FileRoot, HarnessId,
+    HostEvent, HostState, RunConfig, SecretRequest, Seq, SessionId, Thread, ThreadEvent, ThreadId,
     ThreadState, ThreadStatus, Timestamp,
 };
 use tokio::sync::broadcast::error::RecvError;
@@ -402,6 +402,13 @@ impl Backend for McpBackend {
     fn state(&self) -> McpFuture<Option<HostState>> {
         let core = self.core.clone();
         Box::pin(async move { core.with(|core| core.snapshot()).await.ok() })
+    }
+
+    fn harnesses_off(&self) -> McpFuture<HashSet<HarnessId>> {
+        let core = self.core.clone();
+        Box::pin(
+            async move { (core.with(|core| core.harnesses_off.clone()).await).unwrap_or_default() },
+        )
     }
 
     // Reading doesn't start an owner: one that's running has the live state, otherwise the
@@ -1310,7 +1317,7 @@ mod tests {
         };
         let checkbox = element("Agree");
         let click = || Action::Click {
-            on: computer_use::Place::Element(checkbox.clone()),
+            on: computer_use::Place::Element(checkbox.clone().into()),
             tap: computer_use::Tap::Single,
         };
         let report = (d.backend.use_window(d.origin, vec![click()]).await).unwrap();
@@ -1318,7 +1325,7 @@ mod tests {
         assert_eq!(report.apps, [FIXTURE_APP]);
         assert!(!report.changes.is_empty());
 
-        let into = computer_use::Target::Element(checkbox.clone());
+        let into = computer_use::Target::Element(checkbox.clone().into());
         let press = match cfg!(windows) {
             true => Action::Press {
                 into,
@@ -1326,7 +1333,7 @@ mod tests {
             },
             // A Mac's checkboxes take no keys, unless the person has turned that on.
             false => Action::Type {
-                into: computer_use::Target::Element(element("\"Name\"")),
+                into: computer_use::Target::Element(element("\"Name\"").into()),
                 text: "Ada".into(),
             },
         };

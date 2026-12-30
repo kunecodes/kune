@@ -1,7 +1,7 @@
 use base64::{Engine, prelude::BASE64_STANDARD};
 use computer_use::{
-    Action, Direction, How, Keys, Open, Opened, Place, Report, Screenshot, Spot, Stop, Tap, Target,
-    Window,
+    Action, Direction, Element, How, Keys, Open, Opened, Place, Report, Screenshot, Spot, Stop,
+    Tap, Target, Window,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,8 +25,9 @@ pub(crate) const TOOLS: &[Tool] = &[
     Tool {
         name: "open_app",
         description: "Opens an installed app behind the user's windows and answers with its \
-            windows. If it has some open already, it only tells you those, and if they're all \
-            minimized, it restores one. Terminals can't be opened.",
+            windows, and with what's in it if there's one, as `read_window` would. If it has some \
+            open already, it only tells you those, and if they're all minimized, it restores one. \
+            Terminals can't be opened.",
         input_schema: open_app_schema,
         read_only: false,
     },
@@ -56,7 +57,13 @@ pub(crate) const TOOLS: &[Tool] = &[
             editors, give a position in your latest picture of the window; the answer then has a \
             new one. Does the actions in order, stops at the first that fails, and \
             answers with what changed: ~ for changed elements, + for new ones, - for gone ones. \
-            Put every step you're already sure of in one call, like all fields of a form, and read \
+            Put every step you can foresee in one call, as each call takes longer than all its \
+            steps: all fields of a form, or a menu and the item in it. Don't stop to \
+            look at a menu or page when you know what you'll click in it: what an earlier step opens or \
+            makes anew goes by window and name instead of a ref, and is waited for, so this picks from a \
+            menu in one call: [{\"do\": \"click\", \"element\": \"e4\"}, {\"do\": \"click\", \"window\": 7, \
+            \"name\": \"Save as\"}]. No wait_for is needed between those; it's for loading that takes \
+            seconds. Read \
             the window again only when the answer isn't enough. Before something that can't be \
             undone or that others will see, like sending, buying or deleting, call \
             `request_approval`, unless the user asked for exactly that.",
@@ -107,7 +114,7 @@ fn use_window_schema() -> Value {
                             "type": "string",
                             "enum": [
                                 "click", "double_click", "right_click", "drag", "scroll",
-                                "set_text", "type", "press",
+                                "set_text", "type", "press", "wait_for", "wait_gone",
                             ],
                         },
                         "element": {
@@ -116,9 +123,16 @@ fn use_window_schema() -> Value {
                         },
                         "window": {
                             "type": "integer",
-                            "description": "Instead of an element. With x and y, for the clicks \
-                                and scroll: that position. For type and press: whatever has the \
+                            "description": "Instead of an element. With name: the element \
+                                called that. With x and y, for the clicks \
+                                and scroll: that position. Alone, for type and press: whatever has the \
                                 focus in this window, or in its open dialog.",
+                        },
+                        "name": {
+                            "type": "string",
+                            "description": "With window, instead of a ref: all of what an element \
+                                is called, like Save as. It gets 2 seconds to show after the \
+                                step before.",
                         },
                         "x": {
                             "type": "integer",
@@ -148,7 +162,9 @@ fn use_window_schema() -> Value {
                         "text": {
                             "type": "string",
                             "description": "For set_text: replaces all of the field's text. For type: goes in at \
-                                the caret, and line breaks press enter, which sends in many chats.",
+                                the caret, and line breaks press enter, which sends in many chats. \
+                                For wait_for and wait_gone, with window: part of a name or value \
+                                that has to show there, or be gone, within 5 seconds.",
                         },
                         "direction": {
                             "type": "string",
@@ -196,7 +212,8 @@ enum Step {
         points: Option<Vec<(u32, u32)>>,
     },
     SetText {
-        element: String,
+        #[serde(flatten)]
+        field: Which,
         text: String,
     },
     Scroll {
@@ -205,21 +222,48 @@ enum Step {
         direction: Way,
     },
     Type {
-        element: Option<String>,
-        window: Option<u32>,
+        #[serde(flatten)]
+        into: Which,
         text: String,
     },
     Press {
-        element: Option<String>,
-        window: Option<u32>,
+        #[serde(flatten)]
+        into: Which,
         keys: String,
+    },
+    WaitFor {
+        window: u32,
+        text: String,
+    },
+    WaitGone {
+        window: u32,
+        text: String,
     },
 }
 
 #[derive(Deserialize)]
-struct Where {
+struct Which {
     element: Option<String>,
     window: Option<u32>,
+    name: Option<String>,
+}
+
+impl Which {
+    fn element(self) -> Option<Element> {
+        match (self.element, self.window, self.name) {
+            (Some(reference), _, None) => Some(Element::Ref(reference)),
+            (None, Some(window), Some(name)) if !name.trim().is_empty() => {
+                Some(Element::Named { window, name })
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct Where {
+    #[serde(flatten)]
+    which: Which,
     x: Option<u32>,
     y: Option<u32>,
 }
@@ -228,14 +272,24 @@ impl TryFrom<Where> for Place {
     type Error = String;
 
     fn try_from(at: Where) -> Result<Self, String> {
-        match (at.element, at.window, at.x, at.y) {
-            (Some(element), _, None, None) => Ok(Self::Element(element)),
-            (None, Some(window), Some(x), Some(y)) => Ok(Self::Spot(Spot { window, x, y })),
-            _ => Err(
-                "invalid argument actions: clicks and scroll need an element, or a window, x and y"
-                    .into(),
-            ),
-        }
+        let place = match (&at.which, at.x, at.y) {
+            (_, None, None) => at.which.element().map(Self::Element),
+            (
+                &Which {
+                    element: None,
+                    window: Some(window),
+                    name: None,
+                },
+                Some(x),
+                Some(y),
+            ) => Some(Self::Spot(Spot { window, x, y })),
+            _ => None,
+        };
+        place.ok_or_else(|| {
+            "invalid argument actions: clicks and scroll need an element, a window and name, or a \
+             window, x and y"
+                .into()
+        })
     }
 }
 
@@ -248,11 +302,25 @@ enum Way {
     Right,
 }
 
-fn target(element: Option<String>, window: Option<u32>) -> Result<Target, String> {
-    match (element, window) {
-        (Some(element), None) => Ok(Target::Element(element)),
-        (None, Some(window)) => Ok(Target::Window(window)),
-        _ => Err("invalid argument actions: type and press need an element or a window".into()),
+fn target(into: Which) -> Result<Target, String> {
+    let target = match into {
+        Which {
+            element: None,
+            window: Some(window),
+            name: None,
+        } => Some(Target::Window(window)),
+        into => into.element().map(Target::Element),
+    };
+    target.ok_or_else(|| {
+        "invalid argument actions: type and press need an element, a window, or a window and name"
+            .into()
+    })
+}
+
+fn wait(window: u32, text: String, gone: bool) -> Result<Action, String> {
+    match text.trim().is_empty() {
+        true => Err("invalid argument actions: there's no text to wait for".into()),
+        false => Ok(Action::Wait { window, text, gone }),
     }
 }
 
@@ -300,21 +368,20 @@ impl TryFrom<Step> for Action {
                     through: spots,
                 }
             }
-            Step::SetText { element, text } => Self::SetText { element, text },
-            Step::Type {
-                element,
-                window,
-                text,
-            } => Self::Type {
-                into: target(element, window)?,
+            Step::SetText { field, text } => Self::SetText {
+                element: field.element().ok_or(
+                    "invalid argument actions: set_text needs an element, or a window and name",
+                )?,
                 text,
             },
-            Step::Press {
-                element,
-                window,
-                keys,
-            } => Self::Press {
-                into: target(element, window)?,
+            Step::WaitFor { window, text } => wait(window, text, false)?,
+            Step::WaitGone { window, text } => wait(window, text, true)?,
+            Step::Type { into, text } => Self::Type {
+                into: target(into)?,
+                text,
+            },
+            Step::Press { into, keys } => Self::Press {
+                into: target(into)?,
                 keys: Keys::parse(&keys)
                     .map_err(|error| format!("invalid argument actions: {error}"))?,
             },
@@ -431,6 +498,10 @@ fn opened(opened: &Opened) -> String {
     };
     let mut lines = vec![format!("App: {}", opened.app), how.into()];
     lines.extend(opened.windows.iter().map(line));
+    if let Some(outline) = &opened.outline {
+        lines.push("It shows:".into());
+        lines.push(outline.trim_end().into());
+    }
     lines.join("\n")
 }
 

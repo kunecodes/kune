@@ -61,6 +61,8 @@ pub(super) struct Parser {
     held: Option<ResultLine>,
     // The conversation this one goes on from, which can have a goal already.
     continues: Option<String>,
+    // Claude puts a price on any model, also on one that isn't Anthropic's.
+    priced: bool,
 }
 
 // A `/goal clear` of Kune's own: it isn't shown, and its `result` ends no turn.
@@ -139,7 +141,15 @@ impl Parser {
             just_checked: false,
             held: None,
             continues: None,
+            priced: true,
         }
+    }
+
+    // On another provider's model, with this much context.
+    pub fn on_endpoint(mut self, context: Option<u64>) -> Self {
+        self.priced = false;
+        self.context.window_tokens = context;
+        self
     }
 
     pub fn continuing(mut self, conversation: Option<String>) -> Self {
@@ -1011,10 +1021,27 @@ impl Parser {
         }
     }
 
+    // Ends the turn, if there is one, with this error: Claude couldn't be started for it.
+    pub fn fail(&mut self, message: String) -> Actions {
+        let mut actions = Actions::default();
+        let Some(turn) = self.turn.take() else {
+            return actions;
+        };
+        let error = self.item(turn.id, ItemStatus::Failed, ItemKind::Error { message });
+        actions.event(ThreadEvent::ItemCompleted(error));
+        actions.event(ThreadEvent::TurnCompleted {
+            turn_id: turn.id,
+            outcome: TurnOutcome::Failed,
+            usage: Usage::default(),
+            at: Timestamp::now(),
+        });
+        actions
+    }
+
     // This turn's share of the cumulative `total_cost_usd`. A resumed process starts from the
     // earlier total, so the first baseline comes from the cost since the last result.
     fn turn_cost(&mut self, result: &ResultLine) -> Option<f64> {
-        let total = result.total_cost_usd?;
+        let total = result.total_cost_usd.filter(|_| self.priced)?;
         let previous = self.cost_total.unwrap_or_else(|| {
             let since: Option<f64> = result
                 .model_usage_since_last_result

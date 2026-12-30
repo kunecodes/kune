@@ -77,7 +77,7 @@ pub fn parse_document(source: &str) -> Vec<Section> {
     }
     for section in &mut sections {
         let block = std::slice::from_mut(&mut section.block);
-        highlight(block, &mut 0, &mut HashMap::new(), true);
+        highlight(block, &mut 0, &mut HashMap::new(), true, None);
     }
     sections
 }

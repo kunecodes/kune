@@ -35,8 +35,8 @@ use crate::{
     CONTEXT, Collapse, Confirm, Expand, SelectNext, SelectPrev,
     list::{Entry, Key, ListState, MOTION, Slot, progress},
     model::{
-        Group, HostInfo, Item, Model, Place, Row, Rows, Section, SectionId, Signal, Target,
-        ThreadInfo, View,
+        Fold, Group, HostInfo, Item, Model, Place, Row, Rows, Section, SectionId, Signal, Target,
+        ThreadInfo, Toggled, View,
     },
     row::{
         self, DragPreview, GroupView, HostView, ProjectView, RowView, ThreadView, chevron, icon_box,
@@ -95,11 +95,6 @@ fn host_of(row: Row) -> Option<DeviceId> {
         Row::Thread(id) => Some(id.host),
         Row::Group(_) | Row::Draft(_) | Row::More(_) => None,
     }
-}
-
-// Whether the row moves when `dragged` does: a project takes its threads along.
-fn moves_with(key: Key, dragged: Row) -> bool {
-    key.1 == dragged || matches!(dragged, Row::Project(id) if key.0 == Place::Project(id))
 }
 
 fn refs<T: std::str::FromStr>(texts: &[String]) -> Vec<T> {
@@ -203,6 +198,7 @@ pub struct Sidebar {
     // What the list was last drawn by: another grouping is another list, with nothing to animate.
     group_by: SidebarGroupBy,
     open: HashMap<Row, bool>,
+    folds: HashMap<ThreadRef, Toggled>,
     expanded: HashSet<Place>,
     selected: Option<Row>,
     reveal: Option<Row>,
@@ -271,6 +267,7 @@ impl Sidebar {
             drafts,
             group_by: cx.settings().sidebar_group_by,
             open: HashMap::new(),
+            folds: HashMap::new(),
             expanded: HashSet::new(),
             selected: active_row(&workspace, cx),
             reveal: None,
@@ -306,6 +303,7 @@ impl Sidebar {
         self.expanded
             .retain(|place| host_of(Row::More(*place)).is_none_or(|host| known(&host)));
         self.pending_pins.retain(|thread, _| known(&thread.host));
+        self.folds.retain(|thread, _| known(&thread.host));
         for client in &clients {
             let host = client.host_id();
             if self.host_subscriptions.contains_key(&host) {
@@ -337,6 +335,13 @@ impl Sidebar {
             |id| (self.thread(id, cx)).is_none_or(|thread| thread.status == ThreadStatus::Running);
         if self.lingering.is_some_and(worked) {
             self.lingering = None;
+        }
+        if !self.folds.is_empty() {
+            let model = self.saved_model(cx);
+            let families = model.families();
+            self.folds.retain(|id, toggled| {
+                (families.get(id)).is_some_and(|family| family.working() == toggled.working)
+            });
         }
         cx.notify();
     }
@@ -466,6 +471,7 @@ impl Sidebar {
                     ThreadInfo {
                         id,
                         project: client.project_ref(thread.project_id),
+                        parent: thread.parent.map(|parent| client.thread_ref(parent)),
                         status: store.status(thread),
                         // The one on screen is being read.
                         unread: thread.unread && active != Some(Row::Thread(id)),
@@ -505,6 +511,7 @@ impl Sidebar {
         f(&View {
             group_by: cx.settings().sidebar_group_by,
             open: &self.open,
+            folds: &self.folds,
             offline: &offline,
             expanded: &self.expanded,
             active: active_row(&Workspace::global(cx), cx),
@@ -717,7 +724,10 @@ impl Sidebar {
 
     fn parent(&self, row: Row, cx: &App) -> Option<Row> {
         let rows = self.rows(cx).items;
-        let place = rows.iter().find(|item| item.row == row)?.place;
+        let Item { place, lead, .. } = *rows.iter().find(|item| item.row == row)?;
+        if let Some(lead) = lead {
+            return Some(Row::Thread(lead));
+        }
         let projects = Row::Group(Group::Projects);
         match (row, place) {
             (Row::Thread(_) | Row::More(_), Place::Project(id)) => Some(Row::Project(id)),
@@ -742,6 +752,9 @@ impl Sidebar {
             Row::Group(_) | Row::Host(_) | Row::Project(_) if self.is_open(row, cx) => {
                 self.set_open(row, false, cx)
             }
+            Row::Thread(id) if self.fold(id, cx).is_some_and(|fold| fold.open) => {
+                self.set_fold(id, false, cx)
+            }
             Row::More(place) if self.expanded.contains(&place) => {
                 self.set_expanded(place, false, cx)
             }
@@ -758,6 +771,7 @@ impl Sidebar {
             Some(row @ (Row::Group(_) | Row::Host(_) | Row::Project(_))) => {
                 self.set_open(row, true, cx)
             }
+            Some(Row::Thread(id)) => self.set_fold(id, true, cx),
             Some(Row::More(place)) if !self.expanded.contains(&place) => {
                 self.set_expanded(place, true, cx)
             }
@@ -768,6 +782,18 @@ impl Sidebar {
     fn set_open(&mut self, row: Row, open: bool, cx: &mut Context<Self>) {
         self.open.insert(row, open);
         cx.notify();
+    }
+
+    fn fold(&self, id: ThreadRef, cx: &App) -> Option<Fold> {
+        let rows = self.rows(cx).items;
+        (rows.iter().find(|item| item.row == Row::Thread(id)))?.fold
+    }
+
+    fn set_fold(&mut self, id: ThreadRef, open: bool, cx: &mut Context<Self>) {
+        if let Some(Fold { working, .. }) = self.fold(id, cx) {
+            self.folds.insert(id, Toggled { open, working });
+            cx.notify();
+        }
     }
 
     fn set_expanded(&mut self, place: Place, expanded: bool, cx: &mut Context<Self>) {
@@ -990,7 +1016,7 @@ impl Sidebar {
     }
 
     fn start_drag(&mut self, row: Row, grab: Pixels, window: &Window) -> Vec<RowView> {
-        let dragged = || (self.list.entries().iter()).filter(|entry| moves_with(entry.key, row));
+        let dragged = || (self.list.entries().iter()).filter(|entry| entry.moves_with(row));
         let height = dragged().map(|entry| entry.height).sum();
         let views: Vec<RowView> = (dragged().take(PREVIEW_ROWS))
             .map(|entry| entry.view.clone())
@@ -1095,12 +1121,15 @@ impl Sidebar {
             .filter_map(|item| {
                 let key = (item.place, item.row);
                 let view = self.row_view(item, &model, &threads, cx)?;
-                Some(Entry {
+                let mut entry = Entry {
                     key,
+                    lead: item.lead,
                     height: view.height(),
                     view,
-                    held: drag.is_some_and(|drag| moves_with(key, drag.row)),
-                })
+                    held: false,
+                };
+                entry.held = drag.is_some_and(|drag| entry.moves_with(drag.row));
+                Some(entry)
             })
             .collect()
     }
@@ -1159,10 +1188,7 @@ impl Sidebar {
                 signal: item.signal,
                 online: online(&Client::for_host(id.host, cx)?, cx),
             }),
-            Row::Thread(id) => {
-                let nested = matches!(item.place, Place::Project(_));
-                RowView::Thread(self.thread_view(threads.get(&id)?, nested, cx)?)
-            }
+            Row::Thread(id) => RowView::Thread(self.thread_view(threads.get(&id)?, item, cx)?),
             Row::Draft(id) => RowView::Thread(self.draft_view(id, cx)?),
             Row::More(place) => RowView::More {
                 label: match self.expanded.contains(&place) {
@@ -1174,32 +1200,43 @@ impl Sidebar {
         })
     }
 
-    fn thread_view(&self, info: &ThreadInfo, nested: bool, cx: &App) -> Option<ThreadView> {
+    fn thread_view(&self, info: &ThreadInfo, item: &Item, cx: &App) -> Option<ThreadView> {
+        let nested = matches!(item.place, Place::Project(_));
+        let under = item.lead.is_some();
         let client = Client::for_host(info.id.host, cx)?;
         let thread = self.thread(info.id, cx)?;
         let project: SharedString = self.project(info.project, cx)?.name.into();
         let settings = cx.settings();
         let now = Timestamp::now();
+        // Folded, it stands for the ones under it too.
+        let updated_at = match item.fold {
+            Some(fold) if !fold.open => fold.updated_at,
+            _ => thread.updated_at,
+        };
         let time = match &thread.hidden {
             Some(Hidden::Until { at }) if info.hidden => {
                 Some(format!("{} left", relative_time(now.0, at.0)))
             }
             Some(_) if info.hidden => Some("until reply".to_owned()),
-            _ => (settings.sidebar_show_time).then(|| relative_time(thread.updated_at.0, now.0)),
+            _ => (settings.sidebar_show_time).then(|| relative_time(updated_at.0, now.0)),
         };
         Some(ThreadView {
             title: thread.title.into(),
-            second_line: (settings.sidebar_show_project && !nested).then(|| project.clone()),
+            second_line: (settings.sidebar_show_project && !nested && !under)
+                .then(|| project.clone()),
             project,
             icon: project_icon::image(info.project, cx),
             harness: thread.harness,
             nested,
+            under,
+            fold: item.fold,
+            show_count: settings.sidebar_show_count,
             time: time.map(Into::into),
-            signal: info.signal(),
+            signal: item.signal,
             signal_shown: 1.,
             muted: thread.muted,
             draft: info.draft,
-            remote: !nested && !client.is_local(),
+            remote: !nested && !under && !client.is_local(),
             online: online(&client, cx),
         })
     }
@@ -1215,6 +1252,9 @@ impl Sidebar {
             icon: project_icon::image(draft.project, cx),
             harness: draft.harness,
             nested: false,
+            under: false,
+            fold: None,
+            show_count: false,
             time: None,
             signal: None,
             signal_shown: 1.,
@@ -1243,7 +1283,7 @@ impl Sidebar {
             .take_if(|settle| now.saturating_sub(settle.since) >= MOTION);
         let settling = self.settle.as_ref().and_then(|settle| {
             let place = (self.list.entries().iter())
-                .find(|entry| moves_with(entry.key, settle.row))
+                .find(|entry| entry.moves_with(settle.row))
                 .and_then(|entry| self.list.top_of(entry.key.1))?;
             let left = 1. - progress(now, settle.since);
             Some((settle.row, (settle.from - place) * left))
@@ -1260,7 +1300,7 @@ impl Sidebar {
         let rows: Vec<AnyElement> = (slots.iter())
             .map(|slot| {
                 let offset = settling
-                    .filter(|(row, _)| !slot.gone && moves_with(slot.entry.key, *row))
+                    .filter(|(row, _)| !slot.gone && slot.entry.moves_with(*row))
                     .map(|(_, offset)| px(offset));
                 let element = self.slot(slot, offset, &colors, cx);
                 let mut hasher = DefaultHasher::new();
@@ -1344,6 +1384,7 @@ impl Sidebar {
             view,
             height,
             held,
+            ..
         } = &slot.entry;
         let content = match (held, slot.gone) {
             (true, _) => None,
@@ -1573,7 +1614,7 @@ impl Sidebar {
         };
         if let Some(input) = self.rename_input(Named::Thread(id)) {
             let input = div().flex_1().min_w_0().child(input).into_any_element();
-            return base.children(row::thread_content(view, input, None, cx));
+            return base.children(row::thread_content(view, input, None, None, cx));
         }
         let title = Wipe::new(row_id("title", row), view.title.clone())
             .size(TextSize::Small)
@@ -1582,6 +1623,16 @@ impl Sidebar {
         let title = div().min_w_0().child(title).into_any_element();
         let hovered = self.hovered == Some(key) && self.drag.is_none() && view.online;
         let actions = hovered.then(|| self.quick_actions(id, view, cx)).flatten();
+        let fold = row::thread_fold(view, hovered).map(|fold| {
+            let open = view.fold.is_some_and(|fold| fold.open);
+            let fold = (fold.id(row_id("fold", row)).h_full())
+                .debug_selector(|| format!("fold {id:?}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.set_fold(id, !open, cx);
+                }));
+            self.controls(true, fold).into_any_element()
+        });
         let put_away = matches!(place, Place::Group(Group::Hidden | Group::Done));
         let base = base
             .with_hover_card(thread_card(id, view.icon.clone()))
@@ -1597,7 +1648,7 @@ impl Sidebar {
                     this.open_thread(id, true, false, window, cx);
                 }
             }))
-            .children(row::thread_content(view, title, actions, cx));
+            .children(row::thread_content(view, title, fold, actions, cx));
         match view.online && !put_away {
             true => self.draggable(base, row, cx),
             false => base,
@@ -1656,7 +1707,7 @@ impl Sidebar {
                     this.open_draft(id, true, window, cx);
                 }
             }))
-            .children(row::thread_content(view, title, discard, cx))
+            .children(row::thread_content(view, title, None, discard, cx))
     }
 
     fn quick_actions(
@@ -1671,7 +1722,7 @@ impl Sidebar {
         let working = matches!(view.signal, Some(Signal::Running | Signal::Waiting));
         let (pin, read, done) = (
             settings.sidebar_pin_action && !is_done,
-            settings.sidebar_read_action && view.signal == Some(Signal::Unread),
+            settings.sidebar_read_action && view.signal == Some(Signal::Unread) && thread.unread,
             // It would stop the agent.
             settings.sidebar_done_action && !working,
         );

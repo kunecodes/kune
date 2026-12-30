@@ -95,7 +95,7 @@ fn types_in(control: &str) {
     let field = (outline.lines().find(|line| line.contains("Notes")))
         .and_then(|line| line.split_once('[')?.1.split([' ', ']']).next())
         .unwrap_or_else(|| panic!("no field in {outline}"));
-    let field = || Target::Element(field.to_owned());
+    let field = || Target::Element(field.to_owned().into());
     let press = |into, keys| Action::Press {
         into,
         keys: Keys::parse(keys).unwrap(),

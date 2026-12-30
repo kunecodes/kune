@@ -1,0 +1,8 @@
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"_meta":{"clientType":"extension"}}}
+{"jsonrpc":"2.0","id":1,"method":"authenticate","params":{"methodId":"cached_token","_meta":{"headless":true}}}
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"C:\\repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"9a056c41-83c6-4572-9d9a-0ed7e6c6b264","configId":"model","value":"grok-4.5"}}
+{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"9a056c41-83c6-4572-9d9a-0ed7e6c6b264","configId":"reasoning_effort","value":"low"}}
+{"jsonrpc":"2.0","id":5,"method":"session/set_config_option","params":{"sessionId":"9a056c41-83c6-4572-9d9a-0ed7e6c6b264","configId":"fast","value":"false"}}
+{"jsonrpc":"2.0","id":6,"method":"session/prompt","params":{"sessionId":"9a056c41-83c6-4572-9d9a-0ed7e6c6b264","prompt":[{"type":"text","text":"Is 391 prime? Think it through, then run `git status --short`, then answer yes or no."}]}}
+{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}

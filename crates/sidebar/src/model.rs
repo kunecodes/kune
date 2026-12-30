@@ -60,6 +60,8 @@ pub(crate) enum Signal {
 pub(crate) struct ThreadInfo {
     pub id: ThreadRef,
     pub project: ProjectRef,
+    // The thread whose agent started it.
+    pub parent: Option<ThreadRef>,
     pub status: ThreadStatus,
     pub unread: bool,
     // Was unread when it was opened: it keeps its place until another thread is.
@@ -83,6 +85,10 @@ impl ThreadInfo {
         }
     }
 
+    pub fn is_working(&self) -> bool {
+        matches!(self.signal(), Some(Signal::Running | Signal::Waiting))
+    }
+
     fn group(&self) -> Group {
         match self.status {
             _ if self.done => Group::Done,
@@ -92,6 +98,73 @@ impl ThreadInfo {
             _ => Group::Recent,
         }
     }
+}
+
+// A thread and the ones its agent started, which show under it. They're listed as one.
+#[derive(Clone, Debug)]
+pub(crate) struct Family<'a> {
+    pub lead: &'a ThreadInfo,
+    // In the order they were started, so they stay put while they work.
+    pub kids: Vec<&'a ThreadInfo>,
+}
+
+impl<'a> Family<'a> {
+    pub fn members(&self) -> impl Iterator<Item = &'a ThreadInfo> {
+        std::iter::once(self.lead).chain(self.kids.iter().copied())
+    }
+
+    pub fn working(&self) -> bool {
+        self.kids.iter().any(|kid| kid.is_working())
+    }
+
+    // A kid's failure went to the agent that started it, so it shows on its own row only.
+    fn signal(&self) -> Option<Signal> {
+        let kids = (self.kids.iter())
+            .filter_map(|kid| kid.signal())
+            .filter(|signal| *signal != Signal::Failed);
+        self.lead.signal().into_iter().chain(kids).max()
+    }
+
+    fn group(&self) -> Group {
+        [Group::Unread, Group::Running]
+            .into_iter()
+            .find(|group| self.members().any(|thread| thread.group() == *group))
+            .unwrap_or_else(|| self.lead.group())
+    }
+
+    fn updated_at(&self) -> Timestamp {
+        let kids = self.kids.iter().map(|kid| kid.updated_at);
+        kids.fold(self.lead.updated_at, Timestamp::max)
+    }
+
+    fn fold(&self, view: &View) -> Option<Fold> {
+        let open = || match view.folds.get(&self.lead.id) {
+            Some(toggled) => toggled.open,
+            None => self.kids.iter().any(|kid| view.stands_out(kid)),
+        };
+        (!self.kids.is_empty()).then(|| Fold {
+            open: open(),
+            working: self.working(),
+            count: self.kids.len(),
+            updated_at: self.updated_at(),
+        })
+    }
+}
+
+// What's under a thread.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Fold {
+    pub open: bool,
+    pub working: bool,
+    pub count: usize,
+    pub updated_at: Timestamp,
+}
+
+// The user opened or closed a fold. It holds until its threads start or stop working.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Toggled {
+    pub open: bool,
+    pub working: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -131,6 +204,7 @@ pub(crate) struct View<'a> {
     pub group_by: SidebarGroupBy,
     // What the user opened or closed; the rest is as `is_open` says.
     pub open: &'a HashMap<Row, bool>,
+    pub folds: &'a HashMap<ThreadRef, Toggled>,
     pub offline: &'a HashSet<DeviceId>,
     pub expanded: &'a HashSet<Place>,
     pub active: Option<Row>,
@@ -145,13 +219,24 @@ impl View<'_> {
             _ => true,
         })
     }
+
+    // Shows whatever the limit or the fold it's in.
+    fn stands_out(&self, thread: &ThreadInfo) -> bool {
+        self.active == Some(Row::Thread(thread.id))
+            || thread.draft
+            || !matches!(thread.group(), Group::Recent | Group::Done)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) struct Item {
     pub place: Place,
     pub row: Row,
-    // Threads in a group or project, or ones a "show more" stands for.
+    // The thread it shows under.
+    pub lead: Option<ThreadRef>,
+    pub fold: Option<Fold>,
+    // Threads in a group or project, or ones a "show more" stands for; without the ones under
+    // others.
     pub count: usize,
     pub signal: Option<Signal>,
     // The header that holds the view menu.
@@ -165,68 +250,86 @@ pub(crate) struct Rows {
     pub first_hidden: Option<ThreadRef>,
 }
 
-impl Rows {
-    fn push(&mut self, place: Place, row: Row) {
-        self.items.push(Item {
+impl Item {
+    fn new(place: Place, row: Row) -> Self {
+        Self {
             place,
             row,
+            lead: None,
+            fold: None,
             count: 0,
             signal: None,
             menu: false,
-        });
+        }
     }
+}
 
-    fn header(&mut self, place: Place, row: Row, threads: &[&ThreadInfo], view: &View) -> bool {
+impl Rows {
+    fn header(&mut self, place: Place, row: Row, families: &[&Family], view: &View) -> bool {
         let open = view.is_open(row);
         self.items.push(Item {
-            place,
-            row,
-            count: threads.len(),
+            count: families.len(),
             signal: match open {
                 true => None,
-                false => threads.iter().filter_map(|thread| thread.signal()).max(),
+                false => families.iter().filter_map(|family| family.signal()).max(),
             },
-            menu: false,
+            ..Item::new(place, row)
         });
         open
     }
 
-    fn group(&mut self, group: Group, threads: &[&ThreadInfo], limit: usize, view: &View) {
+    fn group(&mut self, group: Group, families: &[&Family], limit: usize, view: &View) {
         let place = Place::Group(group);
-        if self.header(place, Row::Group(group), threads, view) {
-            self.threads(place, threads, limit, view);
+        if self.header(place, Row::Group(group), families, view) {
+            self.families(place, families, limit, view);
         }
     }
 
-    fn threads(&mut self, place: Place, threads: &[&ThreadInfo], limit: usize, view: &View) {
+    fn families(&mut self, place: Place, families: &[&Family], limit: usize, view: &View) {
         let expanded = view.expanded.contains(&place);
         let more = Row::More(place);
         let mut left_out = 0;
-        for (ix, thread) in threads.iter().enumerate() {
-            let row = Row::Thread(thread.id);
+        for (ix, family) in families.iter().enumerate() {
+            let selected = |thread: &ThreadInfo| view.selected == Some(Row::Thread(thread.id));
             let keep = ix < limit
-                || Some(row) == view.active
-                || (!expanded && Some(row) == view.selected)
-                || thread.draft
-                || !matches!(thread.group(), Group::Recent | Group::Done);
+                || (family.members())
+                    .any(|thread| view.stands_out(thread) || (!expanded && selected(thread)));
             if !keep {
                 if left_out == 0 && view.selected == Some(more) {
-                    self.first_hidden = Some(thread.id);
+                    self.first_hidden = Some(family.lead.id);
                 }
                 left_out += 1;
             }
             if keep || expanded {
-                self.push(place, row);
+                self.family(place, family, view);
             }
         }
         if left_out > 0 {
             self.items.push(Item {
-                place,
-                row: more,
                 count: left_out,
-                signal: None,
-                menu: false,
+                ..Item::new(place, more)
             });
+        }
+    }
+
+    fn family(&mut self, place: Place, family: &Family, view: &View) {
+        let lead = family.lead;
+        let fold = family.fold(view);
+        let open = fold.is_some_and(|fold| fold.open);
+        self.items.push(Item {
+            fold,
+            signal: match open {
+                true => lead.signal(),
+                false => family.signal(),
+            },
+            ..Item::new(place, Row::Thread(lead.id))
+        });
+        if open {
+            self.items.extend(family.kids.iter().map(|kid| Item {
+                lead: Some(lead.id),
+                signal: kid.signal(),
+                ..Item::new(place, Row::Thread(kid.id))
+            }));
         }
     }
 }
@@ -262,6 +365,43 @@ impl Model {
             .collect()
     }
 
+    // The thread it shows under. One in another place than the thread that started it, because the
+    // user put it there or is done with only one of them, stands by itself.
+    fn lead_of<'a>(
+        &self,
+        thread: &ThreadInfo,
+        threads: &HashMap<ThreadRef, &'a ThreadInfo>,
+    ) -> Option<&'a ThreadInfo> {
+        let lead = *threads.get(&thread.parent?)?;
+        let put_away = thread.done || thread.hidden;
+        let placed = thread.pinned_at.is_some() || self.section_of(thread.id).is_some();
+        let together = lead.parent.is_none()
+            && thread.done == lead.done
+            && (lead.hidden || !thread.hidden)
+            && (put_away || !placed);
+        together.then_some(lead)
+    }
+
+    // By the thread they're under.
+    pub fn families(&self) -> HashMap<ThreadRef, Family<'_>> {
+        let by_id = self.by_id();
+        let mut families: HashMap<ThreadRef, Family> = HashMap::new();
+        for thread in &self.threads {
+            let lead = self.lead_of(thread, &by_id);
+            let family = (families.entry(lead.unwrap_or(thread).id)).or_insert_with(|| Family {
+                lead: lead.unwrap_or(thread),
+                kids: Vec::new(),
+            });
+            if lead.is_some() {
+                family.kids.push(thread);
+            }
+        }
+        for family in families.values_mut() {
+            family.kids.sort_by_key(|kid| kid.id);
+        }
+        families
+    }
+
     pub fn section_of(&self, thread: ThreadRef) -> Option<SectionId> {
         (self.sections.iter())
             .find(|section| section.threads.contains(&thread))
@@ -282,53 +422,55 @@ impl Model {
     pub fn rows(&self, view: &View) -> Rows {
         let mut rows = Rows::default();
         let by_id = self.by_id();
+        let families = self.families();
+        let of = |threads: Vec<&ThreadInfo>| -> Vec<&Family> {
+            (threads.iter())
+                .filter_map(|thread| families.get(&thread.id))
+                .collect()
+        };
         let no_limit = usize::MAX;
 
-        let pinned = self.pinned();
+        let pinned = of(self.pinned());
         if !pinned.is_empty() {
             rows.group(Group::Pinned, &pinned, no_limit, view);
         }
         let mut placed: HashSet<ThreadRef> = HashSet::new();
         for section in &self.sections {
-            let threads = Self::in_section(section, &by_id);
-            placed.extend(threads.iter().map(|thread| thread.id));
+            let threads = of(Self::in_section(section, &by_id));
+            placed.extend(threads.iter().map(|family| family.lead.id));
             rows.group(Group::Section(section.id), &threads, no_limit, view);
         }
         if !self.drafts.is_empty() {
             let (place, header) = (Place::Group(Group::Drafts), Row::Group(Group::Drafts));
             rows.items.push(Item {
-                place,
-                row: header,
                 count: self.drafts.len(),
-                signal: None,
-                menu: false,
+                ..Item::new(place, header)
             });
             if view.is_open(header) {
-                for id in &self.drafts {
-                    rows.push(place, Row::Draft(*id));
-                }
+                let drafts = self.drafts.iter().map(|id| Row::Draft(*id));
+                rows.items.extend(drafts.map(|row| Item::new(place, row)));
             }
         }
 
-        let mut recent: Vec<&ThreadInfo> = self.threads.iter().collect();
-        recent.sort_by_key(|thread| Reverse((thread.updated_at, thread.id)));
-        let (done, rest): (Vec<&ThreadInfo>, Vec<&ThreadInfo>) =
-            recent.into_iter().partition(|thread| thread.done);
-        let (hidden, mut home): (Vec<&ThreadInfo>, Vec<&ThreadInfo>) =
-            rest.into_iter().partition(|thread| thread.hidden);
-        home.retain(|thread| thread.pinned_at.is_none() && !placed.contains(&thread.id));
+        let mut recent: Vec<&Family> = families.values().collect();
+        recent.sort_by_key(|family| Reverse((family.updated_at(), family.lead.id)));
+        let (done, rest): (Vec<&Family>, Vec<&Family>) =
+            recent.into_iter().partition(|family| family.lead.done);
+        let (hidden, mut home): (Vec<&Family>, Vec<&Family>) =
+            rest.into_iter().partition(|family| family.lead.hidden);
+        home.retain(|family| family.lead.pinned_at.is_none() && !placed.contains(&family.lead.id));
 
         let main = rows.items.len();
         match view.group_by {
             SidebarGroupBy::None => rows.group(Group::Recent, &home, RECENT_THREADS, view),
             SidebarGroupBy::Status => {
-                let in_group = |group: Group| -> Vec<&ThreadInfo> {
+                let in_group = |group: Group| -> Vec<&Family> {
                     (home.iter().copied())
-                        .filter(|thread| thread.group() == group)
+                        .filter(|family| family.group() == group)
                         .collect()
                 };
                 let mut unread = in_group(Group::Unread);
-                unread.sort_by_key(|thread| Reverse(thread.signal() == Some(Signal::Waiting)));
+                unread.sort_by_key(|family| Reverse(family.signal() == Some(Signal::Waiting)));
                 let running = in_group(Group::Running);
                 let recent = in_group(Group::Recent);
                 let nothing = unread.is_empty() && running.is_empty();
@@ -354,19 +496,20 @@ impl Model {
         rows
     }
 
-    fn projects(&self, home: &[&ThreadInfo], rows: &mut Rows, view: &View) {
+    fn projects(&self, home: &[&Family], rows: &mut Rows, view: &View) {
         let place = Place::Group(Group::Projects);
         if !rows.header(place, Row::Group(Group::Projects), home, view) {
             return;
         }
-        let mut by_project: HashMap<ProjectRef, Vec<&ThreadInfo>> = HashMap::new();
-        for thread in home {
-            by_project.entry(thread.project).or_default().push(thread);
+        let mut by_project: HashMap<ProjectRef, Vec<&Family>> = HashMap::new();
+        for family in home {
+            let project = by_project.entry(family.lead.project);
+            project.or_default().push(family);
         }
         for host in &self.hosts {
             if self.hosts.len() > 1 {
-                let threads: Vec<&ThreadInfo> = (home.iter().copied())
-                    .filter(|thread| thread.id.host == host.id)
+                let threads: Vec<&Family> = (home.iter().copied())
+                    .filter(|family| family.lead.id.host == host.id)
                     .collect();
                 if !rows.header(place, Row::Host(host.id), &threads, view) {
                     continue;
@@ -376,7 +519,7 @@ impl Model {
                 let threads = by_project.remove(&project).unwrap_or_default();
                 let place = Place::Project(project);
                 if rows.header(place, Row::Project(project), &threads, view) {
-                    rows.threads(place, &threads, PROJECT_THREADS, view);
+                    rows.families(place, &threads, PROJECT_THREADS, view);
                 }
             }
         }
@@ -461,6 +604,7 @@ mod tests {
     struct Fixture {
         model: Model,
         open: HashMap<Row, bool>,
+        folds: HashMap<ThreadRef, Toggled>,
         expanded: HashSet<Place>,
         offline: HashSet<DeviceId>,
         group_by: SidebarGroupBy,
@@ -482,6 +626,7 @@ mod tests {
                         thread: ThreadId::generate(),
                     },
                     project,
+                    parent: None,
                     status: ThreadStatus::Idle,
                     unread: false,
                     lingers: false,
@@ -503,6 +648,7 @@ mod tests {
                     ..Model::default()
                 },
                 open: HashMap::new(),
+                folds: HashMap::new(),
                 expanded: HashSet::new(),
                 offline: HashSet::new(),
                 group_by: SidebarGroupBy::Status,
@@ -519,6 +665,7 @@ mod tests {
             self.model.rows(&View {
                 group_by: self.group_by,
                 open: &self.open,
+                folds: &self.folds,
                 offline: &self.offline,
                 expanded: &self.expanded,
                 active: self.active,
@@ -595,6 +742,86 @@ mod tests {
                 (Group::Recent, vec![0, 4]),
                 (Group::Hidden, vec![2]),
             ]
+        );
+    }
+
+    #[test]
+    fn threads_an_agent_started_go_under_its_thread() {
+        let mut f = Fixture::new(4);
+        let lead = f.id(3);
+        for ix in [0, 1] {
+            f.model.threads[ix].parent = Some(lead);
+        }
+        let row = |f: &Fixture| {
+            let items = f.rows().items;
+            *(items.iter().find(|item| item.row == Row::Thread(lead))).unwrap()
+        };
+        assert_eq!(f.groups(), [(Group::Recent, vec![3, 2])], "done: folded");
+        assert_eq!(row(&f).fold.unwrap().count, 2);
+
+        f.model.threads[1].status = ThreadStatus::Running;
+        assert_eq!(
+            f.groups(),
+            [(Group::Running, vec![3, 0, 1]), (Group::Recent, vec![2])]
+        );
+        assert_eq!(row(&f).signal, None, "it shows on its own row");
+        f.model.threads[1].status = ThreadStatus::AwaitingApproval;
+        assert_eq!(f.groups()[0], (Group::Unread, vec![3, 0, 1]));
+
+        let closed = Toggled {
+            open: false,
+            working: true,
+        };
+        f.folds.insert(lead, closed);
+        assert_eq!(f.groups()[0], (Group::Unread, vec![3]));
+        assert_eq!(row(&f).signal, Some(Signal::Waiting));
+        f.folds.clear();
+
+        f.model.threads[1].status = ThreadStatus::Errored;
+        assert_eq!(f.groups(), [(Group::Recent, vec![3, 2])]);
+        assert_eq!(row(&f).signal, None, "its agent was told");
+        f.active = Some(Row::Thread(f.id(1)));
+        assert_eq!(f.groups(), [(Group::Recent, vec![3, 0, 1, 2])]);
+
+        f.group_by = SidebarGroupBy::Project;
+        assert_eq!(f.groups(), [(Group::Projects, vec![3, 0, 1, 2])]);
+    }
+
+    #[test]
+    fn a_thread_put_elsewhere_leaves_the_one_that_started_it() {
+        let mut f = Fixture::new(4);
+        let lead = f.id(0);
+        for thread in &mut f.model.threads[1..] {
+            thread.parent = Some(lead);
+        }
+        let open = Toggled {
+            open: true,
+            working: false,
+        };
+        f.folds.insert(lead, open);
+        f.open.insert(Row::Group(Group::Done), true);
+        f.open.insert(Row::Group(Group::Hidden), true);
+        f.model.move_thread(f.id(1), Target::Pinned(0));
+        f.model.threads[2].done = true;
+        assert_eq!(
+            f.groups(),
+            [
+                (Group::Pinned, vec![1]),
+                (Group::Recent, vec![0, 3]),
+                (Group::Done, vec![2]),
+            ]
+        );
+        f.model.move_thread(f.id(1), Target::Home);
+        f.model.move_thread(lead, Target::Pinned(0));
+        assert_eq!(f.groups()[0], (Group::Pinned, vec![0, 1, 3]));
+
+        f.model.threads[0].hidden = true;
+        assert_eq!(f.groups()[1], (Group::Hidden, vec![0, 1, 3]));
+        f.model.threads[0].hidden = false;
+        f.model.threads[0].done = true;
+        assert_eq!(
+            f.groups(),
+            [(Group::Recent, vec![1, 3]), (Group::Done, vec![0, 2])]
         );
     }
 

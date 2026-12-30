@@ -83,4 +83,4 @@ Views read a store with `read(cx)`, `cx.observe` it to redraw, and `cx.subscribe
 `cargo test -p client`
 
 - `src/client.rs`: connecting, retries and requests, with `FakeTransport` and `FakeHost`. `thread_store.rs` and `file_links.rs` have their own.
-- `tests/host.rs`: against a real `Host` with a `FakeHarness`.
+- Against a real `Host`: `crates/thread_view/tests` and `crates/workspace/tests`.

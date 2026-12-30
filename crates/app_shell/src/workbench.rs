@@ -16,7 +16,7 @@ use crate::{
     Category, RightSidebar,
     file_tree::FileTree,
     layout::{Layout, Panel, Wanted},
-    right_sidebar::{FilePlace, RevealInTree},
+    right_sidebar::{Emptied, FilePlace, RevealInTree},
     transition::{Columns, Fade},
 };
 
@@ -140,6 +140,12 @@ impl Workbench {
             },
         )
         .detach();
+        cx.subscribe_in(
+            &right_sidebar,
+            window,
+            |this, _, _: &Emptied, window, cx| this.close_empty_right_sidebar(window, cx),
+        )
+        .detach();
         // Which file it shows is the file tree's to know too.
         cx.observe(&right_sidebar, |_, _, cx| cx.notify()).detach();
         let file_tree = cx
@@ -182,9 +188,8 @@ impl Workbench {
         self.shows(Panel::RightSidebar, window).then_some(file)
     }
 
-    // GPUI reuses a cached view by where it was in the frame before, and that's out of date for
-    // the views in one that was itself reused there. Under a cached view it draws them again, but
-    // while it's staged this one isn't cached.
+    // Only the panels are cached, not the workbench around them (`AppShell::render`). While it's
+    // staged they move and fade in every frame anyway.
     fn embed<V: Render>(&self, view: &Entity<V>) -> AnyElement {
         match self.staged {
             None => view.clone().cached(fill()).into_any_element(),
@@ -299,6 +304,23 @@ impl Workbench {
             }
         }
         self.save(cx);
+    }
+
+    // Not through `toggle`, which would open one that's hidden for lack of room.
+    fn close_empty_right_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !cx.settings().close_empty_right_sidebar
+            || !self.right_sidebar_open
+            || !self.right_sidebar.read(cx).tabs().is_empty()
+        {
+            return;
+        }
+        let had_focus = self.panel_focused(Panel::RightSidebar, window, cx);
+        self.right_sidebar_open = false;
+        self.right_sidebar_maximized = false;
+        self.save(cx);
+        if had_focus {
+            Workspace::global(cx).update(cx, |workspace, cx| workspace.focus_active(window, cx));
+        }
     }
 
     fn open_file(&mut self, file: OpenFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -536,6 +558,51 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_right_sidebar_closes_with_its_last_tab(cx: &mut TestAppContext) {
+        let state = protocol::HostState {
+            projects: vec![fake_host::project()],
+            ..protocol::HostState::default()
+        };
+        let _connections = fake_host::init(Some(state), DeviceSettings::default(), cx);
+        let (workbench, cx) = open_window(1400., cx);
+        let sidebar = workbench.read_with(cx, |workbench, _| workbench.right_sidebar.clone());
+        let close_tabs = |cx: &mut VisualTestContext| {
+            sidebar.update_in(cx, |sidebar, window, cx| {
+                sidebar.show(crate::PanelKind::Changes, window, cx);
+            });
+            cx.run_until_parked();
+            while sidebar.read_with(cx, |sidebar, _| !sidebar.tabs().is_empty()) {
+                assert!(shows(&workbench, cx));
+                sidebar.update_in(cx, |sidebar, window, cx| sidebar.close_active(window, cx));
+                cx.run_until_parked();
+            }
+        };
+        fn shows(workbench: &Entity<Workbench>, cx: &mut VisualTestContext) -> bool {
+            workbench.update_in(cx, |workbench, window, _| {
+                workbench.shows(Panel::RightSidebar, window)
+            })
+        }
+
+        toggle(&workbench, Panel::RightSidebar, cx);
+        close_tabs(cx);
+        assert!(!shows(&workbench, cx));
+        cx.update(|window, cx| {
+            let workspace = Workspace::global(cx).read(cx);
+            let view = workspace.active_tab().unwrap().view().clone();
+            assert!(view.focus_handle(cx).contains_focused(window, cx));
+        });
+
+        toggle(&workbench, Panel::RightSidebar, cx);
+        assert!(shows(&workbench, cx), "it can be opened empty");
+
+        cx.update(|_, cx| {
+            cx.update_settings(|settings| settings.close_empty_right_sidebar = false);
+        });
+        close_tabs(cx);
+        assert!(shows(&workbench, cx));
+    }
+
+    #[gpui::test]
     fn a_files_tab_leads_to_it_in_the_tree(cx: &mut TestAppContext) {
         let project = fake_host::project();
         let root = protocol::FileRoot {
@@ -719,25 +786,20 @@ mod tests {
         assert_eq!(shown(cx), Some(GitStatus::New));
     }
 
-    // As the shell does it: over other text, and uncached around a restart.
+    // As the shell does it: uncached, and over other text.
     struct Shell {
         workbench: Entity<Workbench>,
         lines: usize,
-        cached: bool,
     }
 
     impl Render for Shell {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            let workbench = match self.cached {
-                true => self.workbench.clone().cached(fill()).into_any_element(),
-                false => self.workbench.clone().into_any_element(),
-            };
             div()
                 .size_full()
                 .child(
                     (div().absolute()).children((0..self.lines).map(|line| format!("line {line}"))),
                 )
-                .child(workbench)
+                .child(self.workbench.clone())
         }
     }
 
@@ -747,12 +809,11 @@ mod tests {
         let (shell, cx) = cx.add_window_view(|_, _| Shell {
             workbench,
             lines: 40,
-            cached: true,
         });
         resize_window(1400., cx);
-        let mut draw = |lines, cached, staged| {
+        let mut draw = |lines, staged| {
             shell.update(cx, |shell, cx| {
-                (shell.lines, shell.cached) = (lines, cached);
+                shell.lines = lines;
                 shell.workbench.update(cx, |this, _| this.staged = staged);
                 cx.notify();
             });
@@ -762,10 +823,10 @@ mod tests {
             opacity: 1.,
             rise: 0.,
         };
-        draw(0, true, None);
-        draw(0, false, Some([shown; 3]));
-        draw(0, false, Some([shown; 3]));
-        draw(0, false, None);
-        draw(0, true, None);
+        draw(0, None);
+        draw(0, Some([shown; 3]));
+        draw(0, Some([shown; 3]));
+        draw(0, None);
+        draw(0, None);
     }
 }

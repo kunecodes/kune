@@ -144,6 +144,7 @@ fn install_dirs() -> Vec<PathBuf> {
     if let Some(home) = std::env::home_dir() {
         dirs.push(home.join(".local/bin"));
         dirs.push(home.join(".bun/bin"));
+        dirs.push(home.join(".grok/bin"));
     }
     if cfg!(windows) {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
@@ -246,23 +247,34 @@ pub(super) fn strip_ansi(text: &str) -> String {
     out
 }
 
-// Blocking. ring is deprecated for its lack of post-quantum key exchange, which a public
-// version number doesn't need; aws-lc-rs needs CMake and NASM to build on Windows.
-#[allow(deprecated)]
+// Blocking.
 pub(super) fn http_get(url: &str, timeout: Duration) -> Result<String, HarnessError> {
     let failed = |error: ureq::Error| HarnessError::Failed(error.to_string());
+    let mut response = (http_agent(timeout).get(url).call())
+        .and_then(|response| match response.status() {
+            status if status.is_success() => Ok(response),
+            status => Err(ureq::Error::StatusCode(status.as_u16())),
+        })
+        .map_err(failed)?;
+    response.body_mut().read_to_string().map_err(failed)
+}
+
+// Leaves an error status to the caller, with its body. ring is deprecated for its lack of
+// post-quantum key exchange, which nothing asked here needs; aws-lc-rs needs CMake and NASM to
+// build on Windows.
+#[allow(deprecated)]
+pub(super) fn http_agent(timeout: Duration) -> ureq::Agent {
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let tls = ureq::tls::TlsConfig::builder()
         .provider(ureq::tls::TlsProvider::Rustls)
         .unversioned_rustls_crypto_provider(provider)
         .build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    ureq::Agent::config_builder()
         .timeout_global(Some(timeout))
+        .http_status_as_error(false)
         .tls_config(tls)
         .build()
-        .into();
-    let mut response = agent.get(url).call().map_err(failed)?;
-    response.body_mut().read_to_string().map_err(failed)
+        .into()
 }
 
 // What a CLI prints to stdout and stderr, as one text.

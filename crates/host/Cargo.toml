@@ -41,11 +41,15 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "time"] }
 
-# Their own binaries double as a fake `claude` and `codex`, so they run their tests themselves.
+# Their own binaries double as a fake `claude`, `codex` and `grok`, so they run their tests themselves.
 [[test]]
 name = "claude_code"
 harness = false
 
 [[test]]
 name = "codex"
+harness = false
+
+[[test]]
+name = "grok"
 harness = false

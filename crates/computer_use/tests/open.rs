@@ -91,6 +91,9 @@ fn opens_an_app_behind_the_others() {
         let closed = Closed(window);
         assert_eq!(started.how, How::Started);
         assert!(is_it(&started.windows[0]), "{started:?}");
+        // All of its keys, not what shows while it loads.
+        let outline = started.outline.unwrap();
+        assert!(outline.matches(" click]").count() > 20, "{outline}");
         assert_ne!(unsafe { GetForegroundWindow() }, window);
         computer_use::block(vec![known("Calculator").unwrap()]);
         assert!(!agent.windows().unwrap().iter().any(is_it));

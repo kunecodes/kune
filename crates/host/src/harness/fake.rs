@@ -39,6 +39,7 @@ pub struct FakeHarness {
     ignore_stop: bool,
     read_late: bool,
     fail_updates: bool,
+    fail_turns: bool,
     skills: Vec<Skill>,
     suggestion: Option<String>,
     context: Option<(u64, Duration)>,
@@ -139,6 +140,8 @@ impl FakeHarness {
     pub const DEFAULT_REPLY: &str = "Done.";
     pub const COMMAND: &str = "touch fake.txt";
     pub const SUBAGENT: &str = "Look around";
+    // The tool that `leaves_waiting`.
+    pub const TIMER: &str = "Timer";
     // Why a goal isn't met at first. Set with a message that starts with `/goal`, it's met once
     // the turn is done.
     pub const NOT_MET: &str = "Not yet";
@@ -172,6 +175,7 @@ impl FakeHarness {
             ignore_stop: false,
             read_late: false,
             fail_updates: false,
+            fail_turns: false,
             skills: Vec::new(),
             suggestion: None,
             context: None,
@@ -273,6 +277,12 @@ impl FakeHarness {
         self
     }
 
+    // Turns fail once they've given the reply.
+    pub fn failing_turns(mut self) -> Self {
+        self.fail_turns = true;
+        self
+    }
+
     pub fn failing_updates(mut self) -> Self {
         self.fail_updates = true;
         self
@@ -299,6 +309,10 @@ impl Default for FakeHarness {
 }
 
 impl Harness for FakeHarness {
+    fn leaves_waiting(&self, tool: &str) -> bool {
+        tool == Self::TIMER
+    }
+
     fn info(&self) -> HarnessInfo {
         HarnessInfo {
             id: self.id.clone(),
@@ -335,6 +349,7 @@ impl Harness for FakeHarness {
             lost,
             reply: self.reply.clone(),
             hold: self.hold,
+            fail: self.fail_turns,
             silent: self.silent,
             ask: self.ask,
             insist: self.insist.clone(),
@@ -465,6 +480,7 @@ struct Script {
     lost: bool,
     reply: String,
     hold: bool,
+    fail: bool,
     silent: bool,
     ask: bool,
     insist: Option<String>,
@@ -643,6 +659,8 @@ impl Script {
                 self.event(ThreadEvent::SubagentUpdated(stopped)).await?;
             }
             (ItemStatus::Interrupted, TurnOutcome::Interrupted)
+        } else if self.fail {
+            (ItemStatus::Completed, TurnOutcome::Failed)
         } else {
             (ItemStatus::Completed, TurnOutcome::Completed)
         };

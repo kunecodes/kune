@@ -35,17 +35,14 @@ pub enum MarkSpinnerMode {
 }
 
 impl MarkSpinnerMode {
-    fn period(self) -> f32 {
-        match self {
-            MarkSpinnerMode::Working => 2.4,
-            MarkSpinnerMode::Waiting => 2.4,
-        }
-    }
+    pub const PERIOD: f32 = 2.4;
+    // How far into `Working`'s round the mark is whole.
+    pub const WHOLE: f32 = 0.42;
 
-    fn frame(self, delta: f32) -> Frame {
+    pub fn frame(self, delta: f32) -> MarkFrame {
         match self {
             MarkSpinnerMode::Working => {
-                let drawn = ease(delta / 0.42) / 2.;
+                let drawn = ease(delta / Self::WHOLE) / 2.;
                 let gone = ease((delta - 0.54) / 0.38) / 2.;
                 // The strokes end in the middle and start at the ends: without the fades and the
                 // rest after `gone`, the next round pops in.
@@ -56,13 +53,13 @@ impl MarkSpinnerMode {
                     true => [(gone, 1. - gone), (0., 0.)],
                     false => [(0., drawn), (1. - drawn, 1.)],
                 };
-                Frame {
+                MarkFrame {
                     track: TRACK_OPACITY,
                     spans,
                     opacity: fade_in * fade_out,
                 }
             }
-            MarkSpinnerMode::Waiting => Frame {
+            MarkSpinnerMode::Waiting => MarkFrame {
                 track: 0.,
                 spans: APART,
                 opacity: 0.35 + 0.6 * (0.5 - 0.5 * (TAU * delta).cos()),
@@ -70,8 +67,8 @@ impl MarkSpinnerMode {
         }
     }
 
-    fn still(self) -> Frame {
-        Frame {
+    pub fn still(self) -> MarkFrame {
+        MarkFrame {
             track: 0.,
             spans: match self {
                 MarkSpinnerMode::Working => [(0., 1.), (0., 0.)],
@@ -83,11 +80,50 @@ impl MarkSpinnerMode {
 }
 
 // What to paint: parts of the line as fractions of its length, over the whole mark as a track.
-#[derive(Clone, Copy, Debug)]
-struct Frame {
-    track: f32,
-    spans: [(f32, f32); 2],
-    opacity: f32,
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct MarkFrame {
+    pub track: f32,
+    pub spans: [(f32, f32); 2],
+    pub opacity: f32,
+}
+
+impl MarkFrame {
+    pub const WHOLE: Self = Self {
+        track: 0.,
+        spans: [(0., 1.), (0., 0.)],
+        opacity: 1.,
+    };
+
+    pub fn closing(self, closed: f32) -> Self {
+        if closed >= 1. {
+            return Self::WHOLE;
+        }
+        let left = 1. - closed;
+        let spans = match self.spans {
+            [(from, to), (_, 0.)] => [(from * left, 1. - (1. - to) * left), (0., 0.)],
+            [(_, left_end), (right_start, _)] => [
+                (0., 0.5 - (0.5 - left_end) * left),
+                (0.5 + (right_start - 0.5) * left, 1.),
+            ],
+        };
+        Self {
+            track: self.track * left,
+            spans,
+            opacity: 1. - (1. - self.opacity) * left,
+        }
+    }
+
+    pub fn breaking(broken: f32) -> Self {
+        let [(_, left_end), (right_start, _)] = APART;
+        let gap = |end: f32| 0.5 + (end - 0.5) * broken;
+        Self {
+            spans: match broken > 0. {
+                true => [(0., gap(left_end)), (gap(right_start), 1.)],
+                false => Self::WHOLE.spans,
+            },
+            ..Self::WHOLE
+        }
+    }
 }
 
 fn ease(x: f32) -> f32 {
@@ -137,7 +173,7 @@ impl RenderOnce for MarkSpinner {
         if cx.reduce_motion() {
             return root.child(mark(color, mode.still())).into_any_element();
         }
-        let animation = Animation::new(Duration::from_secs_f32(mode.period()))
+        let animation = Animation::new(Duration::from_secs_f32(MarkSpinnerMode::PERIOD))
             .repeat_synced()
             .with_max_fps(MAX_FPS);
         root.with_animation(self.id, animation, move |root, delta| {
@@ -147,9 +183,9 @@ impl RenderOnce for MarkSpinner {
     }
 }
 
-fn meeting(left: f32, right: f32) -> Frame {
+fn meeting(left: f32, right: f32) -> MarkFrame {
     let (left, right) = (left.clamp(0., 1.) / 2., right.clamp(0., 1.) / 2.);
-    Frame {
+    MarkFrame {
         track: TRACK_OPACITY,
         // One stroke once joined, as in `MarkSpinnerMode::frame`, and a little before: a spring
         // is slow to close the last bit, which shows as a seam.
@@ -161,21 +197,18 @@ fn meeting(left: f32, right: f32) -> Frame {
     }
 }
 
-fn mark(color: Hsla, frame: Frame) -> impl IntoElement {
+fn mark(color: Hsla, frame: MarkFrame) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, _, window, _| {
-            let line = MarkLine {
-                center: bounds.center(),
-                scale: bounds.size.width / WIDTH,
-            };
+            let line = MarkLine::sized(bounds.center(), bounds.size.width);
             paint_frame(&line, frame, color, window);
         },
     )
     .size_full()
 }
 
-fn paint_frame(line: &MarkLine, frame: Frame, color: Hsla, window: &mut Window) {
+fn paint_frame(line: &MarkLine, frame: MarkFrame, color: Hsla, window: &mut Window) {
     if frame.track > 0. {
         line.paint((0., 1.), color.opacity(frame.track), window);
     }
@@ -193,6 +226,17 @@ pub struct MarkLine {
 }
 
 impl MarkLine {
+    pub fn sized(center: Point<Pixels>, size: Pixels) -> Self {
+        Self {
+            center,
+            scale: size / WIDTH,
+        }
+    }
+
+    pub fn paint_frame(&self, frame: MarkFrame, color: Hsla, window: &mut Window) {
+        paint_frame(self, frame, color, window);
+    }
+
     // Where the straight ends turn into the arcs, as a fraction of the line.
     pub const LEG: f32 = LEG / LENGTH;
 

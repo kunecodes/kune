@@ -10,8 +10,12 @@ use crate::VERSION;
 #[serde(default)]
 pub struct SyncedSettings {
     pub version: u32,
-    /// File stem of a theme in `assets/themes/`.
+    // A theme's ID: a file stem in `assets/themes/`, or `user:` and one in the themes folder.
     pub theme: String,
+    // Use `light_theme` and `dark_theme` instead, whichever the system is.
+    pub match_system: bool,
+    pub light_theme: String,
+    pub dark_theme: String,
     /// Action name to keystrokes, overriding that action's default shortcut. `None` (`null`)
     /// unbinds it.
     pub keybindings: BTreeMap<String, Option<String>>,
@@ -19,6 +23,8 @@ pub struct SyncedSettings {
     pub default_harness: String,
     // Harnesses turned off: not offered for new threads; their threads still run.
     pub disabled_harnesses: Vec<String>,
+    // Those of `OFF_BY_DEFAULT` turned on. Read both through `harness_enabled()`.
+    pub enabled_harnesses: Vec<String>,
     /// Whether new threads run in their own git worktree.
     pub default_worktree: bool,
     pub worktree_base: WorktreeStart,
@@ -63,6 +69,8 @@ pub struct SyncedSettings {
     pub show_project_icons: bool,
     // How much of each agent's limits is gone.
     pub show_rail_usage: bool,
+    // Once its last tab is closed.
+    pub close_empty_right_sidebar: bool,
     // Off, a new thread is titled from its first message without asking a model.
     pub generate_titles: bool,
     pub send_key: SendKey,
@@ -181,15 +189,32 @@ pub enum BranchNaming {
     FirstMessage,
 }
 
+// Harnesses most people don't need. Not a default of `disabled_harnesses`, which settings saved
+// before they existed have as empty.
+const OFF_BY_DEFAULT: &[&str] = &["grok", "ollama"];
+
 impl SyncedSettings {
     pub fn harness_enabled(&self, harness: &str) -> bool {
-        !self.disabled_harnesses.iter().any(|id| id == harness)
+        let listed = |ids: &[String]| ids.iter().any(|id| id == harness);
+        match OFF_BY_DEFAULT.contains(&harness) {
+            true => listed(&self.enabled_harnesses),
+            false => !listed(&self.disabled_harnesses),
+        }
+    }
+
+    pub fn harnesses_off(&self) -> impl Iterator<Item = &str> {
+        (OFF_BY_DEFAULT.iter().copied())
+            .chain(self.disabled_harnesses.iter().map(String::as_str))
+            .filter(|id| !self.harness_enabled(id))
     }
 
     pub fn set_harness_enabled(&mut self, harness: &str, enabled: bool) {
         self.disabled_harnesses.retain(|id| id != harness);
-        if !enabled {
-            self.disabled_harnesses.push(harness.to_owned());
+        self.enabled_harnesses.retain(|id| id != harness);
+        match (OFF_BY_DEFAULT.contains(&harness), enabled) {
+            (true, true) => self.enabled_harnesses.push(harness.to_owned()),
+            (false, false) => self.disabled_harnesses.push(harness.to_owned()),
+            _ => {}
         }
     }
 
@@ -309,9 +334,13 @@ impl Default for SyncedSettings {
         Self {
             version: VERSION,
             theme: "dark".into(),
+            match_system: false,
+            light_theme: "light".into(),
+            dark_theme: "dark".into(),
             keybindings: BTreeMap::new(),
             default_harness: "claude_code".into(),
             disabled_harnesses: Vec::new(),
+            enabled_harnesses: Vec::new(),
             default_worktree: false,
             worktree_base: WorktreeStart::default(),
             branch_prefix: "kune/".into(),
@@ -335,6 +364,7 @@ impl Default for SyncedSettings {
             terminal_cursor_blink: true,
             show_project_icons: true,
             show_rail_usage: true,
+            close_empty_right_sidebar: true,
             generate_titles: true,
             send_key: SendKey::default(),
             follow_up: FollowUp::default(),

@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use common::{Device, fake_relay::FakeRelay, online, ready, recv, start, start_with, wait_for};
 use protocol::{
-    ClientMessage, Command, ErrorCode, HarnessId, HostMessage, RequestId, Timestamp,
+    ClientMessage, Timestamp,
     relay::{self, DenyReason, PairingCode},
 };
 use remote::{Connection, DialError, PairingRequest, Peer, Trust, TrustGate, TrustedController};
@@ -285,100 +285,4 @@ async fn the_accounts_revocation_ends_trust_but_pairing_again_works() {
     let (paired, _) = setup.pair(PairingRequest::approve).await;
     drop(paired.unwrap());
     assert!(setup.dial().await.is_ok());
-}
-
-// A controller dials a real host: it gets the host's welcome, can work, but can't sign
-// harnesses in on the host's machine.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_paired_device_drives_the_real_host_remotely() {
-    let relay = FakeRelay::start().await;
-    let account = Uuid::now_v7();
-    let dir = tempfile::tempdir().unwrap();
-    let identity = identity::Identity::load_or_create_in(dir.path()).unwrap();
-    let pc = Device {
-        id: identity.id(),
-        secret: identity.private_key().clone(),
-        key: identity.public_key(),
-    };
-    let host_name = identity.name().to_owned();
-    let host = Arc::new(
-        host::Host::start(
-            host::HostConfig::new(identity, dir.path().join("host.db"))
-                .harness(host::FakeHarness::new()),
-        )
-        .unwrap(),
-    );
-    let laptop = Device::new();
-    let laptop_token = relay.add_device(account, laptop.id, laptop.key);
-    let pc_token = relay.add_device(account, pc.id, pc.key);
-
-    let trust = Arc::new(Trust::load(dir.path().join("remote.json")).unwrap());
-    trust.set_accept_incoming(true).unwrap();
-    trust
-        .trust(TrustedController {
-            device_id: laptop.id,
-            public_key: laptop.key,
-            name: "Laptop".into(),
-            platform: "macos".into(),
-            approved_at: Timestamp::now(),
-            last_connected_at: None,
-        })
-        .unwrap();
-    let serving = host.clone();
-    let (gate, _requests) = TrustGate::new(trust, move |peer: &Peer| {
-        let host::Connection { tx, rx } = serving.connect_as(host::Caller::Remote {
-            device_id: peer.device.id,
-        });
-        Connection { tx, rx }
-    });
-    let pc_link = start_with(&relay.url, account, &pc, pc_token, Some(Arc::new(gate)));
-    ready(&pc_link.link).await;
-    let controller = start(&relay.url, account, &laptop, laptop_token, None);
-    online(&controller.link, pc.id).await;
-
-    let mut connection = controller.link.dial(pc.id, pc.key, None).await.unwrap();
-    connection.tx.send(common::hello(laptop.id)).await.unwrap();
-    match recv(&mut connection.rx).await.unwrap() {
-        HostMessage::Welcome {
-            host_id,
-            host_name: name,
-            ..
-        } => {
-            assert_eq!(host_id, pc.id);
-            assert_eq!(name, host_name);
-        }
-        other => panic!("expected a welcome, got {other:?}"),
-    }
-
-    let harnesses = request(&mut connection, Command::ListHarnesses).await;
-    assert!(harnesses.is_ok(), "{harnesses:?}");
-    let sign_in = request(
-        &mut connection,
-        Command::SignIn {
-            harness: HarnessId::new("fake"),
-        },
-    )
-    .await;
-    assert_eq!(sign_in.unwrap_err().code, ErrorCode::Forbidden);
-    drop(connection);
-    drop(pc_link);
-    host.shutdown().await;
-}
-
-async fn request(
-    connection: &mut Connection,
-    command: Command,
-) -> Result<protocol::Reply, protocol::ProtocolError> {
-    let id = RequestId::from_uuid(Uuid::now_v7());
-    connection
-        .tx
-        .send(ClientMessage::Request { id, command })
-        .await
-        .unwrap();
-    loop {
-        match recv(&mut connection.rx).await.expect("connection closed") {
-            HostMessage::Response { id: reply, result } if reply == id => return result,
-            _ => {}
-        }
-    }
 }

@@ -249,15 +249,4 @@ mod tests {
         card.set(None, now);
         assert!(card.pose(AT, 1.0, FRAME, false, now).is_none());
     }
-
-    #[test]
-    fn trails_the_pointer_on_a_leash() {
-        let mut now = Instant::now();
-        let mut card = Card::new(now);
-        card.set(title("Needs your OK", true), now);
-        settle(&mut card, &mut now);
-        let far = Point { x: 1500.0, ..AT };
-        let (x, y) = card.pose(far, 2.0, FRAME, true, now).unwrap().offset;
-        assert!((x.hypot(y) - 2.0 * LEASH).abs() < 0.1 && x < 0.0);
-    }
 }

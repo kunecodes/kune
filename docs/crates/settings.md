@@ -25,11 +25,12 @@ The dialog is [`settings_ui`](settings_ui.md), a crate of its own because `theme
 
 **Who reads what**: mostly the crate it's named after. Those that go elsewhere:
 
-- The host doesn't depend on this crate. `crates/kune/src/local_host.rs` passes `harness_paths`, `terminal_shell`, worktree settings, `auto_compact`, `idle_compact` and `computer_use` at startup, and observes both globals to pass on changes.
+- The host doesn't depend on this crate. `crates/kune/src/local_host.rs` passes `harness_paths`, `terminal_shell`, worktree settings, `auto_compact`, `idle_compact`, `computer_use` and the agents that are off (`harnesses_off`) at startup, and observes both globals to pass on changes.
 - `default_harness` and `default_worktree` are used by [`workspace`](workspace.md) for new threads; the models, access and most chat settings by `crates/thread_view/src/thread_view.rs`.
-- `disabled_harnesses`, read through `harness_enabled`, only hides an agent from the UI's choices (`thread_view`'s pickers, `draft_harness`, text generation, the updates notice). The host never sees it: a turned-off agent's threads still run, and MCP still offers it.
+- `disabled_harnesses` and, for those in `OFF_BY_DEFAULT` (Grok and Ollama), `enabled_harnesses`, both read through `harness_enabled`, only hide an agent from the UI's choices (`thread_view`'s pickers, `draft_harness`, text generation, the updates notice). The host uses it only for the [`mcp`](mcp.md) tools, which don't offer such an agent for new threads; the threads it has still run.
 - The `sidebar_*` keys are set from the sidebar's own menus, and `starred_models` from the model picker, not in the dialog.
-- `show_rail_usage` is read by [`app_shell`](app_shell.md)'s rail.
+- `theme`, `match_system`, `light_theme` and `dark_theme` are [`theme`](theme.md)'s: set them through its `select` and `set_match_system`.
+- `show_rail_usage` is read by [`app_shell`](app_shell.md)'s rail, and `close_empty_right_sidebar` by its `Workbench`.
 - `auto_cleanup`, `cleanup_days` and the device's `kept_threads` are for the [sidebar](sidebar.md)'s cleanup.
 - `welcomed` (device) keeps [`app_shell`](app_shell.md)'s welcome screen from showing again.
 - `computer_use` (device) lets agents use this device's apps. Off by default and never synced: a yes on one device mustn't open another. `computer_use_asks`, `computer_use_types` and `blocked_apps` limit it, and go to the host with it.

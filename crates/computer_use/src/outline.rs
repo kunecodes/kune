@@ -4,12 +4,20 @@ use std::{
     hash::{DefaultHasher, Hash, Hasher},
 };
 
+use crate::{Error, names};
+
 const MAX_LINES: usize = 1500;
 const MAX_TEXT: usize = 300;
 /// More changes than this, and a new outline is easier to follow.
 const MAX_CHANGES: usize = 40;
 const MAX_GONE: usize = 6;
 const MAX_BACK: usize = 4;
+
+/// What an element can be used for, as agents read it in its line.
+pub(crate) const CLICK: &str = "click";
+pub(crate) const SET_TEXT: &str = "set_text";
+pub(crate) const TYPE: &str = "type";
+pub(crate) const SCROLL: &str = "scroll";
 
 #[derive(Debug, Default)]
 pub(crate) struct Node {
@@ -54,6 +62,8 @@ pub(crate) struct Line {
     /// The element's own for as long as it's there, so readings can be compared.
     pub number: u32,
     pub element: usize,
+    name: String,
+    value: Option<String>,
     depth: usize,
     what: String,
     uses: String,
@@ -120,10 +130,10 @@ fn line(node: &Node, depth: usize, number: u32) -> Line {
     if node.usable() {
         let _ = write!(uses, " [e{number}");
         for (can, word) in [
-            (node.clickable, "click"),
-            (node.editable, "set_text"),
-            (node.typable, "type"),
-            (node.scrollable, "scroll"),
+            (node.clickable, CLICK),
+            (node.editable, SET_TEXT),
+            (node.typable, TYPE),
+            (node.scrollable, SCROLL),
         ] {
             if can {
                 let _ = write!(uses, " {word}");
@@ -134,6 +144,8 @@ fn line(node: &Node, depth: usize, number: u32) -> Line {
     Line {
         number,
         element: node.element,
+        name: node.name.clone(),
+        value: node.value.clone(),
         depth,
         what,
         uses,
@@ -146,6 +158,63 @@ impl Line {
     pub fn text(&self) -> String {
         format!("{}{}", self.what, self.uses)
     }
+}
+
+impl Outline {
+    /// What's called `name`: only what can be used for `what`, if any of it can. Not what's called
+    /// something like it, as "Delete" must not press "Delete all".
+    pub fn named(&self, name: &str, what: &str) -> Vec<&Line> {
+        let name = plain(name);
+        let mut named: Vec<&Line> = (self.lines.iter())
+            .filter(|line| !name.is_empty() && plain(&line.name) == name)
+            .collect();
+        let fits = |line: &&Line| line.uses.contains(what);
+        if named.iter().any(fits) {
+            named.retain(fits);
+        }
+        named
+    }
+
+    pub fn nothing_called(&self, name: &str) -> Error {
+        let names: Vec<&str> = self.lines.iter().map(|line| line.name.as_str()).collect();
+        match names::similar(name, &names) {
+            None => Error::NoElement(quoted(name)),
+            Some(similar) => Error::SimilarElements {
+                name: quoted(name),
+                similar: quoted(&similar),
+            },
+        }
+    }
+
+    /// Whether a name or value in it has `text` in it.
+    pub fn shows(&self, text: &str) -> bool {
+        let text = plain(text);
+        (self.lines.iter())
+            .flat_map(|line| [Some(&line.name), line.value.as_ref()])
+            .flatten()
+            .any(|shown| flat(shown).contains(&text))
+    }
+}
+
+pub(crate) fn several(name: &str, lines: &[&Line]) -> Error {
+    let lines: Vec<String> = lines.iter().map(|line| line.text()).collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+    Error::SeveralElements {
+        name: quoted(name),
+        found: names::listed(&lines),
+    }
+}
+
+/// Without what apps add to a name: a shortcut after a tab, and dots or a colon at its end.
+fn plain(name: &str) -> String {
+    let short = name.split('\t').next().unwrap_or_default();
+    let short = short.trim().trim_end_matches(['…', '.', ':']);
+    flat(if short.is_empty() { name } else { short })
+}
+
+fn flat(text: &str) -> String {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    words.join(" ").to_lowercase()
 }
 
 impl Display for Line {
@@ -408,6 +477,38 @@ mod tests {
             "~ text \"128\"\n+ back as before, with the same refs: window \"Sure?\", \
              button \"Yes\" [e5 click]\n- button \"Undo\"\n"
         );
+    }
+
+    #[test]
+    fn finds_elements_by_name() {
+        let labelled = Node {
+            editable: true,
+            ..node("field", "Name", 6)
+        };
+        let outline = read(&window(vec![
+            button("Save as…\tCtrl+Shift+S", 1),
+            button("Delete all", 2),
+            button("Copy", 3),
+            button("copy", 4),
+            node("text", "Name:", 5),
+            labelled,
+        ]));
+        let named = |name: &str, what: &str| -> Vec<u32> {
+            (outline.named(name, what).iter())
+                .map(|line| line.number)
+                .collect()
+        };
+        assert_eq!(named("save  as", CLICK), [1]);
+        assert_eq!(named("Save as...", CLICK), [1]);
+        assert_eq!(named("Delete", CLICK), [] as [u32; 0]);
+        assert_eq!(named("Copy", CLICK), [3, 4]);
+        assert_eq!(named("Name", SET_TEXT), [6]);
+        assert_eq!(named("", CLICK), [] as [u32; 0]);
+        assert_eq!(
+            outline.nothing_called("Delete").to_string(),
+            "the window shows nothing called \"Delete\"; similar: \"Delete all\""
+        );
+        assert!(outline.shows("delete") && !outline.shows("Done"));
     }
 
     #[test]

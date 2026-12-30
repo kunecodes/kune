@@ -262,6 +262,8 @@ pub struct HarnessId(Cow<'static, str>);
 impl HarnessId {
     pub const CLAUDE_CODE: Self = Self(Cow::Borrowed("claude_code"));
     pub const CODEX: Self = Self(Cow::Borrowed("codex"));
+    pub const GROK: Self = Self(Cow::Borrowed("grok"));
+    pub const OLLAMA: Self = Self(Cow::Borrowed("ollama"));
     pub const RAW_PTY: Self = Self(Cow::Borrowed("raw_pty"));
 
     pub fn new(id: impl Into<Cow<'static, str>>) -> Self {
@@ -270,6 +272,12 @@ impl HarnessId {
 
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    // Another provider's models in Claude Code: its commands and tools, without its account,
+    // limits and updates.
+    pub fn is_claude_endpoint(&self) -> bool {
+        *self == Self::OLLAMA
     }
 }
 

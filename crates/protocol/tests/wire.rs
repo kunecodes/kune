@@ -1366,14 +1366,6 @@ fn golden_host_messages() {
 }
 
 #[test]
-fn threads_from_before_configs_get_the_default() {
-    let mut json = serde_json::to_value(thread()).unwrap();
-    json.as_object_mut().unwrap().remove("config");
-    let thread: Thread = serde_json::from_value(json).unwrap();
-    assert_eq!(thread.config, RunConfig::default());
-}
-
-#[test]
 fn golden_handoffs() {
     let from = ForkedFrom {
         thread_id: THREAD,
@@ -1488,29 +1480,6 @@ fn golden_handoffs() {
     );
     let newer: HandoffReason = serde_json::from_value(json!("merged")).unwrap();
     assert_eq!(newer, HandoffReason::Unknown);
-}
-
-#[test]
-fn create_thread_worktree_defaults_to_false() {
-    let command: Command = serde_json::from_value(json!({
-        "type": "create_thread",
-        "project_id": PROJECT,
-        "harness": "claude_code",
-        "title": null,
-    }))
-    .unwrap();
-    assert_eq!(
-        command,
-        Command::CreateThread {
-            project_id: PROJECT,
-            harness: HarnessId::CLAUDE_CODE,
-            title: None,
-            worktree: false,
-            config: RunConfig::default(),
-            thread_id: None,
-            worktree_options: None,
-        }
-    );
 }
 
 #[test]

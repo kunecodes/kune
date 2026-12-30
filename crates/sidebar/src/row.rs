@@ -9,7 +9,7 @@ use protocol::HarnessId;
 use theme::{ActiveTheme, ThemeColors};
 use ui::{Color, Icon, IconName, IconSize, MarkSpinner, SansFont, Text, TextSize};
 
-use crate::model::Signal;
+use crate::model::{Fold, Signal};
 
 pub(crate) const ROW: f32 = 28.;
 const TWO_LINES: f32 = 42.;
@@ -21,6 +21,10 @@ const ROW_GAP: Pixels = px(6.);
 // Where a project's threads start, right of the line down from its icon.
 const NESTED: Pixels = px(22.);
 const LINE: Pixels = px(15.5);
+// Where the threads under a thread start: their marks are below its title, and the line is down
+// from its own mark. A project's threads have theirs in the same place as any others.
+const UNDER: Pixels = px(40.);
+const UNDER_LINE: Pixels = px(35.5);
 
 // What a row shows. Plain data, so a row that went and a dragged one can still be drawn.
 #[derive(Clone)]
@@ -66,6 +70,11 @@ pub(crate) struct ThreadView {
     pub harness: HarnessId,
     // Under its project, whose icon it needn't repeat.
     pub nested: bool,
+    // Under the thread that started it, in the same project.
+    pub under: bool,
+    pub fold: Option<Fold>,
+    // How many are under it, unless the user doesn't want counts.
+    pub show_count: bool,
     pub second_line: Option<SharedString>,
     pub time: Option<SharedString>,
     pub signal: Option<Signal>,
@@ -106,6 +115,18 @@ impl RowView {
         }
     }
 
+    fn under(&self) -> bool {
+        matches!(self, RowView::Thread(thread) if thread.under)
+    }
+
+    fn indent(&self) -> Pixels {
+        match (self.under(), self.nested()) {
+            (true, _) => UNDER,
+            (_, true) => NESTED,
+            _ => px(0.),
+        }
+    }
+
     fn online(&self) -> bool {
         match self {
             RowView::Thread(thread) => thread.online,
@@ -115,24 +136,24 @@ impl RowView {
     }
 }
 
-// A row's whole place in the list, with the space above it and its project's line.
+// A row's whole place in the list, with the space above it and the lines of what it's under.
 pub(crate) fn slot(view: &RowView, row: Option<AnyElement>, colors: &ThemeColors) -> Div {
-    let nested = view.nested();
+    let line = |left: Pixels| {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(left)
+            .w(px(1.))
+            .bg(colors.border)
+    };
     div()
         .relative()
         .h(px(view.height()))
         .pt(px(view.space_above()))
-        .when(nested, |this| {
-            this.pl(NESTED).child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left(LINE)
-                    .w(px(1.))
-                    .bg(colors.border),
-            )
-        })
+        .pl(view.indent())
+        .when(view.nested(), |this| this.child(line(LINE)))
+        .when(view.under(), |this| this.child(line(UNDER_LINE)))
         // An offline host's rows stay readable, muted.
         .when(!view.online(), |this| this.opacity(0.5))
         .children(row)
@@ -230,10 +251,27 @@ pub(crate) fn thread_title(view: &ThreadView, selected: bool) -> AnyElement {
     div().min_w_0().child(title).into_any_element()
 }
 
+// How many threads are under it, and the chevron that shows them. While they show, only the
+// chevron, and only with `hovered`.
+pub(crate) fn thread_fold(view: &ThreadView, hovered: bool) -> Option<Div> {
+    let fold = view.fold.filter(|fold| !fold.open || hovered)?;
+    let count = (view.show_count && !fold.open).then(|| count(fold.count));
+    Some(
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(3.))
+            .children(count)
+            .child(chevron(fold.open)),
+    )
+}
+
 // `actions` take the place of the status and time while the row is hovered.
 pub(crate) fn thread_content(
     view: &ThreadView,
     title: AnyElement,
+    fold: Option<AnyElement>,
     actions: Option<AnyElement>,
     cx: &App,
 ) -> Vec<AnyElement> {
@@ -283,7 +321,8 @@ pub(crate) fn thread_content(
         .child(title)
         .when(view.remote, |this| {
             this.child(div().flex_none().child(mark(IconName::Devices)))
-        });
+        })
+        .children(fold);
     let text = div()
         .flex_1()
         .min_w_0()
@@ -299,7 +338,8 @@ pub(crate) fn thread_content(
         .justify_center()
         .child(first)
         .children(second);
-    let icon = (!view.nested).then(|| project_mark(view.icon.clone(), &view.project, cx));
+    let icon =
+        (!view.nested && !view.under).then(|| project_mark(view.icon.clone(), &view.project, cx));
     // Marks without a color of their own would outshine a muted title.
     let harness = model_picker::harness_mark(&view.harness)
         .icon_size(IconSize::XSmall)
@@ -314,15 +354,18 @@ pub(crate) fn thread_content(
         .collect()
 }
 
+// Fainter than the title, to read as a note on it.
+fn count(count: usize) -> Div {
+    (div().flex_none().opacity(0.6)).child(small(count.to_string().into()))
+}
+
 pub(crate) fn group_content(
     view: &GroupView,
     title: AnyElement,
     chevron_shown: impl FnOnce(Div) -> Div,
     cx: &App,
 ) -> Vec<AnyElement> {
-    // Fainter than the title, to read as a note on it.
-    let count = (view.count)
-        .map(|count| (div().flex_none().opacity(0.6)).child(small(count.to_string().into())));
+    let count = view.count.map(count);
     let start = div()
         .flex_1()
         .min_w_0()
@@ -387,13 +430,14 @@ pub(crate) fn still(view: &RowView, cx: &App) -> Div {
         }
         RowView::Thread(thread) => {
             let title = thread_title(thread, false);
-            row.children(thread_content(thread, title, None, cx))
+            let fold = thread_fold(thread, false).map(IntoElement::into_any_element);
+            row.children(thread_content(thread, title, fold, None, cx))
         }
         RowView::More { label, nested } => row.child(more_content(label.clone(), *nested, false)),
     }
 }
 
-// What follows the mouse: the row, with a project's threads under it. It only goes up and
+// What follows the mouse: the row, with the threads under it. It only goes up and
 // down, like the list.
 pub(crate) struct DragPreview {
     pub rows: Vec<RowView>,
@@ -412,7 +456,7 @@ impl Render for DragPreview {
                 // The row was grabbed, not the space above it.
                 0 => div()
                     .h(px(view.row_height() + GAP))
-                    .when(view.nested(), |this| this.pl(NESTED))
+                    .pl(view.indent())
                     .child(row.bg(colors.hover).shadow_md()),
                 _ => slot(view, Some(row.into_any_element()), &colors),
             };

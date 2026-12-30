@@ -43,9 +43,10 @@ const BAR_PADDING: Pixels = px(5.);
 // A bar's height without any sound, of its height with the most.
 const BAR_MIN: f32 = 0.14;
 const BAR_FPS: f32 = 30.;
-// The timeline fades in once the composer sliding down over it is nearly there.
-const TIMELINE_DELAY: Duration = Duration::from_millis(160);
-const TIMELINE_FADE: Duration = Duration::from_millis(220);
+// What the composer slides over, the timeline or what's under it on the start screen, fades in
+// once it's nearly there.
+const REST_DELAY: Duration = Duration::from_millis(160);
+const REST_FADE: Duration = Duration::from_millis(220);
 
 // Where the composer was last drawn. A window's views share one, so it slides from one's to
 // the next's.
@@ -54,7 +55,7 @@ pub struct ComposerPlace {
     pub(crate) glide: GlidePlace,
     // On the start screen rather than under the timeline.
     centered: Rc<Cell<Option<bool>>>,
-    timeline: Rc<RefCell<Fade>>,
+    rest: Rc<RefCell<Fade>>,
 }
 
 #[derive(Default)]
@@ -68,7 +69,7 @@ impl ComposerPlace {
     pub fn clear(&self) {
         self.glide.clear();
         self.centered.set(None);
-        self.timeline.borrow_mut().since = None;
+        self.rest.borrow_mut().since = None;
     }
 
     // Whether it changes places. Until the first thread has loaded it has none.
@@ -78,21 +79,21 @@ impl ComposerPlace {
         }
         let moved = (self.centered.replace(Some(centered))).is_some_and(|was| was != centered);
         if moved {
-            let mut fade = self.timeline.borrow_mut();
+            let mut fade = self.rest.borrow_mut();
             let now = fade.clock.tick();
-            fade.since = (!centered).then_some(now);
+            fade.since = Some(now);
         }
         moved
     }
 
     // Draws again until it's all there.
-    pub(crate) fn timeline_opacity(&self, window: &mut Window, cx: &App) -> f32 {
-        let mut fade = self.timeline.borrow_mut();
+    pub(crate) fn rest_opacity(&self, window: &mut Window, cx: &App) -> f32 {
+        let mut fade = self.rest.borrow_mut();
         let Some(since) = fade.since else {
             return 1.;
         };
-        let shown = (fade.clock.tick() - since).saturating_sub(TIMELINE_DELAY);
-        let t = shown.as_secs_f32() / TIMELINE_FADE.as_secs_f32();
+        let shown = (fade.clock.tick() - since).saturating_sub(REST_DELAY);
+        let t = shown.as_secs_f32() / REST_FADE.as_secs_f32();
         if t >= 1. || cx.reduce_motion() {
             fade.since = None;
             return 1.;

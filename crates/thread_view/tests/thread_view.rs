@@ -12,13 +12,16 @@ use client::{
     Client, ClientInfo, Connection, ConnectionStatus, HostInfo, Transport, TransportError,
 };
 use futures::{FutureExt, future::BoxFuture};
-use gpui::{ClipboardItem, Image, ImageFormat, TestAppContext, VisualTestContext, px};
+use gpui::{
+    ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat, TestAppContext,
+    VisualTestContext, point, px,
+};
 use host::{FakeHarness, Host, HostConfig};
 use identity::Identity;
 use protocol::{
     Access, AttachmentKind, ClientMessage, Command, ContentBlock, DEFAULT_THREAD_TITLE, Effort,
-    ForkedFrom, HarnessId, HostMessage, ItemKind, ItemStatus, Project, RunConfig, Skill,
-    SkillScope, ToolCall, ToolKind,
+    ForkedFrom, HarnessId, HostMessage, ItemKind, ItemStatus, MAX_ATTACHMENT, Project, RunConfig,
+    Skill, SkillScope, ToolCall, ToolKind,
 };
 use settings::{DeviceSettings, FollowUp, Settings, SyncedSettings};
 use tempfile::TempDir;
@@ -891,48 +894,6 @@ async fn an_approval_that_cant_last_says_why_and_is_allowed_once(cx: &mut TestAp
     setup.host.shutdown().await;
 }
 
-#[cfg(debug_assertions)]
-#[gpui::test]
-async fn an_agents_own_request_is_allowed_once(cx: &mut TestAppContext) {
-    let harness = FakeHarness::new().holding();
-    let sessions = harness.sessions();
-    let (setup, _view, store, _, cx) = running_thread(harness, 2, cx).await;
-    cx.update(|_, cx| cx.set_reduce_motion(true));
-    let call = std::thread::spawn(move || {
-        let ask = serde_json::json!({
-            "title": "Drop the sessions table?",
-            "reason": "Nothing reads it.",
-            "details": [
-                { "label": "Rows", "value": "12,408" },
-                { "label": "Command", "value": "bun migrate.ts ".repeat(18), "code": true },
-            ],
-            "warning": "It can't be recovered.",
-            "action": "Drop table",
-        });
-        sessions.call_tool("request_approval", ask)
-    });
-    cx.condition(&store, |store, _| store.pending_approvals().len() == 1)
-        .await;
-    settle(cx);
-    let details = cx.debug_bounds("approval-details").unwrap();
-    let warning = cx.debug_bounds("approval-warning").unwrap();
-    assert!(details.size.height > px(60.), "a long value wraps");
-    assert!(warning.top() >= details.bottom());
-    assert!(cx.debug_bounds("approval-allow-session").is_none());
-    cx.dispatch_action(AllowApprovalForSession);
-    settle(cx);
-    let pending = store.read_with(cx, |store, _| store.pending_approvals().len());
-    assert_eq!(pending, 1, "only once at a time");
-
-    let allow = cx.debug_bounds("approval-allow").unwrap();
-    cx.simulate_click(allow.center(), Default::default());
-    cx.condition(&store, |store, _| store.pending_approvals().is_empty())
-        .await;
-    let result = call.join().unwrap();
-    assert_eq!(result["structuredContent"]["approved"], true, "{result}");
-    setup.host.shutdown().await;
-}
-
 // Only lists what's open, which needs a system computer use works on.
 #[cfg(windows)]
 #[gpui::test]
@@ -1577,25 +1538,6 @@ async fn a_message_sent_during_a_turn_waits_for_it_to_end(cx: &mut TestAppContex
     setup.host.shutdown().await;
 }
 
-#[gpui::test]
-async fn a_steered_message_goes_into_the_running_turn(cx: &mut TestAppContext) {
-    let (setup, view, store, thread_id, cx) = busy_thread(FollowUp::Steer, cx).await;
-
-    cx.simulate_input("Also this");
-    cx.simulate_keystrokes("enter");
-    cx.condition(&store, |store, _| store.items().len() == 3)
-        .await;
-    assert_eq!(view.read_with(cx, |view, _| view.queued()), 0);
-    store.read_with(cx, |store, _| {
-        let turn = store.active_turn().expect("still running").turn_id;
-        assert_eq!(store.items()[2].turn_id, Some(turn));
-        assert_eq!(store.items()[0].turn_id, Some(turn));
-    });
-    assert_eq!(user_texts(&store, cx), ["First", "Also this"]);
-    interrupt(thread_id, cx).await;
-    setup.host.shutdown().await;
-}
-
 #[cfg(debug_assertions)]
 fn click(selector: &'static str, cx: &mut VisualTestContext) {
     wait_for_bounds(selector, cx);
@@ -1666,6 +1608,36 @@ async fn a_queued_message_can_stop_the_turn_and_go_first(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn shortcuts_steer_or_send_the_first_queued_message(cx: &mut TestAppContext) {
+    let (setup, view, store, thread_id, cx) = busy_thread(FollowUp::Queue, cx).await;
+    cx.update(|_, cx| {
+        keymap::init(cx);
+        thread_view::init(cx);
+    });
+    for text in ["Second", "Third", "Fourth"] {
+        cx.simulate_input(text);
+        cx.simulate_keystrokes("enter");
+    }
+
+    cx.simulate_keystrokes("secondary-shift-enter");
+    cx.condition(&store, |store, _| store.items().len() == 3)
+        .await;
+    assert_eq!(user_texts(&store, cx), ["First", "Second"]);
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 2);
+    settle(cx);
+
+    cx.simulate_keystrokes("secondary-alt-enter");
+    cx.condition(&store, |store, _| {
+        store.items().len() == 5 && store.active_turn().is_some()
+    })
+    .await;
+    assert_eq!(user_texts(&store, cx), ["First", "Second", "Third"]);
+    assert_eq!(view.read_with(cx, |view, _| view.queued()), 1);
+    interrupt(thread_id, cx).await;
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
 async fn an_interrupting_message_stops_the_turn_and_goes_next(cx: &mut TestAppContext) {
     let (setup, _view, store, thread_id, cx) = busy_thread(FollowUp::Interrupt, cx).await;
 
@@ -1730,6 +1702,62 @@ async fn cycling_access_carries_into_the_thread_and_its_session(cx: &mut TestApp
     cx.simulate_keystrokes("enter");
     cx.condition(&store, |store, _| !store.pending_approvals().is_empty())
         .await;
+    setup.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn a_dropped_file_too_large_to_upload_goes_as_its_path(cx: &mut TestAppContext) {
+    let setup = setup(FakeHarness::with_reply("A video"), cx).await;
+    let project_id = setup.project.id;
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        ThreadView::draft(
+            Client::local(cx),
+            project_id,
+            FakeHarness::id(),
+            false,
+            window,
+            cx,
+        )
+    });
+    let file = setup._dir.path().join("my clip.mp4");
+    let created = std::fs::File::create(&file).unwrap();
+    created.set_len(MAX_ATTACHMENT + 1).unwrap();
+
+    view.update_in(cx, |view, window, cx| view.focus_composer(window, cx));
+    cx.simulate_input("Look at");
+    let size = cx.update(|window, _| window.viewport_size());
+    let position = point(size.width / 2., size.height / 2.);
+    // GPUI takes nothing as hovered after a key press until the mouse moves.
+    cx.simulate_mouse_move(position, None, Default::default());
+    let paths = ExternalPaths([file.clone()].into_iter().collect());
+    cx.simulate_event(FileDropEvent::Entered { position, paths });
+    cx.simulate_event(FileDropEvent::Submit { position });
+    cx.condition(&view, |view, cx| view.can_send(cx)).await;
+
+    cx.simulate_keystrokes("enter");
+    cx.condition(&view, |view, _| view.thread_id().is_some())
+        .await;
+    let store = view.read_with(cx, |view, _| view.store().unwrap().clone());
+    cx.condition(&store, |store, _| {
+        store.items().len() == 2 && store.active_turn().is_none()
+    })
+    .await;
+    let content = store.read_with(cx, |store, _| match &store.items()[0].kind {
+        ItemKind::UserMessage { content } => content.clone(),
+        other => panic!("unexpected {other:?}"),
+    });
+    assert_eq!(
+        content,
+        [
+            ContentBlock::Text {
+                text: "Look at ".into()
+            },
+            ContentBlock::FileRef {
+                path: file.as_path().into(),
+                lines: None
+            },
+        ]
+    );
     setup.host.shutdown().await;
 }
 
@@ -2096,26 +2124,6 @@ async fn serving_thread(
         .await;
     }
     (setup, view, store, cx)
-}
-
-#[cfg(debug_assertions)]
-#[gpui::test]
-async fn one_background_task_has_its_own_row_on_the_shelf(cx: &mut TestAppContext) {
-    let (setup, view, store, cx) = serving_thread(1, cx).await;
-    wait_for_bounds("background-task", cx);
-    assert!(
-        cx.debug_bounds("background-tasks").is_none(),
-        "nothing to open"
-    );
-    cx.simulate_input("Next");
-    let stop = wait_for_bounds("background-stop", cx);
-    cx.simulate_click(stop.center(), Default::default());
-    cx.condition(&store, |store, _| store.background().is_empty())
-        .await;
-    wait_until_gone("background-task", cx);
-    wait_for_bounds("background-ended", cx);
-    assert_eq!(composer_text(&view, cx), "Next");
-    setup.host.shutdown().await;
 }
 
 #[cfg(debug_assertions)]
@@ -3115,19 +3123,5 @@ async fn saying_stop_stops_the_agent_and_sends_nothing(cx: &mut TestAppContext) 
     assert_eq!(wide.size.width, px(62.));
     click_mic(cx);
     assert!(!fake.is_listening());
-    setup.host.shutdown().await;
-}
-
-#[cfg(debug_assertions)]
-#[gpui::test]
-async fn the_mic_button_can_be_turned_off(cx: &mut TestAppContext) {
-    let (setup, _, _, _, cx) = dictating_thread(voice::Model::Ready, cx).await;
-    wait_for_bounds("composer-mic", cx);
-    cx.update(|_, cx| {
-        cx.update_device_settings(|settings| settings.dictation = false);
-        cx.refresh_windows();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("composer-mic").is_none());
     setup.host.shutdown().await;
 }

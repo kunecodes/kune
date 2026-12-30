@@ -4,7 +4,9 @@ use gpui::{
     Styled, div, prelude::FluentBuilder, px,
 };
 use protocol::{BackgroundTask, HarnessId, ItemId, Timestamp, ToolKind};
-use ui::{AnimatedHeight, Color, Icon, IconName, IconSize, Rows, ShelfLine, Spinner, inert};
+use ui::{
+    AnimatedHeight, Color, Icon, IconName, IconSize, Rows, ShelfLine, Spinner, Tooltip, inert,
+};
 
 use crate::{ThreadView, row_action::row_action, status, timeline::tool_icon, tools};
 
@@ -143,7 +145,7 @@ fn task_line(
     let stop = row_action(
         format!("background-stop-{call}"),
         IconName::StopFilled,
-        "Stop",
+        Tooltip::new("Stop"),
         cx.listener(move |this, _, _, cx| this.stop_background(call, cx)),
     );
     line.when_some(running.detail.clone(), ShelfLine::detail)

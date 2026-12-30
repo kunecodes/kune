@@ -73,5 +73,5 @@ Dropping the future `Link::dial` returned aborts the channel. While `accept` wai
 
 - `tests/common/scenarios.rs` is run by `tests/link.rs` on a fake relay (`tests/common/fake_relay.rs`) and by `tests/real_relay.rs` on the server's, so the fake can't drift. The second only runs with `KUNE_RELAY_TEST=1`, and needs `bun` and the server's `TEST_DATABASE_URL`.
 - `src/channel.rs`: peers that break the pairing exchange or predate it.
-- `tests/trust.rs`: pairing and its cap, revoking, and a real `Host` controlled remotely.
+- `tests/trust.rs`: pairing and its cap, and revoking.
 - `tests/e2e.rs`: a thread driven from another device, through a dropped connection.

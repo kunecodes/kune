@@ -14,7 +14,7 @@ use gpui::{
 use model_picker::harness_mark;
 use platform::{TITLE_BAR_HEIGHT, TitleBar};
 use protocol::{HarnessActivity, HarnessId, HarnessInfo, HostPath, ProjectId, Timestamp};
-use settings::Settings;
+use settings::{Settings, SyncedSettings};
 use settings_ui::{FolderBrowser, SignInPanel, display_path, folder_browser_modal};
 use theme::{ActiveTheme, Theme};
 use ui::{
@@ -219,8 +219,10 @@ impl Welcome {
             starting: false,
             opening: None,
             error: None,
-            themes: theme::builtin_names()
-                .filter_map(|stem| Some((stem, Theme::builtin(stem)?)))
+            // The rest are in the settings.
+            themes: ["dark", "light"]
+                .into_iter()
+                .filter_map(|id| Some((id, Theme::builtin(id)?)))
                 .collect(),
             agents_scroll: ScrollHandle::new(),
             projects_scroll: ScrollHandle::new(),
@@ -419,7 +421,7 @@ impl Welcome {
     fn target(&self, cx: &App) -> Target {
         let store = Client::local(cx).host_store();
         let store = store.read(cx);
-        let agent = agents(store.harnesses())
+        let agent = (offered(store.harnesses(), cx.settings()).into_iter())
             .map(|info| progress(readiness(info)))
             .fold(0., f32::max);
         let has_project = !self.picked.is_empty() || !store.projects().is_empty();
@@ -438,7 +440,10 @@ impl Welcome {
 
     fn agents_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let store = Client::local(cx).host_store();
-        let agents: Vec<HarnessInfo> = agents(store.read(cx).harnesses()).cloned().collect();
+        let agents: Vec<HarnessInfo> = (offered(store.read(cx).harnesses(), cx.settings())
+            .into_iter())
+        .cloned()
+        .collect();
         let (title, detail) = headline(&agents);
         let any_ready = agents
             .iter()
@@ -832,7 +837,10 @@ impl Welcome {
                 .cursor_pointer()
                 .hover(|style| style.bg(colors.hover))
                 .on_click(move |_, _, cx| {
-                    cx.update_settings(|settings| settings.theme = stem.to_owned())
+                    cx.update_settings(|settings| {
+                        settings.theme = stem.to_owned();
+                        settings.match_system = false;
+                    })
                 })
                 .child(
                     div()
@@ -1052,11 +1060,27 @@ fn main_button(id: &'static str, main: bool, cx: &App) -> Button {
     }
 }
 
-// Agents that run a CLI, which leaves out the fake one of debug builds.
+// Agents that run a CLI, which leaves out the fake one of debug builds. Another provider's models
+// in Claude Code only show when they're there: there's no command that sets them up.
 fn agents(harnesses: &[HarnessInfo]) -> impl Iterator<Item = &HarnessInfo> {
     harnesses
         .iter()
-        .filter(|info| info.status.path.is_some() || !info.available)
+        .filter(|info| match info.id.is_claude_endpoint() {
+            true => info.available,
+            false => info.status.path.is_some() || !info.available,
+        })
+}
+
+// The ones that are on. With none of them ready, also those that are off but could be used right
+// away, for someone who only has Grok.
+fn offered<'a>(harnesses: &'a [HarnessInfo], settings: &SyncedSettings) -> Vec<&'a HarnessInfo> {
+    let on = |info: &HarnessInfo| settings.harness_enabled(info.id.as_str());
+    let enough = agents(harnesses)
+        .filter(|info| on(info))
+        .any(|info| matches!(readiness(info), Readiness::Ready | Readiness::Checking));
+    agents(harnesses)
+        .filter(|info| on(info) || (!enough && readiness(info) == Readiness::Ready))
+        .collect()
 }
 
 fn readiness(info: &HarnessInfo) -> Readiness {
@@ -1132,6 +1156,12 @@ fn install(harness: &HarnessId) -> Option<(&'static str, &'static str)> {
             false => "curl -fsSL https://chatgpt.com/codex/install.sh | sh",
         };
         Some((command, "https://developers.openai.com/codex/cli"))
+    } else if *harness == HarnessId::GROK {
+        let command = match cfg!(windows) {
+            true => "irm https://x.ai/cli/unified/install.ps1 | iex",
+            false => "curl -fsSL https://x.ai/cli/unified/install.sh | bash",
+        };
+        Some((command, "https://docs.grok.com/build/overview"))
     } else {
         None
     }
@@ -1147,18 +1177,21 @@ fn check_unready(cx: &App) {
     }
 }
 
-// Someone with only Codex signed in shouldn't get Claude Code for their first thread.
+// Someone with only Codex signed in shouldn't get Claude Code for their first thread. One that's
+// off is only taken when there's no other, and turned on.
 fn use_a_ready_agent(cx: &mut App) {
     let store = Client::local(cx).host_store();
-    let ready: Vec<String> = agents(store.read(cx).harnesses())
+    let ready: Vec<String> = (offered(store.read(cx).harnesses(), cx.settings()).into_iter())
         .filter(|info| readiness(info) == Readiness::Ready)
-        .filter(|info| cx.settings().harness_enabled(info.id.as_str()))
         .map(|info| info.id.to_string())
         .collect();
     if !ready.contains(&cx.settings().default_harness)
         && let Some(first) = ready.into_iter().next()
     {
-        cx.update_settings(|settings| settings.default_harness = first);
+        cx.update_settings(|settings| {
+            settings.set_harness_enabled(&first, true);
+            settings.default_harness = first;
+        });
     }
 }
 
@@ -1329,6 +1362,30 @@ mod tests {
             email: signed_in.then(|| "me@example.com".into()),
             ..HarnessAccount::default()
         })
+    }
+
+    #[test]
+    fn grok_is_only_offered_to_someone_without_another_agent() {
+        let ready = HarnessStatus {
+            checked: true,
+            account: account(true),
+            path: Some(protocol::HostPath::from(std::path::Path::new("/bin/agent"))),
+            ..HarnessStatus::default()
+        };
+        let grok = HarnessInfo {
+            id: HarnessId::GROK,
+            ..info(true, ready.clone())
+        };
+        let settings = SyncedSettings::default();
+        let ids = |harnesses: &[HarnessInfo]| -> Vec<HarnessId> {
+            (offered(harnesses, &settings).into_iter())
+                .map(|info| info.id.clone())
+                .collect()
+        };
+        let codex = [info(true, ready), grok.clone()];
+        assert_eq!(ids(&codex), [HarnessId::CODEX]);
+        let missing = [info(false, HarnessStatus::default()), grok];
+        assert_eq!(ids(&missing), [HarnessId::CODEX, HarnessId::GROK]);
     }
 
     #[test]

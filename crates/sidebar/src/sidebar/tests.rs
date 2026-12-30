@@ -3,13 +3,17 @@ use std::{sync::Arc, time::Instant};
 use client::{ClientInfo, Connection, HostInfo as Device, Transport, TransportError};
 use futures::{FutureExt, future::BoxFuture};
 use gpui::{Bounds, Modifiers, TestAppContext, VisualTestContext, size};
-use host::{FakeHarness, Host, HostConfig};
+use host::{FakeHarness, FakeSessions, Host, HostConfig};
 use identity::Identity;
+use protocol::{Access, ContentBlock, HarnessId, RunConfig};
 use settings::DeviceSettings;
 use tempfile::TempDir;
 use theme::Theme;
 
 use super::*;
+
+// An agent that works until it's stopped.
+const HELD: &str = "held";
 
 struct InProcessTransport(Arc<Host>);
 
@@ -34,6 +38,7 @@ impl Render for Root {
 struct Fixture {
     _dir: TempDir,
     host: Arc<Host>,
+    sessions: Arc<FakeSessions>,
     sidebar: Entity<Sidebar>,
     projects: Vec<ProjectRef>,
     // In the first project.
@@ -46,8 +51,11 @@ async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     let dir = tempfile::tempdir().unwrap();
     let identity = Identity::load_or_create_in(dir.path()).unwrap();
     let id = identity.id();
+    let fake = FakeHarness::with_reply("Done");
+    let sessions = fake.sessions();
     let config = HostConfig::new(identity, dir.path().join("host.db"))
-        .harness(FakeHarness::with_reply("Done"));
+        .harness(fake)
+        .harness(FakeHarness::new().with_id(HELD).holding());
     let host = Arc::new(Host::start(config).unwrap());
     cx.update(|cx| {
         settings::init_in_memory(SyncedSettings::default(), DeviceSettings::default(), cx);
@@ -83,7 +91,10 @@ async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     for _ in 0..3 {
         let thread = cx.update(|cx| {
             let harness = FakeHarness::id();
-            let config = Default::default();
+            let config = RunConfig {
+                access: Some(Access::FullAccess),
+                ..RunConfig::default()
+            };
             client.create_thread(projects[0].project, harness, None, None, config, cx)
         });
         threads.push(client.thread_ref(thread.await.unwrap().id));
@@ -103,6 +114,7 @@ async fn setup(cx: &mut TestAppContext) -> (Fixture, &mut VisualTestContext) {
     let fixture = Fixture {
         _dir: dir,
         host,
+        sessions,
         sidebar,
         projects,
         threads,
@@ -311,6 +323,60 @@ async fn cleanup_archives_what_has_been_inactive(cx: &mut TestAppContext) {
     clean_up(16, cx);
     f.until(cx, |thread| thread.archived, 1).await;
     assert_eq!(f.group(Group::Pinned, cx), [kept]);
+    f.host.shutdown().await;
+}
+
+#[gpui::test]
+async fn threads_an_agent_started_fold_once_they_are_done(cx: &mut TestAppContext) {
+    let (mut f, cx) = setup(cx).await;
+    let lead = f.threads[0];
+    let client = cx.update(|_, cx| Client::local(cx));
+    let sent = cx.update(|_, cx| {
+        let text = ContentBlock::Text { text: "Go".into() };
+        client.send_message(lead.thread, vec![text], None, false, false, cx)
+    });
+    sent.await.unwrap();
+    f.until(cx, |thread| thread.unread, 0).await;
+
+    let sessions = f.sessions.clone();
+    let ask = serde_json::json!({ "harness": HELD, "prompt": "Review it" });
+    let started = std::thread::spawn(move || sessions.call_tool("start_thread", ask));
+    let store = client.host_store();
+    cx.condition(&store, |store, _| {
+        (store.all_threads().iter())
+            .any(|t| t.parent.is_some() && t.status == ThreadStatus::Running)
+    })
+    .await;
+    let answer = started.join().unwrap();
+    assert_ne!(answer["isError"], true, "{answer}");
+    let kid = store.read_with(cx, |store, _| {
+        let threads = store.all_threads();
+        threads.iter().find(|t| t.parent.is_some()).unwrap().clone()
+    });
+    assert_eq!(kid.harness, HarnessId::new(HELD));
+    let kid = client.thread_ref(kid.id);
+    f.threads.push(kid);
+    cx.run_until_parked();
+    assert_eq!(f.group(Group::Unread, cx), [lead, kid]);
+    let indent = bounds(Row::Thread(kid), cx).left() - bounds(Row::Thread(lead), cx).left();
+    assert_eq!(indent, px(40.));
+
+    click_button("fold", lead, cx);
+    assert_eq!(f.group(Group::Unread, cx), [lead]);
+    assert_ne!(f.active(cx), Some(Row::Thread(lead)), "it only folds");
+    click_button("fold", lead, cx);
+    assert_eq!(f.group(Group::Unread, cx), [lead, kid]);
+
+    cx.update(|_, cx| client.interrupt(kid.thread, false, cx))
+        .await
+        .unwrap();
+    f.until(cx, |thread| thread.status == ThreadStatus::Idle, 3)
+        .await;
+    assert_eq!(f.group(Group::Unread, cx), [lead], "though it was opened");
+
+    click_button("Mark as done", lead, cx);
+    f.until(cx, |thread| thread.archived, 0).await;
+    f.until(cx, |thread| thread.archived, 3).await;
     f.host.shutdown().await;
 }
 

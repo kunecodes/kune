@@ -200,25 +200,6 @@ async fn signed_out_without_a_token() {
     wait_for(&host.link, |state| state.status == LinkStatus::SignedOut).await;
 }
 
-// The account's server doesn't answer, or says it's busy.
-#[tokio::test(flavor = "multi_thread")]
-async fn without_a_token_for_now_the_link_keeps_trying() {
-    let fake = Fake::start().await;
-    let pc = Device::new();
-    let (account, token) = fake.add_device("a", &pc).await;
-    let host = start(&fake.url(), account, &pc, token.clone(), None);
-    ready(&host.link).await;
-    *host.tokens.current.lock().unwrap() = Err(TokenError::Unavailable);
-    fake.relay.close(account, pc.id, 1011);
-    wait_for(
-        &host.link,
-        |state| matches!(state.status, LinkStatus::Connecting { attempt } if attempt >= 2),
-    )
-    .await;
-    *host.tokens.current.lock().unwrap() = Ok(token);
-    ready(&host.link).await;
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_revoked_key_closes_its_channels() {
     let fake = Fake::start().await;

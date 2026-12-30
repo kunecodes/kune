@@ -1,8 +1,8 @@
-use std::time::Duration;
+use std::{collections::HashSet, time::Duration};
 
 use protocol::{
-    ActionDetail, ActionRequest, ContentBlock, Effort, HarnessInfo, HostState, Item, ItemId,
-    ItemKind, ItemStatus, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, ToolKind,
+    ActionDetail, ActionRequest, ContentBlock, Effort, HarnessId, HarnessInfo, HostState, Item,
+    ItemId, ItemKind, ItemStatus, RunConfig, Thread, ThreadId, ThreadStatus, Timestamp, ToolKind,
     file_mention,
 };
 use serde::de::DeserializeOwned;
@@ -53,8 +53,8 @@ const TOOLS: &[Tool] = &[
     },
     Tool {
         name: "list_agents",
-        description: "The coding agents (harnesses) Kune knows on this device: each one's ID and \
-            name, whether it's installed, its default model, and its models with the effort \
+        description: "The coding agents (harnesses) the user has turned on in Kune on this device: \
+            each one's ID and name, whether it's installed, its default model, and its models with the effort \
             levels each takes. Check it before `start_thread` to pick a harness, model or effort.",
         input_schema: no_arguments,
         read_only: true,
@@ -214,7 +214,7 @@ fn start_thread_schema() -> Value {
         "properties": {
             "harness": {
                 "type": "string",
-                "description": "The coding agent to run: `claude_code` or `codex` (its ID or name).",
+                "description": "The coding agent to run: `claude_code`, `codex`, `grok` or `ollama` (its ID or name).",
             },
             "prompt": { "type": "string", "description": "Its first message." },
             "model": {
@@ -399,17 +399,25 @@ fn request_approval_schema() -> Value {
 }
 
 pub(crate) fn list(uses_computer: bool) -> Vec<Value> {
-    let computer = if uses_computer { computer::TOOLS } else { &[] };
-    (TOOLS.iter().chain(computer))
-        .map(|tool| {
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "inputSchema": (tool.input_schema)(),
-                "annotations": { "readOnlyHint": tool.read_only },
-            })
+    let listed = |tool: &Tool| {
+        json!({
+            "name": tool.name,
+            "description": tool.description,
+            "inputSchema": (tool.input_schema)(),
+            "annotations": { "readOnlyHint": tool.read_only },
         })
-        .collect()
+    };
+    let mut tools: Vec<Value> = TOOLS.iter().map(listed).collect();
+    if uses_computer {
+        tools.extend(computer::TOOLS.iter().map(|tool| {
+            let mut tool = listed(tool);
+            // Claude Code would only tell the agent their names, and it would lose a step to
+            // looking them up.
+            tool["_meta"] = json!({ "anthropic/alwaysLoad": true });
+            tool
+        }));
+    }
+    tools
 }
 
 pub(crate) fn has(name: &str) -> bool {
@@ -626,7 +634,9 @@ async fn read_thread(backend: &dyn Backend, args: &Args<'_>) -> Result<Value, St
 
 async fn list_agents(backend: &dyn Backend) -> Result<Value, String> {
     let state = host_state(backend).await?;
+    let off = backend.harnesses_off().await;
     let agents: Vec<Value> = (state.harnesses.iter())
+        .filter(|harness| !off.contains(&harness.id))
         .map(|harness| {
             let models: Vec<Value> = (harness.models.iter())
                 .map(|model| {
@@ -663,7 +673,7 @@ async fn start_thread(
         return Err("invalid argument prompt: it's empty".into());
     }
     let state = host_state(backend).await?;
-    let harness = find_harness(&state, &wanted)?;
+    let harness = find_harness(&state, &backend.harnesses_off().await, &wanted)?;
     if let Some(model) = &model
         && !harness.models.is_empty()
         && !harness.models.iter().any(|m| m.id == *model)
@@ -912,16 +922,26 @@ fn find_thread(state: &HostState, thread_id: ThreadId) -> Result<&Thread, String
         .ok_or_else(|| format!("No thread {thread_id} on this device."))
 }
 
-fn find_harness<'a>(state: &'a HostState, wanted: &str) -> Result<&'a HarnessInfo, String> {
+fn find_harness<'a>(
+    state: &'a HostState,
+    off: &HashSet<HarnessId>,
+    wanted: &str,
+) -> Result<&'a HarnessInfo, String> {
     let wanted = wanted.trim();
     let harness = (state.harnesses.iter())
         .find(|harness| harness.id.as_str() == wanted || harness.name.eq_ignore_ascii_case(wanted));
     match harness {
-        Some(harness) if harness.available => Ok(harness),
-        Some(harness) => Err(format!("{} isn't installed on this device.", harness.name)),
+        Some(harness) if !harness.available => {
+            Err(format!("{} isn't installed on this device.", harness.name))
+        }
+        Some(harness) if off.contains(&harness.id) => Err(format!(
+            "{} is turned off. The user can turn it on in Kune's settings, under Providers.",
+            harness.name
+        )),
+        Some(harness) => Ok(harness),
         None => {
             let known: Vec<String> = (state.harnesses.iter())
-                .filter(|harness| harness.available)
+                .filter(|harness| harness.available && !off.contains(&harness.id))
                 .map(|harness| format!("{} ({})", harness.id, harness.name))
                 .collect();
             Err(format!(

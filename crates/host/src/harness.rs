@@ -2,6 +2,7 @@ mod claude_code;
 mod cli;
 mod codex;
 mod fake;
+mod grok;
 mod process;
 mod questions;
 mod recent;
@@ -23,6 +24,7 @@ pub use self::{
     claude_code::ClaudeCode,
     codex::Codex,
     fake::{FakeHarness, FakeSessions},
+    grok::Grok,
 };
 
 const INPUT_BUFFER: usize = 16;
@@ -76,6 +78,12 @@ pub trait Harness: Send + Sync + 'static {
 
     fn update(&self) -> HarnessFuture<Result<(), HarnessError>> {
         unsupported(self.info().name, "update")
+    }
+
+    // Whether this tool of the agent's leaves something waiting in the session (a timer, a
+    // watch) that would be lost with it and isn't reported as background work.
+    fn leaves_waiting(&self, _tool: &str) -> bool {
+        false
     }
 
     /// Running sessions keep the binary they started with.

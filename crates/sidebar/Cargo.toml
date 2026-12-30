@@ -26,4 +26,5 @@ gpui = { workspace = true, features = ["test-support"] }
 host = { path = "../host" }
 identity = { path = "../identity" }
 settings = { path = "../settings", features = ["test-support"] }
+serde_json.workspace = true
 tempfile.workspace = true

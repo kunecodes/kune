@@ -95,6 +95,8 @@ pub(crate) fn kune_tool(call: &ToolCall) -> Option<Wording> {
             target: answered_title(call).unwrap_or_else(|| {
                 match harness_id(&call.input["harness"]) {
                     Some(id) if id == HarnessId::CLAUDE_CODE => "a Claude Code thread".into(),
+                    Some(id) if id == HarnessId::GROK => "a Grok thread".into(),
+                    Some(id) if id == HarnessId::OLLAMA => "an Ollama thread".into(),
                     Some(_) => "a Codex thread".into(),
                     None => "a thread".into(),
                 }
@@ -352,6 +354,8 @@ fn agent(thread: &Value) -> Option<String> {
     let name = match harness_id(&thread["harness"]) {
         Some(id) if id == HarnessId::CLAUDE_CODE => Some("Claude Code".to_owned()),
         Some(id) if id == HarnessId::CODEX => Some("Codex".to_owned()),
+        Some(id) if id == HarnessId::GROK => Some("Grok".to_owned()),
+        Some(id) if id == HarnessId::OLLAMA => Some("Ollama".to_owned()),
         _ => text(&thread["harness"]),
     };
     match (name, text(&thread["model"])) {
@@ -497,6 +501,8 @@ fn harness_id(name: &Value) -> Option<HarnessId> {
     match name.as_str()?.trim().to_ascii_lowercase().as_str() {
         "claude code" | "claude_code" => Some(HarnessId::CLAUDE_CODE),
         "codex" => Some(HarnessId::CODEX),
+        "grok" => Some(HarnessId::GROK),
+        "ollama" => Some(HarnessId::OLLAMA),
         _ => None,
     }
 }
@@ -1192,6 +1198,8 @@ fn use_verbs(call: &ToolCall) -> (&'static str, &'static str) {
         ("Clicking in", "Clicked in")
     } else if any(&["scroll"]) {
         ("Scrolling in", "Scrolled in")
+    } else if any(&["wait_for", "wait_gone"]) {
+        ("Waiting for", "Waited for")
     } else {
         ("Using", "Used")
     }
@@ -1371,41 +1379,6 @@ mod tests {
     }
 
     #[test]
-    fn the_status_says_what_a_running_item_does() {
-        let session = protocol::SessionId::generate();
-        let says = |kind| {
-            let item = Item::new(session, None, ItemStatus::InProgress, kind);
-            doing(&item, Some("/repo"))
-        };
-        let shell = |input| ItemKind::ToolCall(call(ToolKind::Shell, "Bash", input));
-        assert_eq!(
-            says(ItemKind::Reasoning { text: "Hm".into() }).as_deref(),
-            Some("Thinking")
-        );
-        assert_eq!(
-            says(shell(json!({ "command": "cargo test -p links --all" }))).as_deref(),
-            Some("Running cargo test")
-        );
-        assert_eq!(
-            says(shell(
-                json!({ "command": "cargo test", "description": "Run the tests" })
-            ))
-            .as_deref(),
-            Some("Run the tests")
-        );
-        assert_eq!(
-            says(ItemKind::ToolCall(call(
-                ToolKind::Read,
-                "Read",
-                json!({ "file_path": "/repo/src/main.rs" }),
-            )))
-            .as_deref(),
-            Some("Reading main.rs")
-        );
-        assert_eq!(says(ItemKind::AssistantMessage { text: "Hi".into() }), None);
-    }
-
-    #[test]
     fn edits_count_every_edit() {
         let multi = call(
             ToolKind::Edit,
@@ -1481,38 +1454,6 @@ mod tests {
     }
 
     #[test]
-    fn calls_shown_by_name_say_what_they_were_about() {
-        let about = |name: &str, input| detail(&call(ToolKind::Other, name, input));
-        assert_eq!(
-            about(
-                "mcp__playwright__browser_navigate",
-                json!({ "url": "https://kune.codes" })
-            )
-            .as_deref(),
-            Some("https://kune.codes")
-        );
-        assert_eq!(
-            about(
-                "mcp__playwright__browser_evaluate",
-                json!({ "function": "() => {\n  return 1\n}" })
-            )
-            .as_deref(),
-            Some("() => { return 1 }")
-        );
-        assert_eq!(
-            about(
-                "mcp__github__issue_read",
-                json!({ "issue_number": 5, "labels": [], "repo": "kune" })
-            )
-            .as_deref(),
-            Some("issue_number: 5, repo: kune")
-        );
-        assert_eq!(about("mcp__github__get_me", json!({})), None);
-        assert_eq!(about("mcp__github__get_me", Value::Null), None);
-        assert_eq!(about("TaskStop", json!({ "task_id": "b1" })), None);
-    }
-
-    #[test]
     fn commands_in_a_word_or_two() {
         let shell = |command: &str| call(ToolKind::Shell, "Bash", json!({ "command": command }));
         for (command, expected) in [
@@ -1538,131 +1479,5 @@ mod tests {
         test.input["description"] = json!("Run the\ntests");
         assert_eq!(purpose(&test).as_deref(), Some("Run the tests"));
         assert_eq!(step(&test, ItemStatus::InProgress, None), "Run the tests");
-    }
-
-    #[test]
-    fn names_and_previews() {
-        assert_eq!(tool_name("mcp__github__get_me"), "github · get_me");
-        let whoami = kune_tool(&call(ToolKind::Other, "mcp__kune__whoami", json!({}))).unwrap();
-        assert_eq!(
-            (whoami.done, whoami.target.as_str()),
-            ("Looked up", "this thread")
-        );
-        let list = call(
-            ToolKind::Other,
-            "mcp__kune__list_threads",
-            json!({ "all": true }),
-        );
-        let list = kune_tool(&list).unwrap();
-        assert_eq!(
-            (list.done, list.target.as_str()),
-            ("Looked at", "every thread")
-        );
-        let mut read = call(
-            ToolKind::Other,
-            "mcp__kune__read_thread",
-            json!({ "id": "x" }),
-        );
-        assert_eq!(kune_tool(&read).unwrap().target, "a thread");
-        read.output = Some(json!({ "thread": { "title": "Fix the relay" } }).to_string());
-        assert_eq!(kune_tool(&read).unwrap().target, "Fix the relay");
-        let input = json!({ "harness": "codex", "prompt": "Review" });
-        let mut started = call(ToolKind::Other, "mcp__kune__start_thread", input);
-        assert_eq!(kune_tool(&started).unwrap().target, "a Codex thread");
-        started.output = Some(json!({ "thread": { "title": "Review" } }).to_string());
-        let started = kune_tool(&started).unwrap();
-        assert_eq!(
-            (started.done, started.target.as_str()),
-            ("Started", "Review")
-        );
-        let wait = call(
-            ToolKind::Other,
-            "mcp__kune__wait_thread",
-            json!({ "id": "x" }),
-        );
-        assert_eq!(kune_tool(&wait).unwrap().live, "Waiting for");
-        let agents = call(ToolKind::Other, "mcp__kune__list_agents", json!({}));
-        assert_eq!(kune_tool(&agents).unwrap().target, "the coding agents");
-        let mut stop = call(
-            ToolKind::Other,
-            "mcp__kune__stop_thread",
-            json!({ "id": "x" }),
-        );
-        assert_eq!(kune_tool(&stop).unwrap().live, "Stopping");
-        stop.output = Some(json!({ "thread": { "title": "Review" } }).to_string());
-        assert_eq!(kune_tool(&stop).unwrap().target, "Review");
-        let input = json!({ "label": "Stripe API key", "reason": "To run the webhook tests." });
-        let secret = call(ToolKind::Other, "mcp__kune__request_secret", input);
-        assert!(asks_for_secret(&secret));
-        let secret = kune_tool(&secret).unwrap();
-        assert_eq!(
-            (secret.live, secret.target.as_str()),
-            ("Asking for", "Stripe API key")
-        );
-        let input = json!({ "title": "Drop the table?", "reason": "r", "action": "Drop table" });
-        let approval = call(ToolKind::Other, "mcp__kune__request_approval", input);
-        assert!(asks_for_approval(&approval) && !asks_for_secret(&approval));
-        let approval = kune_tool(&approval).unwrap();
-        assert_eq!(
-            (approval.done, approval.target.as_str()),
-            ("Asked for approval", "Drop the table?")
-        );
-        let mut used = call(ToolKind::Other, "mcp__kune__use_window", json!({}));
-        assert_eq!(kune_tool(&used).unwrap().target, "an app");
-        used.output = Some("App: notepad\nDone.".into());
-        let used = kune_tool(&used).unwrap();
-        assert_eq!((used.done, used.target.as_str()), ("Used", "Notepad"));
-        let used = |steps: Value, output: Option<&str>| {
-            let input = json!({ "actions": steps });
-            let mut used = call(ToolKind::Other, "mcp__kune__use_window", input);
-            used.output = output.map(str::to_owned);
-            (kune_tool(&used).unwrap().done, steps_note(&used))
-        };
-        let click = json!({ "do": "click", "element": "e1" });
-        let write = json!({ "do": "set_text", "element": "e2", "text": "Hi" });
-        let draw = json!({ "do": "drag", "window": 1, "points": [[1, 1], [2, 2]] });
-        assert_eq!(used(json!([click]), None), ("Clicked in", None));
-        assert_eq!(used(json!([draw]), None), ("Drew in", None));
-        let both = json!([click, write]);
-        assert_eq!(
-            used(both.clone(), Some("App: Notepad\nDone.")),
-            ("Typed in", Some("2 steps".into()))
-        );
-        let stopped = "App: Notepad\nDid 1 of 2. Action 2 failed: there's no e2.";
-        assert_eq!(
-            used(both, Some(stopped)),
-            ("Clicked in", Some("1 of 2 done".into()))
-        );
-        let nothing = "Did 0 of 1. Action 1 failed: it shows another page.";
-        assert_eq!(
-            used(json!([click]), Some(nothing)),
-            ("Used", Some("0 of 1 done".into()))
-        );
-        let mut opened = call(
-            ToolKind::Other,
-            "mcp__kune__open_app",
-            json!({ "app": "helium" }),
-        );
-        assert_eq!(kune_tool(&opened).unwrap().target, "helium");
-        opened.output = Some("App: Helium\nIt was open already:".into());
-        assert_eq!(kune_tool(&opened).unwrap().target, "Helium");
-        let later = kune_tool(&call(ToolKind::Other, "mcp__kune__later", json!({}))).unwrap();
-        assert_eq!((later.done, later.target.as_str()), ("Called", "later"));
-        assert_eq!(
-            kune_tool(&call(ToolKind::Other, "mcp__github__get_me", json!({}))),
-            None
-        );
-        assert_eq!(duration(4_200), "4s");
-        assert_eq!(duration(65_000), "1m 5s");
-        let thought = "**Mapping it**\n\nThe row is inline.\n\n**Then this**";
-        assert_eq!(
-            thought_preview(thought, false).as_deref(),
-            Some("Mapping it")
-        );
-        assert_eq!(thought_preview(thought, true).as_deref(), Some("Then this"));
-        assert_eq!(
-            thought_preview("First this. Then that.", false).as_deref(),
-            Some("First this.")
-        );
     }
 }

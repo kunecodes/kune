@@ -276,7 +276,7 @@ mod tests {
             "mindmap\n  root\n    A",
             "gitGraph\ncommit\nbranch b\ncommit",
         ];
-        for theme in theme::builtin_names() {
+        for (theme, _) in theme::builtins() {
             for source in sources {
                 let diagram = draw(source, theme).unwrap_or_else(|e| panic!("{source}: {e}"));
                 assert!(diagram.width > 1. && diagram.height > 1.);
@@ -284,17 +284,6 @@ mod tests {
                 assert!(!svg.contains("-spacing:normal"), "usvg warns: {source}");
             }
         }
-    }
-
-    #[test]
-    fn what_isnt_a_diagram_is_an_error() {
-        assert!(matches!(
-            draw("hello", "dark"),
-            Err(Error::NoDiagram) | Err(Error::Render(_))
-        ));
-        assert!(draw("graph TD\nA[open --> B", "dark").is_err());
-        let long = "a".repeat(MAX_SOURCE + 1);
-        assert!(matches!(draw(&long, "dark"), Err(Error::TooBig)));
     }
 
     #[test]

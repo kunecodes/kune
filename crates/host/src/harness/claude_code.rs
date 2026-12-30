@@ -1,7 +1,9 @@
 mod cli;
+mod endpoint;
 mod generate;
 mod goal;
 mod models;
+mod ollama;
 mod parser;
 mod recent;
 mod skills;
@@ -10,19 +12,23 @@ mod usage;
 mod wire;
 
 use std::{
+    collections::VecDeque,
     io::{self, Write},
     path::{Path, PathBuf},
     process::Stdio,
 };
 
-use protocol::{HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill, UsageLimit};
+use protocol::{EndReason, HarnessId, HarnessInfo, HarnessStatus, HostPath, Skill, UsageLimit};
 use serde_json::json;
 use tempfile::NamedTempFile;
+use tokio::sync::mpsc;
 
-use self::parser::Parser;
+use self::{endpoint::Endpoint, parser::Parser};
 use super::{
-    GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessOutput,
-    HarnessSession, RecentUse, SignIn, StartOptions, cli::Binary, process::Process,
+    GenerateOptions, Generation, Harness, HarnessCheck, HarnessError, HarnessFuture, HarnessInput,
+    HarnessOutput, HarnessSession, RecentUse, SignIn, StartOptions,
+    cli::Binary,
+    process::{Process, Protocol, before_start},
 };
 
 // `--permission-prompt-tool stdio` is undocumented but needed: without it `--permission-prompts
@@ -51,6 +57,9 @@ const ARGS: &[&str] = &[
 pub struct ClaudeCode {
     binary: Binary,
     releases_url: Option<String>,
+    // Another provider's models instead of Anthropic's. It's a harness of its own then, without
+    // an account, limits or updates.
+    endpoint: Option<Endpoint>,
 }
 
 impl ClaudeCode {
@@ -62,6 +71,16 @@ impl ClaudeCode {
         Self {
             binary: Binary::new("claude", path),
             releases_url: Some(cli::RELEASES_URL.to_owned()),
+            endpoint: None,
+        }
+    }
+
+    // The same Claude Code, on Ollama's models. `host` is `OLLAMA_HOST`, if it's set.
+    pub fn ollama(&self, host: Option<&str>) -> Self {
+        Self {
+            binary: self.binary.clone(),
+            releases_url: None,
+            endpoint: Some(Endpoint::ollama(host)),
         }
     }
 
@@ -78,13 +97,34 @@ impl ClaudeCode {
     fn not_installed() -> HarnessError {
         HarnessError::NotInstalled(Self::NAME.to_owned())
     }
+
+    // What Claude Code does with its own account and updates.
+    fn own(&self, what: &'static str) -> Result<PathBuf, HarnessError> {
+        if let Some(endpoint) = &self.endpoint {
+            return Err(HarnessError::Unsupported {
+                name: endpoint.name().to_owned(),
+                what,
+            });
+        }
+        self.binary().ok_or_else(Self::not_installed)
+    }
 }
 
 const SUGGESTIONS_ENV: &str = "CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION";
 
 impl Harness for ClaudeCode {
+    fn leaves_waiting(&self, tool: &str) -> bool {
+        matches!(
+            tool,
+            "CronCreate" | "ScheduleWakeup" | "Monitor" | "Workflow"
+        )
+    }
+
     fn info(&self) -> HarnessInfo {
         let binary = self.binary();
+        if let Some(endpoint) = &self.endpoint {
+            return endpoint.info(binary.is_some());
+        }
         HarnessInfo {
             id: HarnessId::CLAUDE_CODE,
             name: Self::NAME.to_owned(),
@@ -112,11 +152,27 @@ impl Harness for ClaudeCode {
 
     fn load(&self) -> HarnessFuture<bool> {
         let binary = self.binary.clone();
-        Box::pin(async move { binary.load().await })
+        let endpoint = self.endpoint.clone();
+        Box::pin(async move {
+            let found = binary.load().await;
+            match endpoint {
+                Some(endpoint) => endpoint.refresh().await.unwrap_or_default() || found,
+                None => found,
+            }
+        })
     }
 
     fn check(&self) -> HarnessFuture<HarnessCheck> {
         let binary = self.binary.clone();
+        if let Some(endpoint) = self.endpoint.clone() {
+            return Box::pin(async move {
+                let checked = endpoint.check(binary.locate().await.is_ok()).await;
+                HarnessCheck {
+                    account: None,
+                    error: checked.err().map(|error| error.to_string()),
+                }
+            });
+        }
         Box::pin(async move {
             let found = match binary.locate().await {
                 Ok(found) => found,
@@ -150,11 +206,18 @@ impl Harness for ClaudeCode {
     }
 
     fn usage(&self) -> HarnessFuture<Result<Vec<UsageLimit>, HarnessError>> {
+        if self.endpoint.is_some() {
+            return Box::pin(std::future::ready(Ok(Vec::new())));
+        }
         let binary = self.binary();
         Box::pin(async move { usage::read(&binary.ok_or_else(Self::not_installed)?).await })
     }
 
     fn recent_folders(&self, limit: usize) -> HarnessFuture<Vec<RecentUse>> {
+        // They're in the same logs as Claude Code's own.
+        if self.endpoint.is_some() {
+            return Box::pin(std::future::ready(Vec::new()));
+        }
         Box::pin(async move {
             let find = move || cli::config_dir().map(|dir| recent::find(&dir, limit));
             let found = tokio::task::spawn_blocking(find).await;
@@ -163,24 +226,26 @@ impl Harness for ClaudeCode {
     }
 
     fn sign_in(&self) -> HarnessFuture<Result<SignIn, HarnessError>> {
-        let binary = self.binary();
-        Box::pin(async move { cli::sign_in(binary.ok_or_else(Self::not_installed)?).await })
+        let binary = self.own("sign in");
+        Box::pin(async move { cli::sign_in(binary?).await })
     }
 
     fn sign_out(&self) -> HarnessFuture<Result<(), HarnessError>> {
-        let binary = self.binary();
-        Box::pin(async move { cli::sign_out(binary.ok_or_else(Self::not_installed)?).await })
+        let binary = self.own("sign out");
+        Box::pin(async move { cli::sign_out(binary?).await })
     }
 
     fn update(&self) -> HarnessFuture<Result<(), HarnessError>> {
-        let binary = self.binary();
-        Box::pin(async move { cli::update(binary.ok_or_else(Self::not_installed)?).await })
+        let binary = self.own("update");
+        Box::pin(async move { cli::update(binary?).await })
     }
 
     fn set_path(&self, path: Option<PathBuf>) {
         self.binary.set_path(path);
     }
 
+    // On an endpoint Claude starts once the model's context is known, which can take a while.
+    //
     // A new session gets the Kune session ID as its `--session-id`, a copy of another one too; a
     // resumed one keeps its ID. Either way the ID is reported first, so it's saved before any output.
     fn start(&self, options: StartOptions) -> Result<HarnessSession, HarnessError> {
@@ -211,7 +276,8 @@ impl Harness for ClaudeCode {
         });
         let mut command = super::cli::command(&binary);
         command.args(ARGS);
-        if options.suggest {
+        // A suggestion is another request, which a local model would keep the user waiting with.
+        if options.suggest && self.endpoint.is_none() {
             command.args(["--prompt-suggestions", "true"]);
             // Without it Claude can leave them out, whatever the flag says.
             if std::env::var_os(SUGGESTIONS_ENV).is_none() {
@@ -235,12 +301,12 @@ impl Harness for ClaudeCode {
         for dir in options.add_dirs.iter().filter(|dir| dir.is_dir()) {
             command.arg("--add-dir").arg(dir);
         }
-        let child = command.spawn().map_err(|source| HarnessError::Spawn {
+        let spawn_error = |source| HarnessError::Spawn {
             name: Self::NAME.to_owned(),
             source,
-        })?;
+        };
 
-        let (session, io) = HarnessSession::pair();
+        let (session, mut io) = HarnessSession::pair();
         let _ = io.output.try_send(HarnessOutput::SessionInfo {
             harness_session_id: Some(harness_session_id.clone()),
             model: None,
@@ -248,21 +314,86 @@ impl Harness for ClaudeCode {
         let thread_id = options.thread_id;
         let parser =
             Parser::new(options.session_id, Some(harness_session_id)).continuing(options.resume);
+        let Some(endpoint) = self.endpoint.clone() else {
+            let child = command.spawn().map_err(spawn_error)?;
+            tokio::spawn(async move {
+                let _mcp_config = mcp_config;
+                Process::new("claude", thread_id, child, parser, io)
+                    .run()
+                    .await;
+            });
+            return Ok(session);
+        };
+        let model = options.config.model.unwrap_or_default();
         tokio::spawn(async move {
             let _mcp_config = mcp_config;
-            Process::new("claude", thread_id, child, parser, io)
-                .run()
-                .await;
+            let Some((context, held)) = context_for(&endpoint, &model, &mut io.input).await else {
+                let _ = (io.output.send(HarnessOutput::Exited(EndReason::Stopped))).await;
+                return;
+            };
+            let started = context.and_then(|context| {
+                command.envs(endpoint.env(&model, context));
+                Ok((command.spawn().map_err(spawn_error)?, context))
+            });
+            match started {
+                Ok((child, context)) => {
+                    let parser = parser.on_endpoint(context);
+                    Process::new("claude", thread_id, child, parser, io)
+                        .with_held(held)
+                        .run()
+                        .await;
+                }
+                Err(error) => {
+                    let mut parser = parser;
+                    // Else the thread would lose the message that ran into it.
+                    let mut outputs: Vec<_> = (held.into_iter())
+                        .flat_map(|input| parser.input(input).outputs)
+                        .collect();
+                    outputs.extend(parser.fail(error.to_string()).outputs);
+                    for output in outputs {
+                        let _ = io.output.send(output).await;
+                    }
+                    let reason = EndReason::Crashed {
+                        code: None,
+                        message: Some(error.to_string()),
+                    };
+                    let _ = io.output.send(HarnessOutput::Exited(reason)).await;
+                }
+            }
         });
         Ok(session)
     }
 
     fn generate(&self, options: GenerateOptions) -> Generation {
         let binary = self.binary();
+        let endpoint = self.endpoint.clone();
         Box::pin(async move {
             let binary = binary.ok_or_else(Self::not_installed)?;
-            generate::run(&binary, options).await
+            generate::run(&binary, endpoint, options).await
         })
+    }
+}
+
+// The model's context, and what the session was told meanwhile; `None` when it's stopped first. A
+// session prepared for a message can fail before that comes. It waits for it, to have where to
+// say so, and tries again then: the user may have fixed it.
+async fn context_for(
+    endpoint: &Endpoint,
+    model: &str,
+    input: &mut mpsc::Receiver<HarnessInput>,
+) -> Option<(Result<Option<u64>, HarnessError>, VecDeque<HarnessInput>)> {
+    let mut held = VecDeque::new();
+    loop {
+        let (context, more) = before_start(endpoint.context(model), input).await?;
+        held.extend(more);
+        let asked = (held.iter()).any(|input| matches!(input, HarnessInput::UserMessage { .. }));
+        if context.is_ok() || asked {
+            return Some((context, held));
+        }
+        match input.recv().await? {
+            HarnessInput::Stop => return None,
+            input => held.push_back(input),
+        }
     }
 }
 

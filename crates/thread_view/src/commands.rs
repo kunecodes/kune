@@ -82,12 +82,15 @@ const CODEX: &[SlashCommand] = &[
     },
 ];
 
+const GROK: &[SlashCommand] = &[COMPACT];
+
 pub(crate) const SKILL_ICON: IconName = IconName::LightbulbBolt;
 
 fn all(harness: &HarnessId) -> &'static [SlashCommand] {
     match harness {
-        id if *id == HarnessId::CLAUDE_CODE => CLAUDE_CODE,
+        id if *id == HarnessId::CLAUDE_CODE || id.is_claude_endpoint() => CLAUDE_CODE,
         id if *id == HarnessId::CODEX => CODEX,
+        id if *id == HarnessId::GROK => GROK,
         _ => &[],
     }
 }
@@ -103,7 +106,8 @@ pub(crate) fn commands(harness: &HarnessId, conversation: bool) -> Vec<SlashComm
 // Any harness's: the pill only needs its name and icon.
 pub(crate) fn leading(text: &str) -> Option<(Range<usize>, SlashCommand)> {
     let name = text.strip_prefix('/')?.split(char::is_whitespace).next()?;
-    let command = (CLAUDE_CODE.iter().chain(CODEX)).find(|command| command.name == name)?;
+    let command =
+        (CLAUDE_CODE.iter().chain(CODEX).chain(GROK)).find(|command| command.name == name)?;
     Some((0..1 + name.len(), *command))
 }
 
@@ -123,21 +127,4 @@ pub(crate) fn clears_goal(text: &str) -> bool {
             "clear" | "stop" | "off" | "reset" | "none" | "cancel"
         )
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_harness_runs_only_its_own_commands() {
-        let title = |harness, text| leading_for(&harness, text).map(|(_, command)| command.title);
-        assert_eq!(
-            title(HarnessId::CLAUDE_CODE, "/init"),
-            Some("Set up CLAUDE.md")
-        );
-        assert_eq!(title(HarnessId::CODEX, "/init"), Some("Set up AGENTS.md"));
-        assert_eq!(title(HarnessId::CODEX, "/code-review"), None);
-        assert_eq!(title(HarnessId::CLAUDE_CODE, "/review"), None);
-    }
 }

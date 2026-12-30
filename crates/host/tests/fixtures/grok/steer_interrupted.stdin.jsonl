@@ -1,0 +1,10 @@
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientInfo":{"name":"kune","title":"Kune","version":"0.0.0"},"clientCapabilities":{"fs":{"readTextFile":false,"writeTextFile":false},"terminal":false},"_meta":{"clientType":"extension"}}}
+{"jsonrpc":"2.0","id":1,"method":"authenticate","params":{"methodId":"cached_token","_meta":{"headless":true}}}
+{"jsonrpc":"2.0","id":2,"method":"session/new","params":{"cwd":"C:\\repo","mcpServers":[]}}
+{"jsonrpc":"2.0","id":3,"method":"session/set_config_option","params":{"sessionId":"bd6d701f-7c2e-49a4-810e-1deb25436220","configId":"model","value":"composer-2.5"}}
+{"jsonrpc":"2.0","id":4,"method":"session/set_config_option","params":{"sessionId":"bd6d701f-7c2e-49a4-810e-1deb25436220","configId":"fast","value":"false"}}
+{"jsonrpc":"2.0","id":5,"method":"session/prompt","params":{"sessionId":"bd6d701f-7c2e-49a4-810e-1deb25436220","prompt":[{"type":"text","text":"Run `sleep 20` in the foreground, then reply with exactly: apple"}]}}
+{"jsonrpc":"2.0","id":6,"method":"_x.ai/interject","params":{"sessionId":"bd6d701f-7c2e-49a4-810e-1deb25436220","interjectionId":"steer-1","text":"Reply with exactly `pear` instead."}}
+{"jsonrpc":"2.0","id":0,"result":{"outcome":{"outcome":"selected","optionId":"allow-once"}}}
+{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"bd6d701f-7c2e-49a4-810e-1deb25436220","_meta":{"cancelTrigger":"ctrl_c"}}}
+{"jsonrpc":"2.0","id":7,"method":"session/prompt","params":{"sessionId":"bd6d701f-7c2e-49a4-810e-1deb25436220","prompt":[{"type":"text","text":"Reply with exactly: hello"}]}}

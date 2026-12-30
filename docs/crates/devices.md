@@ -31,4 +31,4 @@ Its UI is in `crates/settings_ui/src/devices.rs` and `crates/app_shell/src/appro
 - Dial errors that retrying can't fix must become `Refusal`s, or the client keeps dialing.
 - Only hosts this crate added are touched in `Hosts`: the local one and the debug second host aren't its own.
 
-Tests are in `src/lib.rs`, `src/requests.rs` and `src/transport.rs`: `cargo test -p devices`. Pairing and revoking end to end are tested in `remote`.
+Tests are in `src/lib.rs` and `src/requests.rs`: `cargo test -p devices`. Pairing and revoking end to end are tested in `remote`.

@@ -8,8 +8,10 @@ const CLAUDE_ORANGE: u32 = 0xD97757;
 pub fn harness_icon(harness_id: &str) -> Option<Icon> {
     let (icon, color) = match harness_id {
         "claude_code" => (IconName::Claude, Some(CLAUDE_ORANGE)),
-        // OpenAI's mark is monochrome, so it takes the text color.
+        // These marks are monochrome, so they take the text color.
         "codex" => (IconName::Openai, None),
+        "grok" => (IconName::Grok, None),
+        "ollama" => (IconName::Ollama, None),
         _ => return None,
     };
     let icon = Icon::new(icon).icon_size(IconSize::Small);

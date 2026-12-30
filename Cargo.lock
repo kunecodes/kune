@@ -1049,12 +1049,8 @@ dependencies = [
  "base64 0.23.1",
  "futures",
  "gpui",
- "host",
- "identity",
  "percent-encoding",
  "protocol",
- "serde_json",
- "tempfile",
  "thiserror 2.0.21",
  "tokio",
  "tracing",
@@ -4140,7 +4136,7 @@ dependencies = [
 
 [[package]]
 name = "kune"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "account",
  "anyhow",
@@ -7796,7 +7792,10 @@ dependencies = [
  "client",
  "computer_use",
  "devices",
+ "futures",
  "gpui",
+ "host",
+ "identity",
  "keymap",
  "model_picker",
  "notifications",
@@ -7805,6 +7804,7 @@ dependencies = [
  "protocol",
  "remote",
  "settings",
+ "tempfile",
  "theme",
  "tracing",
  "ui",
@@ -7922,6 +7922,7 @@ dependencies = [
  "model_picker",
  "project_icon",
  "protocol",
+ "serde_json",
  "settings",
  "settings_ui",
  "tempfile",
@@ -8498,9 +8499,12 @@ name = "theme"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "paths",
  "serde",
  "serde_json",
  "settings",
+ "tempfile",
+ "thiserror 2.0.21",
  "tracing",
 ]
 

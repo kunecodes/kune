@@ -4,7 +4,7 @@ use protocol::Effort;
 use serde::Deserialize;
 use tokio::io::AsyncWriteExt;
 
-use super::ClaudeCode;
+use super::{ClaudeCode, endpoint::Endpoint};
 use crate::harness::{GenerateOptions, HarnessError};
 
 // Under the client's 30 s request timeout, so a slow answer is killed rather than left running.
@@ -36,7 +36,16 @@ struct Output {
     result: Option<String>,
 }
 
-pub(super) async fn run(binary: &Path, options: GenerateOptions) -> Result<String, HarnessError> {
+pub(super) async fn run(
+    binary: &Path,
+    endpoint: Option<Endpoint>,
+    options: GenerateOptions,
+) -> Result<String, HarnessError> {
+    let name = endpoint.as_ref().map_or(ClaudeCode::NAME, Endpoint::name);
+    let failed = |message: String| HarnessError::Generate {
+        name: name.to_owned(),
+        message,
+    };
     let mut command = crate::harness::cli::command(binary);
     command
         .args(ARGS)
@@ -46,8 +55,15 @@ pub(super) async fn run(binary: &Path, options: GenerateOptions) -> Result<Strin
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    if let Some(endpoint) = &endpoint {
+        let model = options.config.model.as_deref().unwrap_or_default();
+        command
+            .envs(endpoint.env(model, None))
+            // A small model can think past the timeout.
+            .env("MAX_THINKING_TOKENS", "0");
+    }
     let mut child = command.spawn().map_err(|source| HarnessError::Spawn {
-        name: ClaudeCode::NAME.to_owned(),
+        name: name.to_owned(),
         source,
     })?;
     let mut stdin = child.stdin.take().expect("stdin is piped");
@@ -93,11 +109,4 @@ fn config_args(options: &GenerateOptions) -> Vec<String> {
         args.extend(["--effort".into(), effort.as_str().into()]);
     }
     args
-}
-
-fn failed(message: String) -> HarnessError {
-    HarnessError::Generate {
-        name: ClaudeCode::NAME.to_owned(),
-        message,
-    }
 }

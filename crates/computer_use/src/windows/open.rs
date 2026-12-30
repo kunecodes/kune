@@ -73,7 +73,12 @@ impl Worker {
             Some(window) if by_window => window.app.clone(),
             _ => app,
         };
-        Ok(Opened { app, how, windows })
+        Ok(Opened {
+            app,
+            how,
+            windows,
+            outline: None,
+        })
     }
 
     fn restore(&self, window: HWND) -> Result<(), Error> {
@@ -166,6 +171,7 @@ impl Worker {
                     app: app.name,
                     how: How::Started,
                     windows: described(&found)?,
+                    outline: None,
                 });
             }
             if late {

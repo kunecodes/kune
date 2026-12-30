@@ -255,15 +255,15 @@ fn text_row(
     )
 }
 
-type OnText = Rc<dyn Fn(String, &mut App)>;
+pub(crate) type OnText = Rc<dyn Fn(String, &mut App)>;
 
 // Saves as it's typed, and follows changes made elsewhere: a reset, or the file.
 #[derive(IntoElement)]
-struct TextSetting {
-    id: SharedString,
-    text: SharedString,
-    placeholder: &'static str,
-    on_change: OnText,
+pub(crate) struct TextSetting {
+    pub id: SharedString,
+    pub text: SharedString,
+    pub placeholder: &'static str,
+    pub on_change: OnText,
 }
 
 struct Field {

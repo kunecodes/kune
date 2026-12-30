@@ -31,6 +31,7 @@ mod timeline;
 mod title;
 mod titling;
 mod tools;
+mod trail;
 mod updates;
 mod usage_notice;
 
@@ -49,6 +50,8 @@ actions!(
     thread_view,
     [
         Interrupt,
+        SteerQueued,
+        StopAndSendQueued,
         StopSession,
         AllowApproval,
         AllowApprovalForSession,
@@ -89,6 +92,18 @@ pub fn init(cx: &mut App) {
                 .keywords("cancel interrupt abort")
                 .group("Threads")
                 .default_keys("escape")
+                .context(CONTEXT),
+            Command::new("Steer queued message", SteerQueued)
+                .description("Sends the next queued message into the running turn")
+                .keywords("queue follow up now")
+                .group("Threads")
+                .default_keys("secondary-shift-enter")
+                .context(CONTEXT),
+            Command::new("Stop and send queued message", StopAndSendQueued)
+                .description("Stops the running turn so the next queued message goes")
+                .keywords("queue interrupt follow up now")
+                .group("Threads")
+                .default_keys("secondary-alt-enter")
                 .context(CONTEXT),
             Command::new("Switch access", CycleAccess)
                 .description("Switches what the agent may do without asking")

@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     sync::{
         OnceLock,
         atomic::{AtomicU64, Ordering},
@@ -48,7 +48,7 @@ struct Stage {
 
 enum Cue {
     Enter(CursorStyle),
-    Travel(u32, Point, Pace, mpsc::Sender<()>),
+    Travel(Trip),
     Follow(Path),
     Press,
     Title(Option<Title>),
@@ -57,6 +57,17 @@ enum Cue {
     Show,
     Hide,
     Leave,
+}
+
+/// To a point in a window.
+struct Trip {
+    window: u32,
+    to: Point,
+    pace: Pace,
+    /// Told once it's there, if anyone waits for that.
+    arrived: Option<mpsc::Sender<()>>,
+    /// Whether it clicked there meanwhile, which shows once it arrives.
+    presses: bool,
 }
 
 impl Cursor {
@@ -71,8 +82,25 @@ impl Cursor {
     /// To a point in a window. Returns once it's there.
     pub fn travel(&self, window: u32, to: Point, pace: Pace) {
         let (arrived, arrival) = mpsc::channel();
-        (self.stage).cue(self.id, Cue::Travel(window, to, pace, arrived));
+        self.set_off(window, to, pace, Some(arrived));
         let _ = arrival.recv_timeout(ARRIVAL_LIMIT);
+    }
+
+    /// Without waiting for it: it goes everywhere it's sent, one after another.
+    #[cfg(windows)]
+    pub fn glide(&self, window: u32, to: Point) {
+        self.set_off(window, to, Pace::Quick, None);
+    }
+
+    fn set_off(&self, window: u32, to: Point, pace: Pace, arrived: Option<mpsc::Sender<()>>) {
+        let trip = Trip {
+            window,
+            to,
+            pace,
+            arrived,
+            presses: false,
+        };
+        self.stage.cue(self.id, Cue::Travel(trip));
     }
 
     /// Without waiting for it.
@@ -177,7 +205,10 @@ struct Actor {
     on_escape: Option<Box<dyn Fn() + Send>>,
     sprite: Option<(f32, Sprite)>,
     at: Option<Point>,
-    travel: Option<(Path, Instant, mpsc::Sender<()>)>,
+    /// Where it's going, on a trip unless it follows a stroke.
+    travel: Option<(Path, Instant, Option<Trip>)>,
+    /// Where it goes after that.
+    trips: VecDeque<Trip>,
     pressed: Option<Instant>,
     /// The window it works in, and where it's headed there.
     goal: Option<(u32, Option<Point>)>,
@@ -202,6 +233,7 @@ impl Actor {
             sprite: None,
             at: None,
             travel: None,
+            trips: VecDeque::new(),
             pressed: None,
             goal: None,
             covered: false,
@@ -217,10 +249,7 @@ impl Actor {
 
     fn take(&mut self, cue: Cue, now: Instant) {
         match cue {
-            Cue::Travel(window, to, pace, arrived) => {
-                self.goal = Some((window, Some(to)));
-                self.travel(to, pace, arrived, now);
-            }
+            Cue::Travel(trip) => self.travel(trip, now),
             Cue::Follow(path) => self.follow(path, now),
             Cue::Press => self.press(now),
             Cue::Title(title) => self.set_title(title, now),
@@ -261,24 +290,47 @@ impl Actor {
     fn hide(&mut self, now: Instant) {
         // Dropping how it tells of its arrival lets an action that waits for that go on.
         self.travel = None;
+        self.trips.clear();
         self.set_title(None, now);
         self.hide_at = self.hide_at.min(now);
     }
 
-    fn travel(&mut self, to: Point, pace: Pace, arrived: mpsc::Sender<()>, now: Instant) {
+    fn travel(&mut self, trip: Trip, now: Instant) {
         // The first time it comes in from close by.
-        let from = self.at.unwrap_or(Point {
-            x: to.x + 140.0,
-            y: to.y + 100.0,
+        self.at.get_or_insert(Point {
+            x: trip.to.x + 140.0,
+            y: trip.to.y + 100.0,
         });
-        self.at = Some(from);
+        self.trips.push_back(trip);
         self.show(now);
-        if from.distance(to) < 1.0 || !animations() {
-            self.at = Some(to);
-            self.travel = None;
+        self.set_off(now);
+    }
+
+    fn set_off(&mut self, now: Instant) {
+        while self.travel.is_none()
+            && let Some(from) = self.at
+            && let Some(trip) = self.trips.pop_front()
+        {
+            self.goal = Some((trip.window, Some(trip.to)));
+            self.next_look = now;
+            if from.distance(trip.to) < 1.0 || !animations() {
+                self.at = Some(trip.to);
+                self.arrive(&trip, now);
+            } else {
+                let mut path = Path::new(from, trip.to, trip.pace);
+                // Not to fall far behind what the agent does.
+                path.duration /= self.trips.len() as u32 + 1;
+                self.travel = Some((path, now, Some(trip)));
+            }
+        }
+    }
+
+    fn arrive(&mut self, trip: &Trip, now: Instant) {
+        if let Some(arrived) = &trip.arrived {
             let _ = arrived.send(());
-        } else {
-            self.travel = Some((Path::new(from, to, pace), now, arrived));
+        }
+        if trip.presses {
+            self.pressed = Some(now);
         }
     }
 
@@ -288,9 +340,9 @@ impl Actor {
             *spot = None;
         }
         self.show(now);
+        self.trips.clear();
         if animations() {
-            // Nobody waits for it to arrive.
-            self.travel = Some((path, now, mpsc::channel().0));
+            self.travel = Some((path, now, None));
         } else {
             self.at = Some(path.end());
         }
@@ -298,7 +350,10 @@ impl Actor {
 
     fn press(&mut self, now: Instant) {
         self.show(now);
-        if self.at.is_some() && animations() {
+        let going = self.travel.as_mut().and_then(|(_, _, trip)| trip.as_mut());
+        if let Some(trip) = self.trips.back_mut().or(going) {
+            trip.presses = true;
+        } else if self.at.is_some() && animations() {
             self.pressed = Some(now);
         }
     }
@@ -336,17 +391,23 @@ impl Actor {
         if now < self.next_frame {
             return Some(self.next_frame.min(self.next_look) - now);
         }
-        if let Some((path, started, arrived)) = &self.travel {
-            match path.at(now - *started) {
-                Some(point) => at = point,
+        if let Some((path, started, trip)) = self.travel.take() {
+            match path.at(now - started) {
+                Some(point) => {
+                    at = point;
+                    self.at = Some(at);
+                    self.travel = Some((path, started, trip));
+                }
                 None => {
                     at = path.end();
-                    let _ = arrived.send(());
-                    self.travel = None;
+                    self.at = Some(at);
                     self.hide_at = now + REST;
+                    if let Some(trip) = trip {
+                        self.arrive(&trip, now);
+                    }
+                    self.set_off(now);
                 }
             }
-            self.at = Some(at);
         }
         self.pressed = self.pressed.filter(|pressed| now - *pressed < PRESS);
 

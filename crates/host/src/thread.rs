@@ -185,6 +185,7 @@ pub(crate) struct OwnerSpec {
     pub status: ThreadStatus,
     pub state: ThreadState,
     pub stop_grace: Duration,
+    pub idle_timeout: Duration,
     pub mcp: Option<mcp::Server>,
 }
 
@@ -214,6 +215,9 @@ impl ThreadHandle {
             allowed: HashSet::new(),
             stop_grace: spec.stop_grace,
             stopping: None,
+            idle_timeout: spec.idle_timeout,
+            unused_since: None,
+            ending_unused: false,
             pending: None,
             mcp: spec.mcp,
             idle_compaction: None,
@@ -385,6 +389,10 @@ struct Owner {
     status: ThreadStatus,
     stop_grace: Duration,
     stopping: Option<Stopping>,
+    idle_timeout: Duration,
+    // Since when the session has had nothing to do.
+    unused_since: Option<Timestamp>,
+    ending_unused: bool,
     pending: Option<Pending>,
     mcp: Option<mcp::Server>,
     // The message of the idle compaction that's running. Nobody sent it, so it isn't shown, and
@@ -420,6 +428,7 @@ enum Next {
     Flush,
     StopOverdue,
     CacheExpiring(Timestamp),
+    Unused,
 }
 
 impl Owner {
@@ -428,18 +437,21 @@ impl Owner {
         self.sync_status().await;
         loop {
             let expiry = self.cache_expiry();
+            let unused_until = self.unused_until();
             let next = tokio::select! {
                 msg = rx.recv() => Next::Msg(msg),
                 output = next_output(&mut self.session) => Next::Output(output),
                 () = flush_deadline(&self.pending) => Next::Flush,
                 () = stop_deadline(&self.stopping) => Next::StopOverdue,
                 expiry = cache_expiring(expiry) => Next::CacheExpiring(expiry),
+                () = reached(unused_until) => Next::Unused,
             };
             match next {
                 Next::Msg(Some(Msg::Subscribe { since, reply })) => {
                     let _ = reply.send(self.subscribe(since).await);
                 }
                 Next::Msg(Some(Msg::Command { command, reply })) => {
+                    self.unused_since = None;
                     let _ = reply.send(self.command(command).await);
                 }
                 Next::Msg(Some(Msg::Stop { reply })) => self.stop(reply).await,
@@ -471,6 +483,7 @@ impl Owner {
                 Next::Output(output) => self.on_output(output).await,
                 Next::Flush => self.flush(),
                 Next::CacheExpiring(expiry) => self.compact_idle(expiry).await,
+                Next::Unused => self.end_unused_session().await,
                 Next::StopOverdue => {
                     tracing::warn!(thread_id = %self.thread_id, "the session didn't stop in time; dropping it");
                     self.end_session(EndReason::Stopped).await;
@@ -540,6 +553,60 @@ impl Owner {
             }
             Err(error) => tracing::warn!(%thread_id, %error, "couldn't compact an idle thread"),
         }
+    }
+
+    // When to end a session that has nothing to do and can be resumed. The secrets it was given
+    // would go with it, and its agent still has their paths.
+    fn unused_until(&mut self) -> Option<Timestamp> {
+        let unused = (self.session.as_ref()).is_some_and(|running| {
+            running.session.harness_session_id.is_some() && running.secrets.is_empty()
+        }) && self.stopping.is_none()
+            && !self.turn_requested
+            && self.state.active_turn.is_none()
+            && self.state.pending_approvals.is_empty()
+            && self.state.background.is_empty();
+        if !unused {
+            self.unused_since = None;
+            return None;
+        }
+        let since = *self.unused_since.get_or_insert_with(Timestamp::now);
+        Some(Timestamp(since.0 + self.idle_timeout.as_millis() as i64))
+    }
+
+    // Each one holds an agent and all its MCP servers in memory. The next message resumes it.
+    async fn end_unused_session(&mut self) {
+        // If it has to stay, it's looked at again after another timeout.
+        self.unused_since = None;
+        let Some(running) = &self.session else {
+            return;
+        };
+        let session_id = running.session.id;
+        let harness_id = running.session.harness.clone();
+        let thread_id = self.thread_id;
+        let looked_up = (self.shared)
+            .with(move |core| (core.harness(&harness_id), core.compacts_idle(thread_id)))
+            .await;
+        let Ok((Some(harness), compacts)) = looked_up else {
+            return;
+        };
+        if compacts && self.cache_expiry().is_some() {
+            return;
+        }
+        let subagents = &self.state.subagents;
+        let busy = (subagents.iter()).any(|s| s.subagent.status == ItemStatus::InProgress)
+            || (self.state.all_items())
+                .filter(|item| item.session_id == session_id)
+                .any(|item| {
+                    item.status == ItemStatus::InProgress
+                        || matches!(&item.kind, ItemKind::ToolCall(call) if harness.leaves_waiting(&call.name))
+                });
+        if busy {
+            return;
+        }
+        tracing::info!(%thread_id, "ending an unused session");
+        self.ending_unused = true;
+        self.end_idle_session().await;
+        self.ending_unused = false;
     }
 
     // Sessions only live as long as their owner, so any still open in the log ended with
@@ -1595,7 +1662,9 @@ impl Owner {
             ThreadEvent::SessionEnded { reason, .. } => {
                 self.turn_requested = false;
                 self.idle_compaction = None;
-                self.errored = matches!(reason, EndReason::Crashed { .. });
+                // The user didn't end an unused one, so its error stays.
+                self.errored = matches!(reason, EndReason::Crashed { .. })
+                    || (self.errored && self.ending_unused);
             }
             _ => {}
         }
@@ -1654,11 +1723,19 @@ async fn cache_expiring(expiry: Option<Timestamp>) -> Timestamp {
     let Some(expiry) = expiry else {
         return std::future::pending().await;
     };
+    reached(Some(Timestamp(expiry.0 - COMPACT_LEAD))).await;
+    expiry
+}
+
+async fn reached(at: Option<Timestamp>) {
+    let Some(at) = at else {
+        return std::future::pending().await;
+    };
     // In steps: the timer may not count the time the device sleeps.
     loop {
-        let left = expiry.0 - COMPACT_LEAD - Timestamp::now().0;
+        let left = at.0 - Timestamp::now().0;
         if left <= 0 {
-            return expiry;
+            return;
         }
         tokio::time::sleep(Duration::from_millis(left.min(30_000) as u64)).await;
     }

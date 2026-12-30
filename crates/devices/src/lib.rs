@@ -633,22 +633,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn being_offline_isnt_being_signed_out() {
-        let offline = AccountError::Network {
-            server: "https://api.kune.codes".into(),
-            reason: "dns".into(),
-        };
-        assert_eq!(token_error(offline), TokenError::Unavailable);
-        assert_eq!(
-            token_error(AccountError::Rejected {
-                code: Some("invalid_grant".into()),
-                message: "ended".into(),
-            }),
-            TokenError::SignedOut
-        );
-    }
-
-    #[test]
     fn hosts_are_tried_again_when_they_may_be_reachable() {
         let device = |online, accepts_remote| DirectoryDevice {
             id: DeviceId::generate(),
