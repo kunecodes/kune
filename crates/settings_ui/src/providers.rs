@@ -299,6 +299,7 @@ fn agent_row(
     let enabled = cx.settings().harness_enabled(info.id.as_str());
     let summary = match enabled {
         true => summary(info),
+        false if info.available => "Disabled · Available".into(),
         false => "Disabled".into(),
     };
     let checking = info.status.activity == Some(HarnessActivity::Checking);

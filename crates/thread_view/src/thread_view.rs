@@ -4571,6 +4571,9 @@ impl ThreadView {
             .slim(true)
             // Local models come and go with their server, unlike the others.
             .on_open(move |cx| {
+                if !cx.settings().harness_enabled(HarnessId::OLLAMA.as_str()) {
+                    return;
+                }
                 (client.refresh_harnesses(Some(HarnessId::OLLAMA), cx)).detach_and_log_err(cx)
             })
             .on_change(cx.listener(move |this, config: &RunConfig, _, cx| {

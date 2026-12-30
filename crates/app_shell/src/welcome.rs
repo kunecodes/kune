@@ -14,7 +14,7 @@ use gpui::{
 use model_picker::harness_mark;
 use platform::{TITLE_BAR_HEIGHT, TitleBar};
 use protocol::{HarnessActivity, HarnessId, HarnessInfo, HostPath, ProjectId, Timestamp};
-use settings::Settings;
+use settings::{Settings, SyncedSettings};
 use settings_ui::{FolderBrowser, SignInPanel, display_path, folder_browser_modal};
 use theme::{ActiveTheme, Theme};
 use ui::{
@@ -421,7 +421,7 @@ impl Welcome {
     fn target(&self, cx: &App) -> Target {
         let store = Client::local(cx).host_store();
         let store = store.read(cx);
-        let agent = agents(store.harnesses())
+        let agent = (offered(store.harnesses(), cx.settings()).into_iter())
             .map(|info| progress(readiness(info)))
             .fold(0., f32::max);
         let has_project = !self.picked.is_empty() || !store.projects().is_empty();
@@ -440,7 +440,10 @@ impl Welcome {
 
     fn agents_step(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let store = Client::local(cx).host_store();
-        let agents: Vec<HarnessInfo> = agents(store.read(cx).harnesses()).cloned().collect();
+        let agents: Vec<HarnessInfo> = (offered(store.read(cx).harnesses(), cx.settings())
+            .into_iter())
+        .cloned()
+        .collect();
         let (title, detail) = headline(&agents);
         let any_ready = agents
             .iter()
@@ -1068,6 +1071,18 @@ fn agents(harnesses: &[HarnessInfo]) -> impl Iterator<Item = &HarnessInfo> {
         })
 }
 
+// The ones that are on. With none of them ready, also those that are off but could be used right
+// away, for someone who only has Grok.
+fn offered<'a>(harnesses: &'a [HarnessInfo], settings: &SyncedSettings) -> Vec<&'a HarnessInfo> {
+    let on = |info: &HarnessInfo| settings.harness_enabled(info.id.as_str());
+    let enough = agents(harnesses)
+        .filter(|info| on(info))
+        .any(|info| matches!(readiness(info), Readiness::Ready | Readiness::Checking));
+    agents(harnesses)
+        .filter(|info| on(info) || (!enough && readiness(info) == Readiness::Ready))
+        .collect()
+}
+
 fn readiness(info: &HarnessInfo) -> Readiness {
     if matches!(
         info.status.activity,
@@ -1162,18 +1177,21 @@ fn check_unready(cx: &App) {
     }
 }
 
-// Someone with only Codex signed in shouldn't get Claude Code for their first thread.
+// Someone with only Codex signed in shouldn't get Claude Code for their first thread. One that's
+// off is only taken when there's no other, and turned on.
 fn use_a_ready_agent(cx: &mut App) {
     let store = Client::local(cx).host_store();
-    let ready: Vec<String> = agents(store.read(cx).harnesses())
+    let ready: Vec<String> = (offered(store.read(cx).harnesses(), cx.settings()).into_iter())
         .filter(|info| readiness(info) == Readiness::Ready)
-        .filter(|info| cx.settings().harness_enabled(info.id.as_str()))
         .map(|info| info.id.to_string())
         .collect();
     if !ready.contains(&cx.settings().default_harness)
         && let Some(first) = ready.into_iter().next()
     {
-        cx.update_settings(|settings| settings.default_harness = first);
+        cx.update_settings(|settings| {
+            settings.set_harness_enabled(&first, true);
+            settings.default_harness = first;
+        });
     }
 }
 
@@ -1344,6 +1362,30 @@ mod tests {
             email: signed_in.then(|| "me@example.com".into()),
             ..HarnessAccount::default()
         })
+    }
+
+    #[test]
+    fn grok_is_only_offered_to_someone_without_another_agent() {
+        let ready = HarnessStatus {
+            checked: true,
+            account: account(true),
+            path: Some(protocol::HostPath::from(std::path::Path::new("/bin/agent"))),
+            ..HarnessStatus::default()
+        };
+        let grok = HarnessInfo {
+            id: HarnessId::GROK,
+            ..info(true, ready.clone())
+        };
+        let settings = SyncedSettings::default();
+        let ids = |harnesses: &[HarnessInfo]| -> Vec<HarnessId> {
+            (offered(harnesses, &settings).into_iter())
+                .map(|info| info.id.clone())
+                .collect()
+        };
+        let codex = [info(true, ready), grok.clone()];
+        assert_eq!(ids(&codex), [HarnessId::CODEX]);
+        let missing = [info(false, HarnessStatus::default()), grok];
+        assert_eq!(ids(&missing), [HarnessId::CODEX, HarnessId::GROK]);
     }
 
     #[test]

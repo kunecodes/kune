@@ -15,7 +15,7 @@ The window's layout and the actions that work wherever focus is. `AppShell` is t
 - `src/layout.rs`: `Layout::fit`: which of those panels fit in the window, and how wide.
 - `src/right_sidebar.rs`: `RightSidebar`, its tabs, strip and drag and drop. `src/right_sidebar/panel.rs`: `PanelKind`, what a tab can be.
 - `src/file_tree.rs`: `FileTree`, its search, menus and inline edits.
-- `src/welcome.rs`: `Welcome`, the first run's screen: its `Phase`s, `agents_step` with an `agent_row` by `Readiness`, `agents` (which ones are listed), `install` (each agent's install command), `projects_step` with its `folder_row`s, `start`. `src/welcome/mark.rs`: `Mark`, which moves and fills on springs.
+- `src/welcome.rs`: `Welcome`, the first run's screen: its `Phase`s, `agents_step` with an `agent_row` by `Readiness`, `offered` (the agents listed: those that are on, or any that's ready if none of them is), `install` (each agent's install command), `projects_step` with its `folder_row`s, `start`. `src/welcome/mark.rs`: `Mark`, which moves and fills on springs.
 - `src/connection.rs`: `ConnectionToast`. `src/approval.rs`: `approval_dialog`, for a device asking to pair.
 
 The sidebar itself is in [`sidebar`](sidebar.md), the center in [`workspace`](workspace.md) and [`thread_view`](thread_view.md), the settings dialog in [`settings_ui`](settings_ui.md).

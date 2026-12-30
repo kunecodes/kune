@@ -287,6 +287,22 @@ mod tests {
     }
 
     #[test]
+    fn some_harnesses_are_off_until_turned_on() {
+        // Saved before Grok and Ollama were there.
+        let mut settings: SyncedSettings =
+            serde_json::from_str(r#"{ "disabled_harnesses": [] }"#).unwrap();
+        for (id, on) in [("claude_code", true), ("grok", false), ("ollama", false)] {
+            assert_eq!(settings.harness_enabled(id), on, "{id}");
+            settings.set_harness_enabled(id, !on);
+            assert_eq!(settings.harness_enabled(id), !on, "{id}");
+            settings.set_harness_enabled(id, on);
+            assert_eq!(settings.harness_enabled(id), on, "{id}");
+        }
+        assert!(settings.disabled_harnesses.is_empty());
+        assert!(settings.enabled_harnesses.is_empty());
+    }
+
+    #[test]
     fn save_round_trips_without_leftovers() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("device.json");

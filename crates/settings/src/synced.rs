@@ -23,6 +23,8 @@ pub struct SyncedSettings {
     pub default_harness: String,
     // Harnesses turned off: not offered for new threads; their threads still run.
     pub disabled_harnesses: Vec<String>,
+    // Those of `OFF_BY_DEFAULT` turned on. Read both through `harness_enabled()`.
+    pub enabled_harnesses: Vec<String>,
     /// Whether new threads run in their own git worktree.
     pub default_worktree: bool,
     pub worktree_base: WorktreeStart,
@@ -187,15 +189,26 @@ pub enum BranchNaming {
     FirstMessage,
 }
 
+// Harnesses most people don't need. Not a default of `disabled_harnesses`, which settings saved
+// before they existed have as empty.
+const OFF_BY_DEFAULT: &[&str] = &["grok", "ollama"];
+
 impl SyncedSettings {
     pub fn harness_enabled(&self, harness: &str) -> bool {
-        !self.disabled_harnesses.iter().any(|id| id == harness)
+        let listed = |ids: &[String]| ids.iter().any(|id| id == harness);
+        match OFF_BY_DEFAULT.contains(&harness) {
+            true => listed(&self.enabled_harnesses),
+            false => !listed(&self.disabled_harnesses),
+        }
     }
 
     pub fn set_harness_enabled(&mut self, harness: &str, enabled: bool) {
         self.disabled_harnesses.retain(|id| id != harness);
-        if !enabled {
-            self.disabled_harnesses.push(harness.to_owned());
+        self.enabled_harnesses.retain(|id| id != harness);
+        match (OFF_BY_DEFAULT.contains(&harness), enabled) {
+            (true, true) => self.enabled_harnesses.push(harness.to_owned()),
+            (false, false) => self.disabled_harnesses.push(harness.to_owned()),
+            _ => {}
         }
     }
 
@@ -321,6 +334,7 @@ impl Default for SyncedSettings {
             keybindings: BTreeMap::new(),
             default_harness: "claude_code".into(),
             disabled_harnesses: Vec::new(),
+            enabled_harnesses: Vec::new(),
             default_worktree: false,
             worktree_base: WorktreeStart::default(),
             branch_prefix: "kune/".into(),
